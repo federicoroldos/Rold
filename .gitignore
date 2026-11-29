@@ -15,3 +15,6 @@ node_modules/
 
 # Store package
 dist/
+
+# Local Claude Code settings
+.claude/
