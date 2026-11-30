@@ -5,6 +5,7 @@ import { selectTools, releaseComputer } from './tools.js';
 import { skillForUrl, skillsForText, skillIndex, skillText } from './skills.js';
 import { PROVIDERS } from './storage.js';
 import { ensureOAuth } from './oauth.js';
+import { BROWSER, PANEL_NAME, CAN_RUN_VISUALS } from './compat.js';
 
 const MAX_ITERATIONS = 100; // model turns per task
 const HELPER_ITERATIONS = 25; // turns per helper agent (delegate)
@@ -314,7 +315,7 @@ function formatsSection() {
   const F = '```';
   return `\n\n## Output formats
 - Drafts the user will send themselves go in fenced blocks, which get Copy and Open buttons: ${F}email-draft (To:, optional Cc:, Subject: lines, a blank line, then the body), ${F}message-draft (optional To:, blank line, text), ${F}post-draft (just the text), ${F}event-draft (Title:, Start: YYYY-MM-DD HH:MM, End: YYYY-MM-DD HH:MM, Location:, blank line, description). Not for things you already sent.
-- When a chart, diagram, timeline or small interactive tool explains better than text, add a ${F}visual block of self-contained HTML (SVG or canvas, CSS, JS). It renders sandboxed and sized to its content, with no network, external scripts, fonts or images. Use the CSS variables --text, --muted, --accent, --line and --bg. Keep it under about 150 lines and still state the key facts in text.`;
+- When a chart, diagram, timeline or small interactive tool explains better than text, add a ${F}visual block of ${CAN_RUN_VISUALS ? 'self-contained HTML (SVG or canvas, CSS, JS). It renders sandboxed and sized to its content, with no network, external scripts, fonts or images.' : `self-contained HTML and inline SVG with CSS. Scripts don't run in ${BROWSER}, so draw everything as static SVG and HTML (no canvas, no JS, no interactivity). It is sized to its content, with no network, external fonts or images.`} Use the CSS variables --text, --muted, --accent, --line and --bg. Keep it under about 150 lines and still state the key facts in text.`;
 }
 
 // Models slip em/en dashes in despite the instruction; swap them for plain hyphens.
@@ -328,7 +329,7 @@ const nowText = () => new Date().toLocaleString('en-US', {
 // last, so providers can reuse the cached start of the prompt between messages.
 function systemPrompt({ mode, pageInfo, permission, nativeSearch, memories, history, reads, headless, computer, setup, userText, skillsSeen, maxIter = MAX_ITERATIONS }) {
   const where =
-    mode === 'side' ? "the browser's side panel, next to the page the user is viewing" :
+    mode === 'side' ? `the browser's ${PANEL_NAME}, next to the page the user is viewing` :
     mode === 'routine' ? 'a scheduled routine running in the background. Nobody is watching: do the task, then report the result concisely' :
     "the browser's new tab page";
   const acting = permission !== 'read';
@@ -352,7 +353,7 @@ function systemPrompt({ mode, pageInfo, permission, nativeSearch, memories, hist
   }
 - The user can pause you and take over a tab. After a pause, look at the page again.`;
 
-  return `You are Rold, an AI agent built into the user's Microsoft Edge browser, running in ${where}.
+  return `You are Rold, an AI agent built into the user's web browser (${BROWSER}), running in ${where}.
 
 ## How you work
 - You work in the user's real browser, signed in as them. When something can be done in the browser, do it yourself end to end instead of explaining how. But when the user asks you to draft or write something, just write it (in a draft block); open a site to save or send it only when they ask.
@@ -360,7 +361,7 @@ function systemPrompt({ mode, pageInfo, permission, nativeSearch, memories, hist
     headless ? '' : ' Use ask_user only when a wrong guess would be costly or only the user knows the answer.'
   }
 - For current, factual or niche information, search${nativeSearch ? '' : ' and read pages with read_url'} before answering, using several sources for non-trivial questions. Cite inline as markdown links, e.g. [The Verge](https://www.theverge.com/...), and note when sources disagree.
-- For "this page", "this tab" or "here", call read_tab (it works behind logins; a selector reads one part). To find a name, word or item on a long page, use read_tab find= (after scrolling to load everything on an endless feed) rather than reading it all or writing code. Before saying something isn't there, make sure you covered all of it: if counts don't add up, look again. edge:// and chrome:// pages can't be controlled, but read_tab can capture one after Rold was opened on it. For Rold or browser versions use browser_info. Say so when text came only from a screenshot.${
+- For "this page", "this tab" or "here", call read_tab (it works behind logins; a selector reads one part). To find a name, word or item on a long page, use read_tab find= (after scrolling to load everything on an endless feed) rather than reading it all or writing code. Before saying something isn't there, make sure you covered all of it: if counts don't add up, look again. Browser-internal pages (chrome://, edge://, about: and the like) can't be controlled, but read_tab can capture one after Rold was opened on it. For Rold or browser versions use browser_info. Say so when text came only from a screenshot.${
     acting ? acts : `\n- You can list and read tabs${computer ? ' and screenshot them' : ''} but cannot click, type or navigate.`
   }
 - Call independent tools together in one turn; they run at the same time. For research with separate parts, delegate to helpers that work in parallel.
@@ -396,7 +397,7 @@ Current date and time: ${nowText()}.${
 const HELPER_TOOLS = new Set(['web_search', 'read_url', 'read_tab', 'list_tabs', 'read_skill', 'search_history', 'search_past_reads']);
 
 function helperPrompt() {
-  return `You are a research helper for Rold, an AI agent in the user's Microsoft Edge browser. Rold gave you one job. Do it with your tools, then reply with a report for Rold (the user does not see it directly).
+  return `You are a research helper for Rold, an AI agent in the user's web browser (${BROWSER}). Rold gave you one job. Do it with your tools, then reply with a report for Rold (the user does not see it directly).
 
 Current date and time: ${nowText()}.
 
@@ -799,7 +800,7 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
   try {
     return await loop({ route, settings, tools, system, history, userText, images, ui, ctx, signal });
   } finally {
-    if (computer) releaseComputer(ctx.run); // closes Edge's debugging bar
+    if (computer) releaseComputer(ctx.run); // closes the browser's debugging bar
   }
 }
 

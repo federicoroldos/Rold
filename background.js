@@ -1,10 +1,21 @@
-// Rold background service worker: side panel wiring, context menus and routines.
+// Rold background (a service worker in Chromium browsers, an event page in Firefox):
+// side panel wiring, context menus and routines.
 
 import { getRoutines, getChats } from './js/storage.js';
 import { nextRunTime, addRun } from './js/routines.js';
+import { openPanel } from './js/compat.js';
+
+// The toolbar button opens Rold next to the page: Chromium's side panel, or Firefox's sidebar.
+// A browser with neither gets Rold in a new tab.
+if (!chrome.sidePanel) {
+  chrome.action.onClicked.addListener(() => {
+    if (globalThis.browser?.sidebarAction) browser.sidebarAction.toggle();
+    else chrome.tabs.create({ url: chrome.runtime.getURL('newtab.html') });
+  });
+}
 
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
@@ -25,8 +36,8 @@ chrome.runtime.onStartup.addListener(syncAlarms);
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (!tab || tab.id == null) return;
-  // sidePanel.open must be called synchronously inside the user gesture.
-  chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
+  // Opening the panel must happen synchronously inside the user gesture.
+  openPanel(tab.id);
 
   let text = '';
   if (info.menuItemId === 'rold-ask-selection' && info.selectionText) {
@@ -116,7 +127,8 @@ async function launch(r) {
   try {
     await chrome.tabs.create({ url, active: false });
   } catch {
-    await chrome.windows.create({ url, focused: false, state: 'minimized' }); // no browser window open
+    // No browser window open. Some browsers refuse an unfocused or minimized window.
+    await chrome.windows.create({ url, focused: false, state: 'minimized' }).catch(() => chrome.windows.create({ url }));
   }
   return true;
 }

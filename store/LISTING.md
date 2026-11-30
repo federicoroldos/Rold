@@ -1,26 +1,36 @@
-# Edge Add-ons submission
+# Store submissions
 
-Copy and paste these into [Partner Center](https://partner.microsoft.com/dashboard/microsoftedge/overview). Upload the package from `store/build.ps1`. The images are in `store/images/`.
+Everything to copy and paste into each store. Most of it is the same everywhere. The images are in `store/images/`.
+
+| Store | Dashboard | Package | Notes |
+| :-- | :-- | :-- | :-- |
+| Chrome Web Store | [Developer Dashboard](https://chrome.google.com/webstore/devconsole) | `dist/Rold-<version>-chromium.zip` | One-time US$5 developer registration. Also covers Brave, Vivaldi, Arc and other Chromium browsers that install from it. |
+| Edge Add-ons | [Partner Center](https://partner.microsoft.com/dashboard/microsoftedge/overview) | `dist/Rold-<version>-chromium.zip` | Free. |
+| Firefox Add-ons (AMO) | [Developer Hub](https://addons.mozilla.org/developers/) | `dist/Rold-<version>-firefox.zip` | Free. Firefox 142 or later. |
+
+Opera's add-ons store takes the same Chromium zip at [addons.opera.com/developer](https://addons.opera.com/developer/), with the same texts.
 
 ## Package
 
-Upload `dist/Rold-<version>.zip`. To build it, run:
+Build both zips (they land in `dist/`):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File store\build.ps1
 ```
 
-## Availability
+Pushing a version tag also builds them and attaches them to the GitHub release.
 
-- **Visibility:** Public
-- **Markets:** All markets
+The Firefox zip has its own manifest, written by the build: a sidebar instead of the side panel, background scripts instead of a service worker, and no `sidePanel`, `favicon` or `debugger` permissions (Firefox has no such APIs). That means no computer use in Firefox, and charts there are drawn without scripts.
 
 ## Properties
 
-- **Category:** Productivity
-- **Website:** https://github.com/federicoroldos/Rold
-- **Support contact:** https://github.com/federicoroldos/Rold/issues
-- **Mature content:** unchecked
+- **Category:** Productivity (Chrome, Edge). Firefox: **Tabs** and **Search Tools**.
+- **Language:** English
+- **Website / homepage:** https://github.com/federicoroldos/Rold
+- **Support:** https://github.com/federicoroldos/Rold/issues
+- **License (Firefox):** MIT
+- **Mature content:** no
+- **Visibility:** Public, all markets/regions
 
 ## Privacy
 
@@ -30,21 +40,26 @@ Rold replaces the new tab page and adds a side panel with an AI assistant that c
 
 ### Permission justifications
 
+The Chrome Web Store and Edge ask for one per permission. Firefox doesn't ask, and its zip doesn't have the permissions marked "Chromium only".
+
 | Permission | Justification |
 | :-- | :-- |
 | `storage` | Saves the user's settings, API keys, chats, memories and routines locally in the browser profile. |
 | `unlimitedStorage` | Chat history and memories can exceed the default 10 MB local storage quota over time. |
 | `tabs` | Lists the open tabs and reads their titles and URLs, so the assistant can tell which page the user means. Also opens, switches and closes the tabs the agent works in, and opens OpenAI's sign-in page when the user signs in with ChatGPT, reading the sign-in result from that tab's address. |
-| `activeTab` | Captures the visible area of a browser-internal page (for example `edge://extensions`) after the user invokes Rold on that tab, because Edge blocks direct access to those pages. |
+| `activeTab` | Captures the visible area of a browser-internal page (for example the extensions page) after the user invokes Rold on that tab, because the browser blocks direct access to those pages. |
 | `scripting` | Reads the text of a page, and clicks or types on it, when the user asks the assistant to read that page or act on it. |
-| `sidePanel` | Shows the assistant in the side panel, next to the page the user is viewing. |
+| `sidePanel` (Chromium only) | Shows the assistant in the side panel, next to the page the user is viewing. |
 | `contextMenus` | Adds "Ask Rold" to the right-click menu for pages and selected text. |
-| `favicon` | Shows site icons next to the sources the assistant cites. |
+| `favicon` (Chromium only) | Shows site icons next to the sources the assistant cites. |
 | `tabGroups` | Keeps the tabs the agent opens in their own labeled "Rold" tab group, so they don't mix with the user's tabs. |
 | `search` | When the user switches the message box to Search, sends what they typed to the browser's default search engine, instead of to the assistant. |
 | `alarms` | Runs the scheduled routines the user creates (for example, a daily news summary). |
 | `notifications` | Tells the user when a routine finishes, or when a running task needs their approval. |
-| `debugger` | Computer use, which the user can turn off in Settings. While a task runs, the debugger takes screenshots of the agent's tab and sends real mouse and keyboard input, so the agent can use interfaces the DOM can't reach: canvas apps, maps, editors, drag and drop. It attaches only during a task the user started, Edge shows its debugging bar the whole time, and it detaches when the task ends. |
+| `debugger` (Chromium only) | Computer use, which the user can turn off in Settings. While a task runs, the debugger takes screenshots of the agent's tab and sends real mouse and keyboard input, so the agent can use interfaces the DOM can't reach: canvas apps, maps, editors, drag and drop. It attaches only during a task the user started, the browser shows its debugging bar the whole time, and it detaches when the task ends. |
+| `downloads` | Saves files the user asks the assistant to make (for example a table as a CSV) into a "Rold" folder in Downloads, and downloads a file from a link when the user asks for it. |
+| `bookmarks` (optional) | Requested only when the user turns on "Bookmarks" in Settings, so the assistant can find and add bookmarks when asked. |
+| `sessions` (optional) | Requested only when the user turns on "Recently closed tabs" in Settings, so the assistant can find and reopen a tab the user closed. |
 | `history` (optional) | Requested only when the user turns on "Use browsing history" in Settings, so the assistant can find pages the user visited before. |
 | Host permission `<all_urls>` | The user can ask the agent to read or act on any website they choose. Pages are read only for tasks the user starts, or for routines they created. |
 
@@ -54,7 +69,7 @@ No. All code ships in the package. The extension calls the AI provider's API ove
 
 ### Data usage
 
-Check these:
+Chrome and Edge ask which kinds of data the extension handles. Check these:
 
 - **Personally identifiable information:** the user's messages and memories can contain it.
 - **Authentication information:** the user's own API key, which is sent only to OpenCode, or their ChatGPT sign-in token, which is sent only to OpenAI.
@@ -64,13 +79,23 @@ Check these:
 
 Certify all three statements: the data isn't sold to third parties, it isn't used for purposes unrelated to the single purpose, and it isn't used to determine creditworthiness or for lending.
 
-### Privacy policy URL
+Firefox reads the same information from the manifest (`data_collection_permissions`: authentication info, personally identifying info, personal communications, website content, search terms and browsing activity), and shows it to the user when they install.
 
-https://github.com/federicoroldos/Rold/blob/main/PRIVACY.md
+### Privacy policy
+
+URL (Chrome, Edge): https://github.com/federicoroldos/Rold/blob/main/PRIVACY.md
+
+Firefox wants the policy as text: paste the contents of `PRIVACY.md`.
 
 ## Store listing (English)
 
-### Description
+### Summary (Firefox, at most 250 characters)
+
+```
+Your new tab and sidebar as an AI agent that searches the web, reads pages and uses your tabs for you. Claude, GPT and more through OpenCode, or your ChatGPT plan. Keys and chats stay in your browser.
+```
+
+### Description: Chrome Web Store, Edge, Opera
 
 ```
 Rold turns every new tab, and the side panel, into an AI assistant that can also use your browser for you.
@@ -85,6 +110,30 @@ Ask a question and it searches the web, reads the best sources and answers with 
 • Memory: it remembers what matters about you, and you can see, edit and delete every memory.
 • Routines: scheduled tasks, like a morning news summary or a price check, that run in the background and notify you. Manage them from Routines in the sidebar.
 • Side panel (Ctrl+Shift+Y) next to any page, so "summarize this" just works. Or right-click → Ask Rold.
+• Share a chat as a single web page that anyone can open in a browser, even without Rold. You see a preview first, and screenshots and attachments stay out unless you add them.
+
+Private by design: your keys, chats and memories stay in your browser. Requests go directly to OpenCode or OpenAI, and there are no analytics or tracking.
+
+Open source (MIT): https://github.com/federicoroldos/Rold
+```
+
+### Description: Firefox
+
+No computer use (Firefox has no debugger for extensions), and the panel is the sidebar.
+
+```
+Rold turns every new tab, and the sidebar, into an AI assistant that can also use your browser for you.
+
+Ask a question and it searches the web, reads the best sources and answers with links. Ask for a task and it does the steps itself: it opens tabs, clicks, fills in forms and presses keys, and you watch every step as it happens.
+
+• Works with Claude, GPT, Kimi, GLM and more through OpenCode Zen (pay per use) or OpenCode Go (subscription), or sign in with your ChatGPT plan. No API key needed for ChatGPT.
+• You choose the permission level: Read only, Guard (it asks before sending, buying, deleting or publishing), or Full access. It never types passwords or card numbers.
+• Talk to it while it works: steer it mid-task, queue follow-ups, or pause and take over.
+• Tasks keep running when you switch tabs or chats, and you get a notification when one needs your approval.
+• Memory: it remembers what matters about you, and you can see, edit and delete every memory.
+• Routines: scheduled tasks, like a morning news summary or a price check, that run in the background and notify you. Manage them from Routines in the sidebar.
+• Sidebar (Alt+Shift+Y) next to any page, so "summarize this" just works. Or right-click → Ask Rold.
+• Share a chat as a single web page that anyone can open in a browser, even without Rold. You see a preview first, and screenshots and attachments stay out unless you add them.
 
 Private by design: your keys, chats and memories stay in your browser. Requests go directly to OpenCode or OpenAI, and there are no analytics or tracking.
 
@@ -95,12 +144,15 @@ Open source (MIT): https://github.com/federicoroldos/Rold
 
 | Field | File |
 | :-- | :-- |
-| Extension logo (300 × 300) | `store/images/logo-300.png` |
+| Store icon (Chrome: 128 × 128) | `icons/icon128.png` |
+| Extension logo (Edge: 300 × 300) | `store/images/logo-300.png` |
 | Small promotional tile (440 × 280) | `store/images/tile-small-440x280.png` |
-| Large promotional tile (1400 × 560) | `store/images/tile-large-1400x560.png` |
+| Large promotional tile / marquee (1400 × 560) | `store/images/tile-large-1400x560.png` |
 | Screenshots (1280 × 800) | `store/images/screenshot-1-agent.png` … `screenshot-5-routines.png` |
 
-### Search terms
+Firefox takes the screenshots only (the icon comes from the package). Leave out the computer use screenshot there, if any shows it.
+
+### Search terms (Edge only)
 
 At most 7 terms and 21 words.
 
@@ -108,17 +160,40 @@ At most 7 terms and 21 words.
 AI agent; new tab; side panel; Claude; ChatGPT; browser automation; AI assistant
 ```
 
-## Notes for certification
+## Notes for reviewers
+
+### Chrome Web Store and Edge
 
 ```
 Rold needs an OpenCode API key to answer. For this test, use an OpenCode Zen key (small prepaid balance): <PASTE KEY HERE>
 
 How to test:
-1. Open a new tab. Choose "Keep changes" if Edge asks about the new tab page. Settings opens.
+1. Open a new tab. If the browser asks about the new tab page, choose "Keep changes". Settings opens.
 2. Under Accounts → OpenCode Zen, paste the key above, pick any Claude or GPT model from the list (only paid models are listed), and click "Use OpenCode Zen".
 3. Ask: "What's on the front page of Hacker News?" The agent searches, opens a tab in the "Rold" group, reads it and answers.
-4. Computer use: ask "Open https://excalidraw.com and draw a rectangle." Edge shows its debugging bar while the agent works. The bar goes away when the task ends.
+4. Computer use: ask "Open https://excalidraw.com and draw a rectangle." The browser shows its debugging bar while the agent works. The bar goes away when the task ends.
 5. Side panel: press Ctrl+Shift+Y on any page and ask "Summarize this page".
 
 The debugger permission is used only during a task the user starts (screenshots and mouse/keyboard input), and it can be turned off in Settings → Agent → Computer use. ChatGPT sign-in (Settings → Accounts → ChatGPT) is optional and needs a paid ChatGPT account. No remote code, analytics or developer-side servers.
+```
+
+### Firefox
+
+AMO asks whether the code is minified or generated. It isn't: the zip is the source as it is, so no separate source upload is needed.
+
+```
+Rold needs an OpenCode API key to answer. For this test, use an OpenCode Zen key (small prepaid balance): <PASTE KEY HERE>
+
+How to test:
+1. Open a new tab. Settings opens.
+2. Under Accounts → OpenCode Zen, paste the key above, pick any Claude or GPT model from the list (only paid models are listed), and click "Use OpenCode Zen".
+3. Ask: "What's on the front page of Hacker News?" The agent searches, opens a tab in the "Rold" group, reads it and answers.
+4. Sidebar: press Alt+Shift+Y (or click the toolbar button) on any page and ask "Summarize this page".
+
+About the linter warnings:
+- The Function constructor in js/page.js is the run_js tool: a script the AI model writes for a task the user started, run in that web page (never in the extension). In the default Guard mode the user approves each script first.
+- innerHTML is set from js/markdown.js, which escapes all text before adding its own markup, and from templates whose values go through esc().
+- sidePanel and debugger calls are guarded by feature checks and never run in Firefox.
+
+The source is the same for all browsers: https://github.com/federicoroldos/Rold (store/build.ps1 writes the Firefox manifest). ChatGPT sign-in is optional and needs a paid ChatGPT account. No remote code, analytics or developer-side servers.
 ```

@@ -5,6 +5,7 @@ import { getMemories, saveMemories, saveRoutine, getRoutines, deleteRoutine, get
 import { normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
 import { snapshotPage, describeEl, clickEl, typeEl, pressKeyEl, scrollEl, runInPage, drawMarks, armDialogs, takeDialogs } from './page.js';
 import { SKILLS, getSkill, skillText } from './skills.js';
+import { BROWSER, INTERNAL_URL, PANEL_NAME, browserName } from './compat.js';
 
 const MAX_TEXT = 15000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -359,7 +360,7 @@ function isWebUrl(u) {
 }
 
 function isInternalUrl(u) {
-  return /^(edge|chrome|about|devtools|view-source):/i.test(u || '');
+  return INTERNAL_URL.test(u || '');
 }
 
 async function captureInternalTab(tab) {
@@ -536,7 +537,8 @@ async function searchBingTab(query, limit, ctx) {
 // ---------------------------------------------------------------------------
 // Computer use: screenshots and trusted mouse/keyboard input through the
 // Chrome DevTools Protocol (chrome.debugger). Works on any page GUI, including
-// canvas apps, editors and maps. Edge shows a "debugging" bar while attached.
+// canvas apps, editors and maps. Chromium browsers show a "debugging" bar while attached.
+// Firefox has no debugger API, so computer use is off there.
 
 const SHOT_MAX_W = 1280;
 const SHOT_MAX_H = 900;
@@ -553,7 +555,7 @@ if (chrome.debugger?.onDetach) {
 const cdp = (tabId, method, params = {}) => chrome.debugger.sendCommand({ tabId }, method, params);
 
 async function attachTab(tab, ctx) {
-  if (!chrome.debugger) throw new Error('Computer use needs the "debugger" permission. Reload Rold in edge://extensions.');
+  if (!chrome.debugger) throw new Error(`Computer use isn't available in ${BROWSER}. It needs a Chromium-based browser (Chrome, Edge, Brave…).`);
   if (!isWebUrl(tab.url)) throw new Error("Can't control this tab. Browser-internal pages and the add-ons store are off limits.");
   if (stopped.has(tab.id)) throw new Error('The user stopped screen control on this tab. Use get_page_elements and the element tools instead.');
   const users = attached.get(tab.id);
@@ -568,7 +570,7 @@ async function attachTab(tab, ctx) {
   await cdp(tab.id, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
   // A tiny screencast keeps background tabs painting, so screenshots don't need to switch tabs.
   await cdp(tab.id, 'Page.startScreencast', { format: 'jpeg', quality: 1, maxWidth: 32, maxHeight: 32, everyNthFrame: 600 }).catch(() => {});
-  await sleep(400); // Edge's debugging bar resizes the page as it appears
+  await sleep(400); // the debugging bar resizes the page as it appears
 }
 
 // Called when a run ends: detach from every tab only this run was using.
@@ -859,7 +861,7 @@ export const TOOLS = [
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const type = res.headers.get('content-type') || '';
         if (/pdf/i.test(type)) {
-          page = null; // fall through to tab: Edge's PDF viewer isn't scriptable; report instead
+          page = null; // fall through to tab: the browser's PDF viewer isn't scriptable; report instead
           return { content: `The URL is a PDF (${url}). PDFs can't be read by this tool; try another source or an HTML version.` };
         }
         const body = await res.text();
@@ -915,15 +917,12 @@ export const TOOLS = [
     parallel: true,
     kind: 'read',
     description:
-      'Get the installed Rold version, browser version, platform and current tab. Use this for questions about the installed build or the browser. Extensions cannot read browser-internal pages such as edge://extensions.',
+      'Get the installed Rold version, browser version, platform and current tab. Use this for questions about the installed build or the browser. Extensions cannot read browser-internal pages such as the extensions page.',
     parameters: obj({}),
     label: () => 'Checking browser info',
     async run() {
       const m = chrome.runtime.getManifest();
-      const ua = navigator.userAgent;
-      const edge = ua.match(/(?:Edg|EdgA|EdgiOS)\/([\d.]+)/);
-      const chromeVer = ua.match(/(?:Chrome|CriOS)\/([\d.]+)/);
-      const browser = edge ? `Microsoft Edge ${edge[1]}` : chromeVer ? `Chrome ${chromeVer[1]}` : navigator.appVersion;
+      const browser = await browserName();
       const platform = navigator.userAgentData?.platform || navigator.platform || 'unknown';
       const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       return {
@@ -931,7 +930,7 @@ export const TOOLS = [
           `Installed build: Rold ${m.version} (extension id ${chrome.runtime.id})\n` +
           `Browser: ${browser}\nPlatform: ${platform}\n` +
           `Current tab: ${active ? `${active.title} (${active.url})` : 'none'}\n\n` +
-          "This comes from the browser's extension APIs. Browser-internal pages (edge://, chrome://) and the add-ons store can't be read or controlled by extensions.",
+          "This comes from the browser's extension APIs. Browser-internal pages (chrome://, edge://, about: and the like) and the add-ons store can't be read or controlled by extensions.",
         detail: `Rold ${m.version}`,
       };
     },
@@ -941,7 +940,7 @@ export const TOOLS = [
     parallel: true,
     kind: 'read',
     description:
-      "Read the text of an open tab, including pages the user is logged into. For a browser-internal page (edge://, chrome://), captures its visible area instead. Defaults to the user's current tab. Use this when they say \"this page\". Pass selector (CSS) to read just one part of a long page, or find to get only the passages that mention something (searches all of the page's text, however long).",
+      "Read the text of an open tab, including pages the user is logged into. For a browser-internal page (chrome://, edge://, about:…), captures its visible area instead. Defaults to the user's current tab. Use this when they say \"this page\". Pass selector (CSS) to read just one part of a long page, or find to get only the passages that mention something (searches all of the page's text, however long).",
     parameters: obj({
       tab_id: TAB_ID,
       selector: str('CSS selector of the part to read (optional).'),
@@ -997,7 +996,7 @@ export const TOOLS = [
         const header = `Tab id=${tab.id}\nTitle: ${tab.title}\nURL: ${tab.url}\n\n`;
         if (!isInternalUrl(tab.url)) {
           return {
-            content: header + 'This page is not a web page, so Edge blocks extensions from reading or controlling it.',
+            content: header + `This page is not a web page, so ${BROWSER} blocks extensions from reading or controlling it.`,
             detail: tab.title,
           };
         }
@@ -1006,8 +1005,8 @@ export const TOOLS = [
           return {
             content:
               header +
-              'This is a browser-internal page. Edge blocks extensions from reading it directly, and the screenshot fallback was not allowed. ' +
-              'Open the Rold side panel while this page is in front (click the Rold toolbar button, or right-click → Summarize this page with Rold), then ask again. ' +
+              `This is a browser-internal page. ${BROWSER} blocks extensions from reading it directly, and the screenshot fallback was not allowed. ` +
+              `Open the Rold ${PANEL_NAME} while this page is in front (click the Rold toolbar button, or right-click → Summarize this page with Rold), then ask again. ` +
               `(Capture failed: ${shot.error})`,
             detail: tab.title,
           };

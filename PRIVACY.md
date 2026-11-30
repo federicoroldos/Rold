@@ -34,9 +34,9 @@ How each AI provider handles what it receives is governed by that provider's own
 ## Permissions and data access
 
 - **Pages and tabs:** Rold reads a page only when it needs to for a task you started, or for one of your routines. It acts on pages (clicks, typing, screenshots) only for those tasks too.
-- **Browser-internal pages:** Edge blocks direct access to `edge://` and `chrome://` pages. If you open Rold on one of those pages, it can capture the visible area and send that screenshot to your AI provider so it can read the page for your request.
+- **Browser-internal pages:** Browsers block extensions from their own internal pages (`chrome://`, `edge://`, `about:` and the like). If you open Rold on one of those pages, it can capture the visible area and send that screenshot to your AI provider so it can read the page for your request.
 - **Browsing history:** read only if you turn on *Use browsing history* in Settings. You can turn it off at any time.
-- **Debugger:** used only while a task is running, to take screenshots and send mouse and keyboard input. Edge shows a bar while it's active, and Rold detaches when the task ends.
+- **Debugger:** used only while a task is running, to take screenshots and send mouse and keyboard input. The browser shows a bar while it's active, and Rold detaches when the task ends. This is only in Chromium browsers: Firefox has no debugger for extensions, so Rold doesn't use one there.
 - **Sensitive fields:** the agent never types into password, one-time-code or payment card fields.
 
 ## Analytics and tracking

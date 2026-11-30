@@ -7,11 +7,12 @@
 
 <br>
 
-[![Browser](https://img.shields.io/badge/Microsoft%20Edge-116%2B-0078D7?style=for-the-badge&logo=microsoftedge&logoColor=white)](#installation)
+[![Chromium browsers](https://img.shields.io/badge/Chrome%20%C2%B7%20Edge%20%C2%B7%20Brave%20%C2%B7%20Opera-116%2B-4285F4?style=for-the-badge&logo=googlechrome&logoColor=white)](#installation)
+[![Firefox](https://img.shields.io/badge/Firefox-142%2B-FF7139?style=for-the-badge&logo=firefoxbrowser&logoColor=white)](#installation)
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-8b7bff?style=for-the-badge)](manifest.json)
 [![License: MIT](https://img.shields.io/badge/license-MIT-ff8a4c?style=for-the-badge)](LICENSE)
 
-An AI chat on every new tab that is also a browsing agent. It searches the web, reads pages, and opens, clicks and types in your tabs, with **OpenCode Zen** (pay per use), **OpenCode Go** (subscription) or your **ChatGPT** plan, for Claude, GPT, Kimi, GLM and more.
+An AI chat on every new tab that is also a browsing agent, for Chrome, Edge, Brave, Opera, Vivaldi and other Chromium browsers, and Firefox. It searches the web, reads pages, and opens, clicks and types in your tabs, with **OpenCode Zen** (pay per use), **OpenCode Go** (subscription) or your **ChatGPT** plan, for Claude, GPT, Kimi, GLM and more.
 
 </div>
 
@@ -31,11 +32,13 @@ Built-in guides for Gmail, Outlook, Google Calendar, Docs, Drive and Maps, GitHu
 
 ### ✉️ Drafts, visuals and files
 - Emails, messages, posts and calendar events come back as cards you can copy, or open straight in Gmail, Outlook, X or Google Calendar.
-- It can draw charts, diagrams and small interactive widgets right in the answer. They run in a locked-down frame with no internet access.
+- It can draw charts, diagrams and small interactive widgets right in the answer. They run in a locked-down frame with no internet access. (In Firefox they're drawn without scripts, so they can't be interactive.)
 - Attach files and images to a message (📎, paste or drag and drop). It can also save what it makes as a file, or download one for you.
 
 ### 🖱️ Sees and uses any page
-With **Computer use** on (Settings → Agent), it takes screenshots of tabs and uses a real mouse and keyboard, so it works with anything on screen: canvas apps, maps, editors, drag and drop. On an unfamiliar page it starts with a labeled screenshot that boxes and numbers every control, including icon-only buttons and color swatches, so it knows what it's looking at and what each thing does. It works in background tabs without switching away from what you're doing. While it does, Edge shows a *"started debugging this browser"* bar, which goes away when the task ends; clicking **Cancel** on it stops screen control. With models that can't see images, it falls back to reading the page.
+With **Computer use** on (Settings → Agent), it takes screenshots of tabs and uses a real mouse and keyboard, so it works with anything on screen: canvas apps, maps, editors, drag and drop. On an unfamiliar page it starts with a labeled screenshot that boxes and numbers every control, including icon-only buttons and color swatches, so it knows what it's looking at and what each thing does. It works in background tabs without switching away from what you're doing. While it does, the browser shows a *"started debugging this browser"* bar, which goes away when the task ends; clicking **Cancel** on it stops screen control. With models that can't see images, it falls back to reading the page.
+
+Computer use needs a Chromium browser. Firefox doesn't give extensions a way to do it, so there Rold uses the page's elements instead (clicking, typing and reading still work).
 
 ### 🛡️ You decide how much it can do
 The pill under the chat box sets the permission mode:
@@ -66,7 +69,7 @@ Tasks that run on their own: every few minutes, daily, on weekdays, weekly, or o
 **Share** (top right of a chat) saves the chat as one web page that opens in any browser, on a phone or a computer, so you can send it to someone who doesn't use Rold. A preview shows exactly what's in it. Screenshots, your attachments and the agent's individual steps are left out unless you add them back. The page has no tracking and can't load anything from the internet. You can also copy the chat as text.
 
 ### 🪟 Side panel
-The same chat next to whatever page you're on (**Ctrl+Shift+Y**). It knows which page you're looking at, so *"summarize this"* just works. You can also right-click any page or selection → **Ask Rold**.
+The same chat next to whatever page you're on: the toolbar button or **Ctrl+Shift+Y** opens it (in Firefox it's the sidebar, **Alt+Shift+Y**). It knows which page you're looking at, so *"summarize this"* just works. You can also right-click any page or selection → **Ask Rold**.
 
 <table>
   <tr>
@@ -79,13 +82,27 @@ The same chat next to whatever page you're on (**Ctrl+Shift+Y**). It knows which
 
 ## Installation
 
-1. Download this repo (**Code → Download ZIP**) and extract it, or `git clone` it.
-2. Open `edge://extensions` and turn on **Developer mode**.
-3. Click **Load unpacked** and pick the `Rold` folder (the one with `manifest.json`).
-4. Open a new tab. When Edge asks about the changed new tab page, choose **Keep changes**.
+Download the zip for your browser from the [latest release](../../releases/latest): `Rold-<version>-chromium.zip` for Chrome, Edge, Brave, Opera, Vivaldi and other Chromium browsers, or `Rold-<version>-firefox.zip` for Firefox.
+
+### Chrome, Edge, Brave, Opera, Vivaldi…
+
+1. Extract the zip to a folder you'll keep (or `git clone` this repo).
+2. Open the extensions page (`chrome://extensions`, `edge://extensions`, `brave://extensions`…) and turn on **Developer mode**.
+3. Click **Load unpacked** and pick the folder with `manifest.json` in it.
+4. Open a new tab. If the browser asks about the changed new tab page, choose **Keep changes** (or **Keep it**).
 5. Settings opens by itself: paste an OpenCode key or sign in with ChatGPT, then pick a model.
 
-To update, pull or download the new version and click **↻** on Rold in `edge://extensions`.
+To update, extract the new version over the old folder and click **↻** on Rold in the extensions page.
+
+### Firefox (142 or later)
+
+1. Open `about:debugging#/runtime/this-firefox` and click **Load Temporary Add-on…**.
+2. Pick `Rold-<version>-firefox.zip` (or the `manifest.json` inside it, once extracted).
+3. Open a new tab, then follow step 5 above.
+
+A temporary add-on stays until Firefox restarts. To keep Rold installed for good, install it from Firefox Add-ons once it's listed there, or, in Firefox Developer Edition or Nightly, set `xpinstall.signatures.required` to `false` in `about:config` and install the zip from `about:addons` (⚙ → **Install Add-on From File…**).
+
+To build both zips from the source, run `store/build.ps1` (they land in `dist/`).
 
 ## Accounts
 
@@ -132,7 +149,7 @@ Models load as soon as you paste a key or sign in. Under the chat box you can sw
 </details>
 
 > [!NOTE]
-> Edge doesn't let extensions read or control browser-internal pages (`edge://`, `chrome://`) directly. Open Rold's side panel on one of those pages (toolbar button, or right-click → **Summarize this page with Rold**) and `read_tab` can capture the visible area and read it from the screenshot with a vision-capable model. For build and browser details, `browser_info` is faster.
+> Browsers don't let extensions read or control their own internal pages (`chrome://`, `edge://`, `about:` and the like) or the add-ons store. Open Rold's side panel on one of those pages (toolbar button, or right-click → **Summarize this page with Rold**) and `read_tab` can capture the visible area and read it from the screenshot with a vision-capable model. For build and browser details, `browser_info` is faster.
 
 ## Privacy
 
@@ -146,10 +163,11 @@ Models load as soon as you paste a key or sign in. Under the chat box you can sw
 
 ```
 manifest.json         MV3 manifest: new tab override, side panel, context menus
-background.js         side panel, right-click menu, routine alarms
+background.js         side panel (sidebar in Firefox), right-click menu, routine alarms
 newtab.html           new tab page
 sidepanel.html        side panel
 routine.html          background runner for routines
+visual.html           sandboxed page that runs visuals and the share preview (Chromium)
 css/app.css
 js/app.js             UI: chats, composer, settings, approvals
 js/agent.js           providers (Anthropic Messages, OpenAI Responses, Chat Completions) + agent loop
@@ -157,10 +175,13 @@ js/tools.js           search, read, browser-control and computer-use tools
 js/runner.js          runs a routine and saves its chat
 js/routines.js        schedule math
 js/storage.js         settings, chats, memories, routines
+js/share.js           turns a chat into one shareable web page
+js/compat.js          what differs between Chromium browsers and Firefox
 js/markdown.js        safe markdown renderer
+store/build.ps1       builds the Chromium and Firefox zips
 ```
 
-No build step: edit a file and reload the extension.
+No build step to try changes: edit a file and reload the extension. The Firefox zip gets its own manifest, which `store/build.ps1` writes from `manifest.json`.
 
 </details>
 
@@ -170,4 +191,4 @@ Open an [issue](../../issues/new) with what you asked, what happened, and which 
 
 ---
 
-<sub>MIT License · Not affiliated with Anthropic, OpenAI, OpenCode or Microsoft.</sub>
+<sub>MIT License · Not affiliated with Anthropic, OpenAI, OpenCode, Google, Microsoft or Mozilla.</sub>

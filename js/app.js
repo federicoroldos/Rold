@@ -8,6 +8,7 @@ import { currentPageInfo } from './tools.js';
 import { connectChatGPT } from './oauth.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
 import { SHARE_DEFAULTS, shareInventory, shareFileName, buildShareHTML, buildShareText } from './share.js';
+import { BROWSER, CAN_RUN_VISUALS, HAS_FAVICONS, HAS_DEBUGGER } from './compat.js';
 
 const MODE = document.body.dataset.mode; // 'newtab' | 'side'
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -173,7 +174,10 @@ function shell() {
 // ---------------------------------------------------------------------------
 // Helpers
 
+// Browsers without a favicon service for extensions (Firefox) get a plain globe instead.
+const GLOBE = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#888" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>');
 function favicon(url) {
+  if (!HAS_FAVICONS) return GLOBE;
   return chrome.runtime.getURL(`/_favicon/?pageUrl=${encodeURIComponent(url)}&size=32`);
 }
 function hostOf(u) {
@@ -567,6 +571,7 @@ function rerenderMessage(idx) {
 }
 
 // ```visual blocks render in a sandboxed page (visual.html) that has no extension access.
+// Browsers without manifest sandbox pages (Firefox) draw them without scripts instead.
 function visualTheme() {
   const cs = getComputedStyle(document.documentElement);
   const v = (n) => cs.getPropertyValue(n).trim();
@@ -584,8 +589,13 @@ function mountVisuals(root) {
     const src = $('.visual-src', host)?.value || '';
     const f = document.createElement('iframe');
     f.className = 'visual-frame';
-    f.setAttribute('sandbox', 'allow-scripts allow-popups');
     f.title = 'Visual';
+    if (!CAN_RUN_VISUALS) {
+      $('.visual-loading', host)?.remove();
+      host.append(staticVisual(f, src));
+      return;
+    }
+    f.setAttribute('sandbox', 'allow-scripts allow-popups');
     f.addEventListener('load', () => {
       const t = visualTheme();
       f.style.colorScheme = t.dark ? 'dark' : 'light'; // must match the frame's own scheme, or it paints an opaque background
@@ -595,6 +605,33 @@ function mountVisuals(root) {
     $('.visual-loading', host)?.remove();
     host.append(f);
   });
+}
+
+// A visual drawn as plain HTML and SVG: no scripts may run in the frame, which lets this page
+// measure it directly (same origin).
+function staticVisual(f, src) {
+  const t = visualTheme();
+  const vars = Object.entries(t.theme).filter(([, v]) => v && !/[;{}<]/.test(v)).map(([k, v]) => `${k}:${v}`).join(';');
+  const scheme = t.dark ? 'dark' : 'light';
+  const base = `:root{${vars};color-scheme:${scheme}}
+html,body{margin:0;padding:0;background:transparent;color:var(--text);font:14px/1.5 ${t.font || 'system-ui, sans-serif'}}
+*{box-sizing:border-box}body{padding:4px 2px}svg{max-width:100%}`;
+  // Like the sandbox page: nothing loads from the network. A whole document in the block still
+  // works wrapped in this one; the parser folds its own <html>, <head> and <body> tags in.
+  const csp = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:";
+  const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>${base}</style>`;
+  const body = src.replace(/<script[\s\S]*?(<\/script>|$)/gi, '');
+  f.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox');
+  f.style.colorScheme = scheme;
+  f.srcdoc = `<!doctype html><html><head>${head}</head><body>${body}</body></html>`;
+  f.addEventListener('load', () => {
+    const b = f.contentDocument?.body;
+    if (!b) return;
+    const fit = () => { f.style.height = `${Math.min(Math.max(Math.ceil(b.scrollHeight), 24), 1400)}px`; };
+    new ResizeObserver(fit).observe(b);
+    fit();
+  });
+  return f;
 }
 
 window.addEventListener('message', (e) => {
@@ -1175,8 +1212,8 @@ function openSettings(tab = settings.provider) {
         <select data-g="permission">${Object.entries(PERMISSIONS).map(([v, l]) => `<option value="${v}" ${settings.permission === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="field row"><span>Messages sent while it works</span>
         <select data-g="followUp"><option value="steer" ${settings.followUp !== 'queue' ? 'selected' : ''}>Steer</option><option value="queue" ${settings.followUp === 'queue' ? 'selected' : ''}>Queue</option></select></label>
-      <label class="field row"><span>Computer use</span>
-        <input type="checkbox" class="switch" data-g="computerUse" ${settings.computerUse ? 'checked' : ''}></label>
+      ${HAS_DEBUGGER ? `<label class="field row"><span>Computer use</span>
+        <input type="checkbox" class="switch" data-g="computerUse" ${settings.computerUse ? 'checked' : ''}></label>` : ''}
       <label class="field row"><span>Use the provider's built-in web search</span>
         <input type="checkbox" class="switch" data-g="nativeSearch" ${settings.nativeSearch ? 'checked' : ''}></label>
       <label class="field row"><span>Bookmarks<small>Search and add bookmarks</small></span>
@@ -1296,6 +1333,13 @@ async function renderSharePreview() {
   const html = await buildShareHTML(shareChatRef, shareOpts, shareDeps());
   const f = $('#sharePreview');
   if (!f || seq !== previewSeq) return;
+  if (!CAN_RUN_VISUALS) {
+    // No sandbox page to run scripts in (Firefox): show the page without them. The file itself
+    // still draws its charts when opened.
+    f.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
+    f.srcdoc = html;
+    return;
+  }
   // visual.html is the sandboxed page that runs scripts: it shows the page exactly as the file will.
   f.onload = () => f.contentWindow?.postMessage({ type: 'rold-doc', html }, '*');
   f.src = chrome.runtime.getURL('visual.html');
@@ -1736,7 +1780,7 @@ function bindSettings() {
           settings.extras = { ...settings.extras, [xk]: !!granted };
           e.target.checked = !!granted;
           saveSettings(settings);
-          if (on && !granted) toast('Edge did not grant that permission.');
+          if (on && !granted) toast(`${BROWSER} did not grant that permission.`);
         }, (err) => { e.target.checked = false; toast(err.message); });
       return;
     }
@@ -1744,7 +1788,7 @@ function bindSettings() {
       const val = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
       settings.memory = { ...settings.memory, [mk]: val };
       if (mk === 'history' && val) {
-        // Browsing history is an optional permission: ask Edge for it now (needs this click).
+        // Browsing history is an optional permission: ask the browser for it now (needs this click).
         chrome.permissions.request({ permissions: ['history'] }).then((granted) => {
           if (granted) return;
           settings.memory = { ...settings.memory, history: false };
