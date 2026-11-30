@@ -62,6 +62,9 @@ It remembers what matters about you (where you live, how you like answers, who's
 ### ⏰ Routines
 Tasks that run on their own: every few minutes, daily, on weekdays, weekly, or once at a set time (*"remind me in 20 minutes"*). They run in the background and send a notification with the result. A routine can start a new chat each time or keep adding to an existing one, and you can ask the agent to set one up for you. **Routines** in the sidebar lists them, with their recent runs, and lets you add, run, pause, edit or delete one.
 
+### 🔗 Share a chat
+**Share** (top right of a chat) saves the chat as one web page that opens in any browser, on a phone or a computer, so you can send it to someone who doesn't use Rold. A preview shows exactly what's in it. Screenshots, your attachments and the agent's individual steps are left out unless you add them back. The page has no tracking and can't load anything from the internet. You can also copy the chat as text.
+
 ### 🪟 Side panel
 The same chat next to whatever page you're on (**Ctrl+Shift+Y**). It knows which page you're looking at, so *"summarize this"* just works. You can also right-click any page or selection → **Ask Rold**.
 

@@ -7,6 +7,7 @@ import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKe
 import { currentPageInfo } from './tools.js';
 import { connectChatGPT } from './oauth.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
+import { SHARE_DEFAULTS, shareInventory, shareFileName, buildShareHTML, buildShareText } from './share.js';
 
 const MODE = document.body.dataset.mode; // 'newtab' | 'side'
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -65,6 +66,7 @@ const ICONS = {
   attach: ic('<path d="m20 11.5-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/>'),
   image: ic('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>'),
   broom: ic('<path d="M14 4 9.5 12M6 12h9l1.5 8H4.5z"/><path d="M8.5 16v4M12 16v4"/>'),
+  share: ic('<path d="M12 15V3M7.5 7.5 12 3l4.5 4.5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>'),
 };
 ICONS.clock = ICONS.routine;
 
@@ -120,6 +122,7 @@ function shell() {
       <header class="topbar">
         <button class="icon-btn" id="showSidebar" title="Chats">${MODE === 'side' ? ICONS.menu : ICONS.sidebar}</button>
         <div class="topbar-title"><button type="button" class="title-btn" id="topTitle"></button></div>
+        <button class="icon-btn" id="shareChat" title="Share chat" hidden>${ICONS.share}</button>
       </header>
       <div class="sheet">
       <div class="scroller" id="scroller">
@@ -163,6 +166,7 @@ function shell() {
       </div>
     </main>
     <div class="modal" id="settingsModal" hidden></div>
+    <div class="modal" id="shareModal" hidden></div>
   </div>`;
 }
 
@@ -498,6 +502,7 @@ function renderTopTitle() {
   t.disabled = !editable;
   t.title = editable ? 'Rename chat' : '';
   t.hidden = !t.textContent;
+  $('#shareChat').hidden = !editable;
 }
 
 function editTitle() {
@@ -1237,6 +1242,126 @@ function openRoutines() {
   renderRoutines();
 }
 
+// ---------------------------------------------------------------------------
+// Share: the chat as one web page anyone can open, no Rold needed (see share.js).
+
+let shareOpts = { ...SHARE_DEFAULTS };
+let shareChatRef = null;
+const shareDeps = () => ({ icons: ICONS, stepSummary });
+
+function openShare() {
+  if (!chat?.messages?.length) return;
+  shareChatRef = chat;
+  shareOpts = { ...SHARE_DEFAULTS };
+  const has = shareInventory(chat);
+  const sw = (key, label, hint) => (has[key]
+    ? `<label class="field row"><span>${label}${hint ? `<small>${hint}</small>` : ''}</span><input type="checkbox" class="switch" data-s="${key}" ${shareOpts[key] ? 'checked' : ''}></label>`
+    : '');
+  const sysShare = !!navigator.canShare?.({ files: [new File([''], 'chat.html', { type: 'text/html' })] });
+  const m = $('#shareModal');
+  m.innerHTML = `<div class="dialog share-dialog" role="dialog" aria-label="Share chat">
+    <div class="dlg-head"><h2>Share chat</h2><button class="icon-btn" data-close title="Close">${ICONS.x}</button></div>
+    <div class="dlg-body">
+      <p class="share-lede">Saves this chat as one web page. Anyone can open it in a browser, on a phone or a computer, without Rold. It only has what you see in the preview.</p>
+      ${has.steps || has.sources || has.visuals || has.files || has.screenshots ? `<section class="set-card">
+        ${has.steps ? `<label class="field row"><span>What the agent did<small data-stephint></small></span>
+          <select data-s="steps"><option value="none">Leave out</option><option value="summary" selected>Summary</option><option value="all">Every step</option></select></label>` : ''}
+        ${sw('sources', 'Sources')}
+        ${sw('visuals', 'Charts and visuals')}
+        ${sw('files', 'Your attachments', 'Images and file names you attached')}
+        ${sw('screenshots', 'Screenshots', 'Can show your tabs, accounts and messages')}
+      </section>` : ''}
+      <div class="share-preview-label">Preview</div>
+      <iframe class="share-preview" id="sharePreview" sandbox="allow-scripts allow-popups" title="Preview of the shared page"></iframe>
+    </div>
+    <div class="dlg-foot">
+      <button type="button" class="btn" data-share="text">${ICONS.copy}<span>Copy as text</span></button>
+      ${sysShare ? `<button type="button" class="btn" data-share="system">${ICONS.external}<span>Send…</span></button>` : ''}
+      <button type="button" class="btn primary" data-share="file">${ICONS.file}<span>Download page</span></button>
+    </div>
+  </div>`;
+  m.hidden = false;
+  updateStepHint();
+  renderSharePreview();
+}
+
+function updateStepHint() {
+  const el = $('#shareModal [data-stephint]');
+  if (el) el.textContent = { none: 'Only the answers', summary: 'A one-line count, like “Searched 3 times, read 5 pages”', all: 'Each step and its checklist, including what it typed and which pages it opened' }[shareOpts.steps];
+}
+
+let previewSeq = 0;
+async function renderSharePreview() {
+  const seq = ++previewSeq;
+  const html = await buildShareHTML(shareChatRef, shareOpts, shareDeps());
+  const f = $('#sharePreview');
+  if (!f || seq !== previewSeq) return;
+  // visual.html is the sandboxed page that runs scripts: it shows the page exactly as the file will.
+  f.onload = () => f.contentWindow?.postMessage({ type: 'rold-doc', html }, '*');
+  f.src = chrome.runtime.getURL('visual.html');
+}
+
+function closeShare() {
+  $('#shareModal').hidden = true;
+  $('#shareModal').innerHTML = '';
+  shareChatRef = null;
+}
+
+async function doShare(how, btn) {
+  const c = shareChatRef;
+  if (!c) return;
+  try {
+    if (how === 'text') {
+      await navigator.clipboard.writeText(buildShareText(c, shareOpts, shareDeps()));
+      toast('Copied. Paste it into any message.');
+      return;
+    }
+    btn.disabled = true;
+    const html = await buildShareHTML(c, shareOpts, shareDeps());
+    const name = shareFileName(c);
+    if (how === 'system') {
+      try {
+        await navigator.share({ files: [new File([html], name, { type: 'text/html' })], title: c.title || 'Chat' });
+        closeShare();
+      } catch (e) {
+        if (e.name !== 'AbortError') throw e;
+      }
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    closeShare();
+    toast('Saved. Send the file to anyone: it opens in any browser.');
+  } catch (e) {
+    toast(`Couldn't share: ${e.message}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function bindShare() {
+  const m = $('#shareModal');
+  $('#shareChat').addEventListener('click', openShare);
+  m.addEventListener('click', (e) => {
+    if (e.target === m || e.target.closest('[data-close]')) return closeShare();
+    const b = e.target.closest('[data-share]');
+    if (b) doShare(b.dataset.share, b);
+  });
+  m.addEventListener('change', (e) => {
+    const k = e.target.dataset?.s;
+    if (!k) return;
+    shareOpts[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+    if (k === 'steps') updateStepHint();
+    renderSharePreview();
+  });
+}
+
 function refreshTabDots() {
   $$('#settingsModal .tab').forEach((t) => {
     const on = isConfigured(settings, t.dataset.tab);
@@ -1654,6 +1779,7 @@ function bindSettings() {
 
 function bind() {
   $('#topTitle').addEventListener('click', editTitle);
+  bindShare();
   const input = $('#input');
   input.addEventListener('input', () => { autosize(); updateSendBtn(); });
   input.addEventListener('keydown', (e) => {
@@ -1896,7 +2022,8 @@ function bind() {
   document.addEventListener('click', () => closeMenus());
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (!$('#settingsModal').hidden) { $('#settingsModal').hidden = true; renderModelPill(); }
+      if (!$('#shareModal').hidden) closeShare();
+      else if (!$('#settingsModal').hidden) { $('#settingsModal').hidden = true; renderModelPill(); }
       else if (MENUS.some((id) => !$('#' + id).hidden)) closeMenus();
       else if (controller) controller.abort();
     }
