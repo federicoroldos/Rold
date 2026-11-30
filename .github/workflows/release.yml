@@ -1,0 +1,58 @@
+# Pushing a version tag (v0.9.1, v1.0.0…) builds the store zip and publishes a GitHub release with it.
+# Release notes come from store/release-notes/<version>.md; without that file, GitHub writes them from the commits.
+# To redo a release (say, after fixing its notes), run this workflow by hand with the tag.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to release, like v0.9.1
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Check the tag matches manifest.json
+        id: ver
+        shell: pwsh
+        run: |
+          $version = (Get-Content manifest.json -Raw | ConvertFrom-Json).version
+          if ($env:TAG -ne "v$version") { throw "Tag $env:TAG doesn't match manifest.json version $version. Bump the version first." }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Build the store zip
+        shell: pwsh
+        run: ./store/build.ps1
+
+      - name: Publish the release
+        shell: pwsh
+        run: |
+          $v = '${{ steps.ver.outputs.version }}'
+          $zip = "dist/Rold-$v.zip"
+          $notes = "store/release-notes/$v.md"
+          function Invoke-Gh { gh @args; if ($LASTEXITCODE -ne 0) { throw "gh $($args -join ' ') failed" } }
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Invoke-Gh release upload $env:TAG $zip --clobber
+            if (Test-Path $notes) { Invoke-Gh release edit $env:TAG --notes-file $notes }
+          } elseif (Test-Path $notes) {
+            Invoke-Gh release create $env:TAG $zip --title "Rold $v" --notes-file $notes --latest
+          } else {
+            Invoke-Gh release create $env:TAG $zip --title "Rold $v" --generate-notes --latest
+          }
+          $global:LASTEXITCODE = 0
