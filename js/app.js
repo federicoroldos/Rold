@@ -43,7 +43,6 @@ const ICONS = {
   gauge: ic('<path d="M4.5 18.5a9 9 0 1 1 15 0"/><path d="m12 14 4-5"/><circle cx="12" cy="14" r="1.2"/>'),
   page: ic('<path d="M4 5a2 2 0 0 1 2-2h9l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M14 3v5h5"/>'),
   key: ic('<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 8.8-8.8M16 7l3 3M18.5 4.5l2 2"/>'),
-  external: ic('<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>'),
   pause: ic('<path d="M9 5v14M15 5v14"/>', 'stroke-width="2.4"'),
   play: ic('<path d="M7 5v14l11-7z"/>'),
   shield: ic('<path d="M12 3 5 6v5c0 4.4 3 8.3 7 10 4-1.7 7-5.6 7-10V6z"/>'),
@@ -1228,7 +1227,6 @@ function providerPane(key) {
     </label>
     <div class="pane-actions">
       <button type="button" class="btn primary" data-use${useBlock(key) ? ` disabled title="${useBlock(key)}"` : ''}>Use ${esc(p.label)}</button>
-      ${p.keyUrl ? `<a class="btn link" href="${p.keyUrl}" target="_blank" rel="noopener">Get a key${ICONS.external}</a>` : ''}
       <span class="status" data-status></span>
     </div>
   </div>`;

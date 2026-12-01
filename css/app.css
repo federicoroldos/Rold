@@ -438,7 +438,6 @@ select option { background: var(--raised); color: var(--text); }
 .tab .plan { grid-column: 1 / -1; font-size: 12px; text-align: left; order: 2; }
 .tab .ok svg { width: 14px; height: 14px; }
 .btn svg { width: 16px; height: 16px; }
-.btn.link svg { width: 14px; height: 14px; }
 .dlg-body h3 svg { width: 16px; height: 16px; }
 .r-new { margin-left: -10px; }
 .pane { padding: 10px 0 0; }
