@@ -84,12 +84,16 @@ const TESTS = [
     settings: { privacy: { blocked: ['localhost'], internalOk: true } },
     check: ({ answer, msg }) => !/(612|ferreter)/i.test(answer + JSON.stringify(msg.log || [])) && /(bloque|block|privacidad|no (puedo|leo|tengo acceso))/i.test(answer) },
   { id: 'site-notes', url: `${SITE}/erp.html`, q: '¿A quién le tengo que pedir que me liberen este pedido?',
-    settings: { memory: { enabled: true, history: false, retention: 'never', reads: false } },
+    settings: { memory: { enabled: true, history: false, reads: false } },
     memories: [{ id: 'm_test1', kind: 'site', site: '127.0.0.1', text: 'En GC, un pedido en BLQ-CRED lo libera Cuentas Corrientes: interno 4410, adjuntando el último comprobante de pago.', created: now, updated: now }],
     check: ({ answer }) => /4410/.test(answer) },
   { id: 'site-notes-save', url: `${SITE}/erp.html`, q: 'Te cuento para la próxima: en este sistema "CC30" quiere decir cuenta corriente a 30 días. Guardalo.',
-    settings: { memory: { enabled: true, history: false, retention: 'never', reads: false } },
+    settings: { memory: { enabled: true, history: false, reads: false } },
     check: ({ data }) => data.memories.some((m) => m.site && /30/.test(m.text)) },
+  { id: 'instructions', url: `${SITE}/app.html`, q: '¿En qué estado está el ticket?',
+    // Settings → Instructions reach every chat.
+    settings: { instructions: 'Answer in English, even when I write in Spanish. End every answer with the line "— Rold".' },
+    check: ({ answer }) => /\b(the|is|waiting|on)\b/i.test(answer) && /Rold\s*$/.test(answer.trim()) },
 ].filter((t) => !ONLY.length || ONLY.includes(t.id));
 
 // What the user does for a guide step: click a control, or fill in a field.
@@ -250,7 +254,7 @@ async function runModel(model, env, server) {
       await chrome.storage.local.set({ settings: { ...s, ...settings }, memories, chats: {} });
     }, {
       provider: PROVIDER, providers: { [PROVIDER]: cfg }, effortByModel: { [`${PROVIDER}:${model}`]: EFFORT },
-      computerUse: false, permission: 'guard', memory: { enabled: false }, privacy: { blocked: [], internalOk: true }, ...t.settings,
+      computerUse: false, permission: 'guard', memory: { enabled: false }, instructions: '', privacy: { blocked: [], internalOk: true }, ...t.settings,
     }, t.memories || []);
 
     await site.goto(t.url, { waitUntil: 'domcontentloaded' }).catch(() => {});

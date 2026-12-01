@@ -308,12 +308,12 @@ svg { flex: none; }
 .effort-menu { width: 200px; }
 
 /* underlined fields (no boxes) */
-.mm-model select, .field input:not([type='checkbox']), .field select, .field textarea, .mem-add input {
+.mm-model select, .field input:not([type='checkbox']), .field select, .field textarea {
   width: 100%; border: 0; border-bottom: 1px solid var(--line-strong); border-radius: 0;
   background: transparent; padding: 7px 0; outline: 0; font-size: 14px; color: var(--text);
 }
 .field textarea { resize: vertical; }
-.mm-model select:focus, .field input:not([type='checkbox']):focus, .field select:focus, .field textarea:focus, .mem-add input:focus { border-bottom-color: var(--accent); }
+.mm-model select:focus, .field input:not([type='checkbox']):focus, .field select:focus, .field textarea:focus { border-bottom-color: var(--accent); }
 select option { background: var(--raised); color: var(--text); }
 
 /* ---------- messages ---------- */
@@ -436,9 +436,9 @@ select option { background: var(--raised); color: var(--text); }
 .set-card { background: var(--bg); border-radius: 12px; box-shadow: var(--shadow-xs); padding: 4px 18px; }
 .set-card > .field.row + .field.row { border-top: 1px solid var(--line); }
 .set-card .panes { padding-bottom: 16px; }
-.set-card > .field.row select { border-bottom-color: transparent; padding: 4px 0; cursor: pointer; }
+.set-card > .field.row select { border-bottom-color: transparent; padding: 4px 0; cursor: pointer; text-align: right; text-align-last: right; }
+.set-card > .field.row select option { text-align: left; }
 .set-card > .field.row select:hover { color: var(--text); }
-.set-card > .mem-add { margin-bottom: 14px; }
 .set-card > .r-new { margin: 4px 0 8px -10px; }
 .dlg-body h3 svg { color: var(--text-3); }
 .tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
@@ -482,9 +482,25 @@ select option { background: var(--raised); color: var(--text); }
 .mem-list { display: flex; flex-direction: column; margin: 4px 0 6px; }
 .mem-list:empty { display: none; }
 .mem-item { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); }
-.mem-kind { flex: none; width: 34px; font-size: 12.5px; color: var(--text-3); }
+.mem-site { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text-3); }
 .mem-text { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); padding: 9px 0; font-size: 14px; outline: 0; }
-.mem-add { margin: 2px 0 6px; }
+.instr-wrap { display: block; padding: 11px 0 14px; border-bottom: 1px solid var(--line); }
+.instr-wrap > span { display: block; color: var(--text); font-size: 14px; }
+.instr { display: block; margin-top: 8px; width: 100%; resize: none; overflow: hidden; border: 0; outline: 0; border-radius: 10px; padding: 10px 12px;
+  background: var(--bubble); box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.12); color: var(--text); font: inherit; font-size: 14px; line-height: 1.5; }
+.instr::placeholder { color: var(--text-3); }
+.instr:focus { box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.12), 0 0 0 1px var(--accent); }
+.field.excl-sites { padding-top: 11px; gap: 0; }
+.set-card > .field.row + .field.excl-sites { border-top: 1px solid var(--line); }
+.field.excl-sites > span { color: var(--text); font-size: 14px; }
+.excl-box { margin-top: 8px; background: var(--bubble); border-radius: 10px; box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.12); padding: 0 12px; }
+.excl-box .mem-list { margin: 0; }
+.excl-box .mem-item { border-bottom-color: var(--line-strong); }
+.field .excl-box > input, .field .excl-box > input:focus { border-bottom: 0; padding: 10px 0; }
+.field .excl-box input.mem-text, .field .excl-box input.mem-text:focus { border-bottom: 0; padding: 9px 0; }
+.excl-box:focus-within { box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.12), 0 0 0 1px var(--accent); }
+.excl-box .icon-btn { opacity: 0; transition: opacity 0.12s; }
+.excl-box .mem-item:hover .icon-btn, .excl-box .mem-item:focus-within .icon-btn { opacity: 1; }
 
 .routine-list { display: flex; flex-direction: column; margin: 0 0 6px; }
 .routine-list:empty { display: none; }
@@ -541,7 +557,6 @@ select option { background: var(--raised); color: var(--text); }
 /* ---- 0.8: attachments, checklist, questions, drafts, visuals, screenshots ---- */
 .field.row > span small { display: block; font-size: 12px; color: var(--text-3); margin-top: 1px; }
 .row-ctl, .field.row > .row-ctl { display: inline-flex; flex: none; align-items: center; gap: 10px; }
-.mem-add .btn svg { width: 15px; height: 15px; }
 
 .attach-row:empty { display: none; }
 .attach-row, .msg-files { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; white-space: normal; }
@@ -625,4 +640,3 @@ select option { background: var(--raised); color: var(--text); }
 .ctx-warn svg { width: 14px; height: 14px; flex: none; }
 .ctx-warn > span { flex: 1 1 180px; }
 .ctx-title.off { color: var(--text-3); }
-.priv-field { margin-top: 12px; }

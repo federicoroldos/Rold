@@ -2102,21 +2102,19 @@ export const TOOLS = [
     kind: 'memory',
     needsMemory: true,
     description:
-      'Remember something for future chats (stored on this device; the user can see and edit it). kind "fact" = lasting info about the user (preferences, name, location, projects); kind "task" = a notable outcome of a task worth knowing later (not short-lived details like a 10-minute hold). Task memories are dated automatically. Never store secrets.',
+      'Remember a lasting fact for future chats (stored on this device; the user can see and edit it): about the user (preferences, name, location, projects, how they like you to work), or with site, about how one website works. Not what happened in a task. Never store secrets.',
     parameters: obj({
-      text: str('One short, self-contained sentence, without a date.'),
-      kind: { type: 'string', enum: ['fact', 'task'] },
+      text: str('One short, self-contained sentence.'),
       site: str('For how one website or internal system works (what a code or status means, where something is, how a task is done there): its host, e.g. "erp.acme.com". The note then comes up whenever you work on that site (optional).'),
     }, ['text']),
     label: (a) => `Remembering: ${String(a.text || '').slice(0, 60)}`,
-    async run({ text, kind, site }, ctx) {
-      // The date is shown with each task memory, so drop one the model wrote in front.
-      text = String(text || '').trim().replace(/^[([]?\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}[)\]]?[\s:,-]*/, '').slice(0, 500);
+    async run({ text, site }, ctx) {
+      text = String(text || '').trim().slice(0, 500);
       if (!text) return { content: 'Nothing to save.', isError: true };
       const list = await getMemories(ctx.settings);
       if (list.some((m) => m.text.toLowerCase() === text.toLowerCase())) return { content: 'Already remembered.' };
       site = String(site || '').trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').replace(/[/:].*$/, '');
-      const m = { id: uid('m'), text, kind: site ? 'site' : kind === 'task' ? 'episodic' : 'core', ...(site ? { site } : {}), created: Date.now(), updated: Date.now() };
+      const m = { id: uid('m'), text, kind: site ? 'site' : 'core', ...(site ? { site } : {}), created: Date.now(), updated: Date.now() };
       await saveMemories([...list, m]);
       ctx.memories?.push(m);
       if (site) ctx.siteNotesSeen?.add(site);
@@ -2441,7 +2439,7 @@ export const TOOLS = [
       const list = await getMemories(ctx.settings);
       const hits = rank(list, query, (m) => m.text).slice(0, 25);
       return {
-        content: hits.map((m) => `[${m.id}] ${m.kind === 'episodic' ? `(task, ${new Date(m.updated || m.created).toLocaleDateString()}) ` : ''}${m.text}`).join('\n') || 'Nothing matches.',
+        content: hits.map((m) => `[${m.id}] ${m.text}`).join('\n') || 'Nothing matches.',
         detail: `${hits.length} memories`,
       };
     },

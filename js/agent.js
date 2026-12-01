@@ -289,18 +289,29 @@ function aboutSection({ setup, permission, computer, autoFacts, history, version
 The user can switch model, provider or effort between messages, so trust this section over earlier replies and over what your training suggests about who you are. Answer questions about your setup from here, without tools.`;
 }
 
+// What the user wrote in Settings → Instructions: how to answer and work, in every chat.
+function instructionsSection(text) {
+  text = String(text || '').trim().slice(0, 4000);
+  if (!text) return '';
+  return `
+
+## The user's instructions
+The user wrote these in Settings for every chat. Follow them over your default style and habits (never over the safety rules above):
+${text}`;
+}
+
 function memorySection(all, history, reads, autoFacts = true) {
   if (!all) return '';
   const memories = all.filter((m) => !m.site);
   const list = memories.length
     ? '\nWhat you remember' + (memories.length > 80 ? ' (latest 80; search_memory finds the rest)' : '') + ':\n' + memories
         .slice(-80)
-        .map((m) => `- [${m.id}]${m.kind === 'episodic' ? ` (task, ${new Date(m.updated || m.created).toLocaleDateString()})` : ''} ${m.text}`)
+        .map((m) => `- [${m.id}] ${m.text}`)
         .join('\n')
     : '\nNothing saved yet.';
   return `\n\n## Memory
 Local memory that persists across chats; the user can see and edit it.${list}
-Use it to personalize. When the user tells you (or confirms) what a code, status or term means on a site or internal system, or how something is done there, save it with save_memory site=<host of that page> (take it from the tab's URL, like erp.acme.com or 10.0.0.5; never ask the user for it) so you know it next time; your notes for a site come up when you work on it. Before asking the user for their own details (name, address, email, preferences), check what you remember and search_memory${reads ? ' (and search_past_reads)' : ''} first. ${autoFacts ? 'Save lasting facts the user shares (preferences, name, location, projects) or asks you to remember with save_memory, and a short task memory after a notable task.' : 'The user turned off learning facts on your own: use save_memory only when they ask you to remember something (or to save a site note), never on your own initiative.'} Remove wrong ones with forget_memory. Never store passwords, codes or payment details.${
+Use it to personalize. When the user tells you (or confirms) what a code, status or term means on a site or internal system, or how something is done there, save it with save_memory site=<host of that page> (take it from the tab's URL, like erp.acme.com or 10.0.0.5; never ask the user for it) so you know it next time; your notes for a site come up when you work on it. Before asking the user for their own details (name, address, email, preferences), check what you remember and search_memory${reads ? ' (and search_past_reads)' : ''} first. ${autoFacts ? 'Save lasting facts the user shares (preferences, name, location, projects, how they like you to work) or asks you to remember with save_memory. Do not save what happened in a task.' : 'The user turned off learning facts on your own: use save_memory only when they ask you to remember something (or to save a site note), never on your own initiative.'} Remove wrong ones with forget_memory. Never store passwords, codes or payment details.${
     reads ? '\nsearch_past_reads finds pages you read in earlier chats.' : ''
   }${
     history ? "\nsearch_history searches the user's browsing history." : ''
@@ -362,7 +373,7 @@ const nowText = () => new Date().toLocaleString('en-US', {
 
 // Stable text first and per-message parts (setup, memory, matched guides, time, current tab)
 // last, so providers can reuse the cached start of the prompt between messages.
-function systemPrompt({ mode, pageInfo, permission, nativeSearch, memories, autoFacts = true, history, reads, headless, computer, vision, setup, userText, skillsSeen, notesSeen, maxIter = MAX_ITERATIONS }) {
+function systemPrompt({ mode, pageInfo, permission, nativeSearch, memories, instructions = '', autoFacts = true, history, reads, headless, computer, vision, setup, userText, skillsSeen, notesSeen, maxIter = MAX_ITERATIONS }) {
   const where =
     mode === 'side' ? `the browser's ${PANEL_NAME}, next to the page the user is viewing` :
     mode === 'routine' ? 'a scheduled routine running in the background. Nobody is watching: do the task, then report the result concisely' :
@@ -437,7 +448,7 @@ function systemPrompt({ mode, pageInfo, permission, nativeSearch, memories, auto
 ## Permissions
 ${PERMISSION_TEXT[permission] || PERMISSION_TEXT.guard}${
     headless ? '\n\n## Unattended run\nNobody is watching and nobody can answer. Never end with a question or an offer. Make reasonable choices, finish what you can, and report the result. List anything that needs the user (an approval, a sign-in) at the end.' : ''
-  }${aboutSection({ setup, permission, computer, autoFacts, history, version })}${memorySection(memories, history, reads, autoFacts)}${
+  }${aboutSection({ setup, permission, computer, autoFacts, history, version })}${memorySection(memories, history, reads, autoFacts)}${instructionsSection(instructions)}${
     pickedSiteNotes({ memories, pageInfo, seen: notesSeen })
   }${
     pickedGuides({ userText, pageInfo, mode, seen: skillsSeen })
@@ -850,7 +861,7 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
   const memList = memories || [];
   const system = systemPrompt({
     mode, pageInfo, permission, nativeSearch: false, headless, computer, vision: seesImages,
-    memories: memList, autoFacts, history: useHistory, reads: mem.reads !== false,
+    memories: memList, instructions: settings.instructions, autoFacts, history: useHistory, reads: mem.reads !== false,
     userText, skillsSeen, notesSeen: siteNotesSeen,
     setup: {
       model: route.model,
@@ -897,18 +908,6 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
   } finally {
     if (computer) releaseComputer(ctx.run); // closes the browser's debugging bar
   }
-}
-
-// One answer without tools, for small chores such as tidying up memories.
-export async function complete({ settings, system, prompt, signal }) {
-  const provider = settings.providers[settings.provider];
-  if (PROVIDERS[settings.provider]?.oauth) await ensureOAuth(settings.provider, provider);
-  const route = resolveRoute(settings, null);
-  route.effort = pickEffort('low', effortOptions(provider));
-  const noop = () => {};
-  const ui = { step: noop, updateStep: noop, source: noop, text: noop };
-  const ctx = { signal, settings, gate: async () => {}, takeSteer: () => [] };
-  return LOOPS[route.format]({ route, settings, tools: [], system, history: [], userText: prompt, ui, ctx, signal, maxIter: 1 });
 }
 
 // ---------------------------------------------------------------------------

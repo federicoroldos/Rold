@@ -38,7 +38,8 @@ const DEFAULTS = {
   computerUse: true, // screenshots + real mouse/keyboard input through the debugger
   permission: 'guard', // 'read' | 'guard' | 'full'
   followUp: 'steer', // messages sent while the agent works: 'steer' | 'queue'
-  memory: { enabled: true, history: false, retention: 'never', reads: true }, // retention: 'never' | '30d' | '90d'; reads = keep a log of pages read
+  memory: { enabled: true, history: false, reads: true }, // enabled = Rold saves facts on its own; reads = keep a log of pages read
+  instructions: '', // how the user wants Rold to answer and work, used in every chat
   privacy: { blocked: [], internalOk: false }, // blocked: hosts Rold never reads; internalOk: the internal-page notice was seen
   extras: { bookmarks: false, sessions: false }, // optional browser permissions the user turned on
   theme: 'system',
@@ -132,19 +133,14 @@ export async function clearChats() {
 }
 
 // ---- memory (stays on this device) ----
-const DAY = 86400000;
-
-export async function getMemories(settings) {
+export async function getMemories() {
   const { memories } = await chrome.storage.local.get('memories');
   let list = Array.isArray(memories) ? memories : [];
-  const days = { '30d': 30, '90d': 90 }[settings?.memory?.retention];
-  if (days) {
-    const cutoff = Date.now() - days * DAY;
-    const kept = list.filter((m) => m.kind !== 'episodic' || (m.updated || m.created) >= cutoff);
-    if (kept.length !== list.length) {
-      list = kept;
-      await chrome.storage.local.set({ memories: list });
-    }
+  // Task notes (kind "episodic") were dropped in 0.11.2: clear any left from before.
+  const kept = list.filter((m) => m.kind !== 'episodic');
+  if (kept.length !== list.length) {
+    list = kept;
+    await chrome.storage.local.set({ memories: list });
   }
   return list;
 }

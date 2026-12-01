@@ -1,9 +1,9 @@
 import {
   PROVIDERS, getSettings, saveSettings, isConfigured, hasCredentials, getChats, saveChat, deleteChat, clearChats,
-  getMemories, saveMemories, getRoutines, saveRoutine, deleteRoutine, clearReads,
+  getMemories, saveMemories, getRoutines, saveRoutine, deleteRoutine,
 } from './storage.js';
 import { renderMarkdown, esc } from './markdown.js';
-import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, complete } from './agent.js';
+import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt } from './agent.js';
 import { currentPageInfo, clearPoint, setBlockedSites } from './tools.js';
 import { connectChatGPT } from './oauth.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
@@ -66,7 +66,6 @@ const ICONS = {
   file: ic('<path d="M12 4v11M7 10l5 5 5-5"/><path d="M5 20h14"/>'),
   attach: ic('<path d="m20 11.5-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/>'),
   image: ic('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>'),
-  broom: ic('<path d="M14 4 9.5 12M6 12h9l1.5 8H4.5z"/><path d="M8.5 16v4M12 16v4"/>'),
   share: ic('<path d="M12 15V3M7.5 7.5 12 3l4.5 4.5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>'),
 };
 ICONS.clock = ICONS.routine;
@@ -1286,34 +1285,31 @@ function openSettings(tab = settings.provider) {
         <input type="checkbox" class="switch" data-g="computerUse" ${settings.computerUse ? 'checked' : ''}></label>` : ''}
       <label class="field row"><span>Use the provider's built-in web search</span>
         <input type="checkbox" class="switch" data-g="nativeSearch" ${settings.nativeSearch ? 'checked' : ''}></label>
-      <label class="field row"><span>Bookmarks<small>Search and add bookmarks</small></span>
+      <label class="field row"><span>Search on bookmarks</span>
         <input type="checkbox" class="switch" data-x="bookmarks" ${settings.extras?.bookmarks && chrome.bookmarks ? 'checked' : ''}></label>
-      <label class="field row"><span>Recently closed tabs<small>Find and reopen closed tabs</small></span>
+      <label class="field row"><span>Find and reopen closed tabs</span>
         <input type="checkbox" class="switch" data-x="sessions" ${settings.extras?.sessions && chrome.sessions ? 'checked' : ''}></label>
       </section>
 
-      <h3>${ICONS.memory}Facts</h3>
+      <h3>${ICONS.memory}Instructions and Facts</h3>
       <section class="set-card">
+      <label class="instr-wrap"><span>Instructions</span><textarea class="instr" data-g="instructions" rows="1" maxlength="4000" placeholder="How Rold should answer and work, in every chat.">${esc(settings.instructions || '')}</textarea></label>
       <label class="field row"><span>Let Rold learn facts on its own</span>
         <input type="checkbox" class="switch" data-m="enabled" ${settings.memory.enabled ? 'checked' : ''}></label>
-      <label class="field row"><span>Keep facts about past tasks</span>
-        <select data-m="retention">${[['never', 'Forever'], ['30d', '30 days'], ['90d', '90 days']]
-          .map(([v, l]) => `<option value="${v}" ${settings.memory.retention === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <div class="mem-list" id="memList"></div>
-      <div class="key-row mem-add"><input id="memNew" placeholder="Add a fact" autocomplete="off">
-        <button type="button" class="btn small" data-memadd>Add</button>
-        <button type="button" class="btn small" data-memtidy title="Merge repeated facts and drop outdated ones (you confirm first)">${ICONS.broom}<span>Merge duplicates</span></button></div>
+      <div class="field excl-sites"><span>Facts</span>
+        <div class="excl-box"><div class="mem-list" id="memList"></div>
+        <input id="memNew" placeholder="Add a fact" autocomplete="off"></div></div>
       </section>
 
       <h3>${ICONS.shield}Privacy</h3>
       <section class="set-card">
       <label class="field row"><span>Use browsing history</span>
         <input type="checkbox" class="switch" data-m="history" ${settings.memory.history ? 'checked' : ''}></label>
-      <div class="field row"><span>Remember pages it reads</span>
-        <span class="row-ctl"><button type="button" class="btn small" data-clearreads title="Forget the pages Rold has read so far">Forget them</button>
-        <input type="checkbox" class="switch" data-m="reads" ${settings.memory.reads !== false ? 'checked' : ''}></span></div>
-      <label class="field priv-field"><span>Sites Rold never reads</span>
-        <textarea data-p="blocked" rows="3" spellcheck="false">${esc((settings.privacy?.blocked || []).join('\n'))}</textarea></label>
+      <label class="field row"><span>Remember pages it reads</span>
+        <input type="checkbox" class="switch" data-m="reads" ${settings.memory.reads !== false ? 'checked' : ''}></label>
+      <div class="field excl-sites"><span>Excluded sites</span>
+        <div class="excl-box"><div class="mem-list" id="blockList"></div>
+        <input id="blockNew" placeholder="Add a site" autocomplete="off" spellcheck="false"></div></div>
       </section>
 
       <h3>${ICONS.display}Appearance and data</h3>
@@ -1328,6 +1324,7 @@ function openSettings(tab = settings.provider) {
   m.hidden = false;
   showPane(tab);
   renderMemories();
+  renderBlocked();
   // Fill in model lists for connected accounts that have no list yet.
   for (const k of Object.keys(PROVIDERS)) {
     const c = settings.providers[k];
@@ -1578,6 +1575,40 @@ async function loadModels(key) {
   return ok;
 }
 
+// ---- Blocked sites (Settings → Privacy) ----
+
+// "https://www.MyBank.com/login" → "mybank.com"
+function siteHost(text) {
+  let s = text.trim().toLowerCase();
+  if (!s) return '';
+  try { if (/^[a-z][a-z0-9+.-]*:\/\//.test(s)) s = new URL(s).hostname; } catch {}
+  return s.replace(/^www\./, '').replace(/[/?#].*$/, '').replace(/:\d+$/, '');
+}
+
+function renderBlocked() {
+  const el = $('#blockList');
+  if (!el) return;
+  el.innerHTML = (settings.privacy?.blocked || [])
+    .map((h) => `<div class="mem-item"><span class="mem-text">${esc(h)}</span>
+      <button type="button" class="icon-btn" data-unblock="${esc(h)}" title="Unblock">${ICONS.trash}</button></div>`)
+    .join('');
+}
+
+async function setBlocked(list) {
+  settings.privacy = { ...settings.privacy, blocked: list };
+  setBlockedSites(list);
+  await saveSettings(settings);
+  renderBlocked();
+  refreshPageInfo();
+}
+
+// The Instructions box is as tall as its text.
+function fitInstr(t) {
+  if (!t || !t.offsetParent) return; // a hidden pane has no size yet
+  t.style.height = 'auto';
+  t.style.height = t.scrollHeight + 'px';
+}
+
 // ---- Memory (Settings) ----
 
 async function renderMemories() {
@@ -1586,8 +1617,8 @@ async function renderMemories() {
   const list = (await getMemories(settings)).sort((a, b) => (b.updated || b.created) - (a.updated || a.created));
   el.innerHTML = list
     .map((m) => `<div class="mem-item" data-mid="${esc(m.id)}">
-      <span class="mem-kind"${m.site ? ` title="${esc(m.site)}"` : ''}>${m.site ? 'Site' : m.kind === 'episodic' ? 'Task' : 'Fact'}</span>
-      <input class="mem-text" value="${esc(m.text)}" spellcheck="false">
+      <input class="mem-text" value="${esc(m.text)}" spellcheck="false">${m.site ? `
+      <span class="mem-site" title="Rold uses this on ${esc(m.site)}">${esc(m.site)}</span>` : ''}
       <button type="button" class="icon-btn" data-memdel="${esc(m.id)}" title="Forget">${ICONS.trash}</button></div>`)
     .join('');
 }
@@ -1595,59 +1626,6 @@ async function renderMemories() {
 async function updateMemories(fn) {
   await saveMemories(fn(await getMemories(settings)));
   renderMemories();
-}
-
-const TIDY_SYSTEM = `You clean up the saved memories of a personal browsing assistant. You get them as a JSON array of {id, kind, text}.
-Return only a JSON array of the memories to keep, as {id, kind, text}:
-- Merge duplicates and near duplicates into one memory (keep the id of one of them).
-- When two memories conflict, keep the newer-sounding or more specific one.
-- Drop memories that are clearly outdated, trivial or empty. Keep anything that could still matter.
-- Keep each text short, factual and in the same language it was written in. Do not invent anything.
-- kind stays "core" for lasting facts about the user and "episodic" for notes about past tasks.
-Reply with the JSON array only, no other text.`;
-
-async function tidyMemories(btn) {
-  const list = await getMemories(settings);
-  if (list.length < 3) return toast('Not enough facts to merge yet.');
-  if (!isConfigured(settings)) return toast('Connect a model first.');
-  const label = btn.innerHTML;
-  btn.disabled = true;
-  btn.textContent = 'Tidying…';
-  try {
-    const out = await complete({
-      settings,
-      system: TIDY_SYSTEM,
-      prompt: JSON.stringify(list.map((m) => ({ id: m.id, kind: m.kind, text: m.text }))),
-    });
-    let parsed = null;
-    try { parsed = JSON.parse(String(out).match(/\[[\s\S]*\]/)?.[0] || ''); } catch {}
-    if (!Array.isArray(parsed)) throw new Error('the model did not return a list.');
-    const byId = Object.fromEntries(list.map((m) => [m.id, m]));
-    const now = Date.now();
-    const used = new Set();
-    const next = parsed
-      .filter((x) => x && typeof x.text === 'string' && x.text.trim())
-      .slice(0, 400)
-      .map((x) => {
-        const old = byId[x.id] && !used.has(x.id) ? byId[x.id] : null;
-        if (old) used.add(old.id);
-        const text = x.text.trim().slice(0, 600);
-        return {
-          ...(old || {}), id: old ? old.id : 'm' + uid(), kind: x.kind === 'episodic' ? 'episodic' : 'core', text,
-          created: old?.created || now, updated: old && old.text === text ? old.updated || now : now,
-        };
-      });
-    if (!next.length) throw new Error('the model returned an empty list.');
-    if (!confirm(`Merge duplicates: ${list.length} facts now, ${next.length} after merging repeated ones and dropping outdated ones. Apply?`)) return;
-    await saveMemories(next);
-    renderMemories();
-    toast(`Facts merged: ${list.length} → ${next.length}.`);
-  } catch (err) {
-    toast('Could not merge facts: ' + (err.message || err));
-  } finally {
-    btn.disabled = false;
-    btn.innerHTML = label;
-  }
 }
 
 // ---- Routines ----
@@ -1732,6 +1710,7 @@ async function saveRoutineForm(form) {
 function showPane(key) {
   $$('#settingsModal .tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === key));
   $$('#settingsModal .pane').forEach((p) => (p.hidden = p.dataset.pane !== key));
+  fitInstr($('#settingsModal .instr'));
 }
 
 const loadTimers = {};
@@ -1743,23 +1722,13 @@ function bindSettings() {
     const tab = e.target.closest('[data-tab]');
     if (tab) return showPane(tab.dataset.tab);
 
-    // Memory
-    if (e.target.closest('[data-memadd]')) {
-      const inp = $('#memNew');
-      const text = inp.value.trim();
-      if (!text) return;
-      inp.value = '';
-      return updateMemories((l) => [...l, { id: 'm' + uid(), text, kind: 'core', created: Date.now(), updated: Date.now() }]);
-    }
+    // Blocked sites (added with Enter, see the keydown listener)
+    const unblock = e.target.closest('[data-unblock]');
+    if (unblock) return setBlocked((settings.privacy?.blocked || []).filter((h) => h !== unblock.dataset.unblock));
+
+    // Memory (facts are added with Enter, see the keydown listener)
     const memDel = e.target.closest('[data-memdel]');
     if (memDel) return updateMemories((l) => l.filter((x) => x.id !== memDel.dataset.memdel));
-    const tidy = e.target.closest('[data-memtidy]');
-    if (tidy) return tidyMemories(tidy);
-    if (e.target.closest('[data-clearreads]')) {
-      if (!confirm('Forget the pages Rold has read? This cannot be undone.')) return;
-      await clearReads();
-      return toast('Forgot the pages Rold has read.');
-    }
 
     // Routines
     if (e.target.closest('[data-rnew]')) {
@@ -1842,15 +1811,28 @@ function bindSettings() {
     updateMemories((l) => (text ? l.map((x) => (x.id === id ? { ...x, text, updated: Date.now() } : x)) : l.filter((x) => x.id !== id)));
   });
 
-  m.addEventListener('input', (e) => {
-    if (e.target.dataset.p === 'blocked') {
-      const list = e.target.value.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
-      settings.privacy = { ...settings.privacy, blocked: list };
-      setBlockedSites(list);
-      saveSettings(settings);
-      refreshPageInfo();
+  // Enter in "Add a fact" / "Block a site" adds it.
+  m.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    if (e.target.id === 'memNew') {
+      e.preventDefault();
+      const text = e.target.value.trim();
+      if (!text) return;
+      e.target.value = '';
+      updateMemories((l) => [...l, { id: 'm' + uid(), text, kind: 'core', created: Date.now(), updated: Date.now() }]);
       return;
     }
+    if (e.target.id !== 'blockNew') return;
+    e.preventDefault();
+    const host = siteHost(e.target.value);
+    if (!host) return;
+    e.target.value = '';
+    const now = settings.privacy?.blocked || [];
+    setBlocked(now.includes(host) ? now : [...now, host]);
+  });
+
+  m.addEventListener('input', (e) => {
+    if (e.target.classList.contains('instr')) fitInstr(e.target);
     const f = e.target.dataset.f;
     const g = e.target.dataset.g;
     const mk = e.target.dataset.m;
@@ -1889,7 +1871,6 @@ function bindSettings() {
           saveSettings(settings);
         }, () => {});
       }
-      if (mk === 'retention') getMemories(settings).then(renderMemories);
       saveSettings(settings);
       return;
     }
