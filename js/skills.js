@@ -188,6 +188,18 @@ export const SKILLS = [
 - Adding to cart is fine when asked; checkout and payment steps are always consequential.`,
   },
   {
+    name: 'mercadolibre',
+    title: 'Mercado Libre',
+    description: 'Search products and compare prices on Mercado Libre (Latin America).',
+    hosts: /(^|\.)mercado(libre|livre)\.(com|cl|com\.[a-z]{2})$/,
+    keywords: /\bmercado ?li[bv]re\b|\bmeli\b/i,
+    body: `- Use the user's country site: mercadolibre.com.uy, .com.ar, .com.mx, .cl, .com.co, .com.pe, mercadolivre.com.br and so on.
+- Search: https://listado.mercadolibre.com.<country>/<words-joined-by-hyphens>, e.g. listado.mercadolibre.com.uy/iphone-14-128gb. One read_url of it gives about 50 results with title, price and shipping: compare prices from that page instead of opening listings one by one.
+- Sort by lowest price by adding _OrderId_PRICE_NoIndex_True to the end of the search URL, e.g. listado.mercadolibre.com.uy/iphone-14-128gb_OrderId_PRICE_NoIndex_True.
+- Prices show "US$" for dollars or "$" for the local currency; keep each as shown. Results mix new, used and refurbished items, and accessories (cases, screen protectors) for the same product: skip those when comparing.
+- A /p/ product page compares sellers of the same product; open one only when the user needs the seller, stock or warranty.`,
+  },
+  {
     name: 'outlook',
     title: 'Outlook',
     description: 'Read mail and calendar, and draft email in Outlook on the web.',

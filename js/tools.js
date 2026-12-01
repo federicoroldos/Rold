@@ -7,11 +7,26 @@ import { snapshotPage, describeEl, clickEl, typeEl, pressKeyEl, scrollEl, runInP
 import { SKILLS, getSkill, skillText } from './skills.js';
 import { BROWSER, INTERNAL_URL, PANEL_NAME, browserName } from './compat.js';
 import { loadPdf, pdfReading, pdfFind, isPdfUrl, pdfPageImages } from './pdf.js';
+import { searchRegion } from './place.js';
 
 const MAX_TEXT = 15000;
+const FETCH_TIMEOUT = 12000; // ms for read_url's direct fetch before it tries a tab
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const EXT_ORIGIN = chrome.runtime.getURL('');
 const uid = (p = '') => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+// How much two short texts share their words (0 to 1, Dice coefficient), ignoring case, accents
+// and filler words. Used to spot a memory that repeats a saved one.
+const FILLER = new Set(['the', 'and', 'for', 'with', 'user', 'users', 'their', 'that', 'this', 'from', 'los', 'las', 'del', 'por', 'para', 'con', 'que', 'una', 'usuario']);
+const words = (t) => new Set(String(t).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').split(/[^a-z0-9$]+/).filter((w) => w.length > 2 && !FILLER.has(w)));
+export function similarity(a, b) {
+  const A = words(a);
+  const B = words(b);
+  if (!A.size || !B.size) return 0;
+  let both = 0;
+  for (const w of A) if (B.has(w)) both++;
+  return (2 * both) / (A.size + B.size);
+}
 
 // Tabs the agent opens live in their own tab group, which the user can take over at any time.
 export const AGENT_GROUP = 'Rold';
@@ -198,7 +213,11 @@ function readPage(maxLen, docArg, selector) {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
   const total = text.length;
-  if (total > maxLen) text = text.slice(0, maxLen) + `\n\n[truncated, ${total} characters total]`;
+  // Store and marketplace results (dozens of prices) get twice the room, so one read covers the
+  // whole results page instead of cutting it halfway and sending the agent into each listing.
+  const prices = (text.slice(0, maxLen * 2).match(/(?:\$U|[$€£]|\b(?:USD|UYU|ARS|MXN|CLP|COP|PEN|BRL|EUR|GBP)\b)\s?\d/g) || []).length;
+  const limit = prices >= 20 ? maxLen * 2 : maxLen;
+  if (total > limit) text = text.slice(0, limit) + `\n\n[truncated, ${total} characters total]`;
   if (!live) return { title, url, text: missed + text };
   // For read_tab: the frame's size (to skip hidden frames), whether this is a PDF viewer, and
   // PDFs shown inside the page (an invoice in an <embed>, a report in an <iframe>).
@@ -492,12 +511,80 @@ async function inject(tabId, func, args = []) {
   }
 }
 
+// Waits until the page's text is there and has stopped growing. Shops and news sites keep
+// loading images, ads and trackers long after the text is on screen, so waiting for the
+// tab to finish loading can take many seconds longer than reading needs.
+async function waitForText(tabId, ctx, timeout = 20000) {
+  const start = Date.now();
+  let last = -1;
+  let steady = 0;
+  while (Date.now() - start < timeout) {
+    await sleep(300);
+    if (ctx?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    const t = await chrome.tabs.get(tabId).catch(() => null);
+    if (!t) return;
+    if (isBlockedUrl(t.url)) return; // reading it reports the block
+    if (!isWebUrl(t.url)) continue;
+    let n = -1;
+    try {
+      const [r] = await withTimeout(chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => (document.readyState === 'loading' ? -1 : (document.body?.innerText || '').length),
+      }), 2000, 'probe');
+      n = r?.result ?? -1;
+    } catch {}
+    const done = t.status === 'complete';
+    if (n >= 0 && Math.abs(n - last) <= n * 0.02) steady++;
+    else steady = 0;
+    last = n;
+    // Plenty of text: one steady look once loaded, about a second while still loading.
+    // Little text (an app still drawing, an error page): about a second after it has loaded.
+    if (steady >= (n >= 300 ? (done ? 1 : 3) : done ? 3 : Infinity)) return;
+  }
+}
+
+// Sites that answer a plain fetch (no cookies) with a bot check or a sign-in redirect instead of
+// the page. Trying the fetch first there only costs time, so read_url goes straight to a tab,
+// where the site sees the user's own browser. Mercado Libre is known; others are learned when a
+// fetch lands on such a wall, for as long as this page stays open.
+const TAB_FIRST = /(^|\.)mercado(libre|livre)\.(com|cl|com\.[a-z]{2})$/;
+const learnedTabFirst = new Set();
+const hostOf = (u) => { try { return new URL(u).hostname.toLowerCase().replace(/^www\./, ''); } catch { return ''; } };
+const wantsTab = (u) => { const h = hostOf(u); return !!h && (TAB_FIRST.test(h) || learnedTabFirst.has(h)); };
+const learnWantsTab = (u) => { const h = hostOf(u); if (h) learnedTabFirst.add(h); };
+const WALL = /\/(gz\/)?(account-verification|captcha|challenge|security-check|robot-check|validate-captcha)|\/cdn-cgi\/challenge|\/sorry\/index/i;
+function botWall(asked, res) {
+  if ([401, 403, 429].includes(res.status) || (res.status === 503 && /cloudflare/i.test(res.headers.get('server') || ''))) return true;
+  try { return WALL.test(new URL(res.url).pathname) && !WALL.test(new URL(asked).pathname); } catch { return false; }
+}
+
+// read_url results kept for a few minutes per chat.
+const READ_CACHE = new Map();
+const READ_TTL = 10 * 60 * 1000;
+function keepRead(key, r) {
+  // A near-empty read is usually an error page or a sign-in wall: next time, try again.
+  if (!r || r.isError || r.content.length < 500) return r;
+  READ_CACHE.delete(key);
+  READ_CACHE.set(key, { at: Date.now(), r });
+  while (READ_CACHE.size > 40) READ_CACHE.delete(READ_CACHE.keys().next().value);
+  return r;
+}
+function cachedRead(key) {
+  const e = READ_CACHE.get(key);
+  if (!e || Date.now() - e.at > READ_TTL) { READ_CACHE.delete(key); return null; }
+  const min = Math.round((Date.now() - e.at) / 60000);
+  return {
+    ...e.r,
+    content: `${e.r.content}\n\n[You read this page ${min ? `${min} min` : 'moments'} ago in this chat; this is that same read.]`,
+    detail: 'Already read',
+  };
+}
+
 async function readViaTab(url, ctx) {
   const tab = await openAgentTab(url, ctx, false, false);
   try {
-    await waitForTab(tab.id, 20000);
+    await waitForText(tab.id, ctx);
     if (ctx?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    await sleep(900);
     return await inject(tab.id, readPage, [MAX_TEXT]);
   } finally {
     chrome.tabs.remove(tab.id).catch(() => {});
@@ -666,7 +753,7 @@ async function searchDdg(query, limit, signal) {
   const doc = await fetchDoc('https://html.duckduckgo.com/html/', signal, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ q: query, kl: 'wt-wt' }).toString(),
+    body: new URLSearchParams({ q: query, kl: searchRegion().ddg }).toString(),
   });
   const out = [];
   for (const el of doc.querySelectorAll('.result')) {
@@ -697,8 +784,11 @@ function decodeBing(href) {
   }
 }
 
+// Bing ranks results for the country given in cc (its interface stays in English for parsing).
+const bingCc = () => { const c = searchRegion().country; return c ? `&cc=${c}` : ''; };
+
 async function searchBing(query, limit, signal) {
-  const doc = await fetchDoc(`https://www.bing.com/search?q=${encodeURIComponent(query)}&setlang=en`, signal);
+  const doc = await fetchDoc(`https://www.bing.com/search?q=${encodeURIComponent(query)}&setlang=en${bingCc()}`, signal);
   const out = [];
   for (const li of doc.querySelectorAll('li.b_algo')) {
     const a = li.querySelector('h2 a');
@@ -713,7 +803,7 @@ async function searchBing(query, limit, signal) {
 }
 
 async function searchBingTab(query, limit, ctx) {
-  const tab = await openAgentTab(`https://www.bing.com/search?q=${encodeURIComponent(query)}`, ctx, false, false);
+  const tab = await openAgentTab(`https://www.bing.com/search?q=${encodeURIComponent(query)}${bingCc()}`, ctx, false, false);
   try {
     await waitForTab(tab.id, 15000);
     await sleep(600);
@@ -1048,7 +1138,7 @@ export const TOOLS = [
     kind: 'search',
     clientSearch: true, // replaced by the provider's native search when available
     description:
-      'Search the web. Returns titles, URLs and snippets. Use specific queries; run several searches for broad questions, then read_url the best results.',
+      'Search the web. Returns titles, URLs and snippets (which often include prices, dates and specs). Use specific queries; run several searches for broad questions at once, then read_url the best results together.',
     parameters: obj({ query: str('The search query.'), max_results: int('Number of results, 1-15 (default 8).') }, ['query']),
     label: (a) => `Searching “${a.query}”`,
     async run({ query, max_results }, ctx) {
@@ -1088,16 +1178,35 @@ export const TOOLS = [
     label: (a) => `Reading ${host(a.url)}`,
     async run({ url, pages }, ctx) {
       url = normalizeUrl(url);
+      // The same page again in this chat (its result was cleared to save space, or the model
+      // forgot it read it) comes from memory for a few minutes instead of loading it again.
+      const key = `${ctx.chatId || ''} ${url} ${pages || ''}`;
+      if (!isBlockedUrl(url)) {
+        const hit = cachedRead(key);
+        if (hit) return hit;
+      }
       let page = null;
       let scripted = true; // unknown until fetched: assume the page may need a real tab
+      // A slow server shouldn't hold up the turn: give the fetch (headers and body) a time limit,
+      // then fall back to a tab. Stopping the run still aborts it at once.
+      const ctl = new AbortController();
+      const stop = () => ctl.abort();
+      if (ctx.signal?.aborted) stop();
+      ctx.signal?.addEventListener('abort', stop, { once: true });
+      const timer = setTimeout(stop, FETCH_TIMEOUT);
       try {
-        const res = await fetch(url, { credentials: 'omit', signal: ctx.signal, redirect: 'follow' });
+        if (wantsTab(url)) throw new Error('This site only shows its pages in a real tab');
+        const res = await fetch(url, { credentials: 'omit', signal: ctl.signal, redirect: 'follow' });
         guardUrl(res.url || url);
+        if (botWall(url, res)) {
+          learnWantsTab(url);
+          throw new Error(`HTTP ${res.status}: a bot check instead of the page`);
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const type = res.headers.get('content-type') || '';
         if (/pdf/i.test(type) || (isPdfUrl(res.url || url) && !/html/i.test(type))) {
           try {
-            return await pdfResult(res.url || url, { pages, ctx, data: await res.arrayBuffer(), canFind: false });
+            return keepRead(key, await pdfResult(res.url || url, { pages, ctx, data: await res.arrayBuffer(), canFind: false }));
           } catch (e) {
             if (e.name === 'AbortError') throw e;
             return { content: `${url} is a PDF that couldn't be read: ${e.message}.`, isError: true };
@@ -1114,7 +1223,14 @@ export const TOOLS = [
           page = { title: url, url: res.url || url, text: body.slice(0, MAX_TEXT) };
         }
       } catch (e) {
-        if (e.name === 'AbortError' || /blocked Rold/.test(e.message)) throw e;
+        if (ctx.signal?.aborted || /blocked Rold/.test(e.message)) throw e;
+        // The server itself is slow (a tab would wait on it just the same): say so and move on.
+        if (e.name === 'AbortError') {
+          return { content: `${host(url)} didn't answer within ${FETCH_TIMEOUT / 1000} seconds. Use another source, or open it with open_tab only if this site is essential.`, isError: true };
+        }
+      } finally {
+        clearTimeout(timer);
+        ctx.signal?.removeEventListener('abort', stop);
       }
       // A short static page is complete as fetched; loading it again in a tab only costs time.
       if (!page || page.text.length < 80 || (page.text.length < 400 && scripted)) {
@@ -1128,12 +1244,12 @@ export const TOOLS = [
       }
       if (!page || !page.text) return { content: `Could not extract any text from ${url}.` };
       noteRead(ctx, { url: page.url || url, title: page.title, text: page.text });
-      return {
+      return keepRead(key, {
         content: `Title: ${page.title}\nURL: ${page.url || url}\n\n${page.text}`,
         sources: [{ title: page.title || host(url), url: page.url || url }],
         detail: `${page.text.length.toLocaleString()} chars`,
         url: page.url || url,
-      };
+      });
     },
   },
   {
@@ -1325,7 +1441,7 @@ export const TOOLS = [
     label: (a) => `Opening ${host(a.url)}`,
     async run({ url, active }, ctx) {
       const tab = await openAgentTab(normalizeUrl(url), ctx, !!active);
-      await waitForTab(tab.id);
+      await waitForText(tab.id, ctx);
       const t = await chrome.tabs.get(tab.id);
       return { content: `Opened tab id=${t.id}: ${t.title} (${t.url})`, url: t.url };
     },
@@ -1760,6 +1876,16 @@ export const TOOLS = [
     async run({ tab_id, labels, show_user }, ctx) {
       if (!ctx?.computer) {
         const tab = await targetTab(tab_id);
+        // Only the tab in front of its window can be captured. For a tab in the background, its
+        // text is more use to the agent than an error that costs a turn.
+        if (!tab.active && isWebUrl(tab.url) && !show_user) {
+          const page = await inject(tab.id, readPage, [MAX_TEXT]);
+          return {
+            content: `Tab id=${tab.id} isn't the one in front of its window, and without Computer use only that tab can be captured, so here is its text instead.\nTitle: ${page.title}\nURL: ${page.url}\n\n${page.text || '(no text)'}`,
+            detail: 'Text instead of a screenshot',
+            url: page.url || tab.url,
+          };
+        }
         const r = await visibleShot(tab, labels && !show_user);
         if (!show_user) return { ...r, url: tab.url };
         return { ...r, url: tab.url, showUser: true, content: r.content + '\nThis screenshot is shown to the user under your answer.' };
@@ -2106,19 +2232,35 @@ export const TOOLS = [
     parameters: obj({
       text: str('One short, self-contained sentence.'),
       site: str('For how one website or internal system works (what a code or status means, where something is, how a task is done there): its host, e.g. "erp.acme.com". The note then comes up whenever you work on that site (optional).'),
+      replaces: str('Id of a saved memory this one updates, corrects or contradicts: it is replaced instead of keeping both (optional).'),
     }, ['text']),
     label: (a) => `Remembering: ${String(a.text || '').slice(0, 60)}`,
-    async run({ text, site }, ctx) {
+    async run({ text, site, replaces }, ctx) {
       text = String(text || '').trim().slice(0, 500);
       if (!text) return { content: 'Nothing to save.', isError: true };
       const list = await getMemories(ctx.settings);
-      if (list.some((m) => m.text.toLowerCase() === text.toLowerCase())) return { content: 'Already remembered.' };
       site = String(site || '').trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').replace(/[/:].*$/, '');
-      const m = { id: uid('m'), text, kind: site ? 'site' : 'core', ...(site ? { site } : {}), created: Date.now(), updated: Date.now() };
-      await saveMemories([...list, m]);
-      ctx.memories?.push(m);
+      const old = replaces ? list.find((m) => m.id === replaces) : null;
+      if (replaces && !old) return { content: `No memory with id ${replaces}; nothing saved. Check the id, or save without replaces.`, isError: true };
+      if (!old) {
+        if (list.some((m) => m.text.toLowerCase() === text.toLowerCase())) return { content: 'Already remembered.' };
+        // Facts saved on Rold's own pile up: one that says nearly the same as a saved one is
+        // sent back, so the model updates that one (replaces=) or drops the new one.
+        const near = list.find((m) => (m.site || '') === site && similarity(m.text, text) >= 0.6);
+        if (near) return { content: `Not saved: memory [${near.id}] already says nearly this: "${near.text}". If the new one adds or corrects something, save it with replaces=${near.id}; otherwise there's nothing to do.` };
+      }
+      const now = Date.now();
+      const m = old
+        ? { ...old, text, kind: site ? 'site' : 'core', ...(site ? { site } : { site: undefined }), updated: now }
+        : { id: uid('m'), text, kind: site ? 'site' : 'core', ...(site ? { site } : {}), created: now, updated: now };
+      if (!m.site) delete m.site;
+      await saveMemories(old ? list.map((x) => (x.id === old.id ? m : x)) : [...list, m]);
+      if (ctx.memories) {
+        const k = ctx.memories.findIndex((x) => x.id === m.id);
+        if (k >= 0) ctx.memories[k] = m; else ctx.memories.push(m);
+      }
       if (site) ctx.siteNotesSeen?.add(site);
-      return { content: `Saved memory ${m.id}${site ? ` for ${site}` : ''}.`, detail: 'Saved' };
+      return { content: `${old ? 'Updated' : 'Saved'} memory ${m.id}${site ? ` for ${site}` : ''}.`, detail: old ? 'Updated' : 'Saved' };
     },
   },
   {

@@ -6,6 +6,7 @@ import { skillForUrl, skillsForText, skillIndex, skillText } from './skills.js';
 import { PROVIDERS } from './storage.js';
 import { ensureOAuth } from './oauth.js';
 import { BROWSER, PANEL_NAME, CAN_RUN_VISUALS } from './compat.js';
+import { userPlace } from './place.js';
 
 const MAX_ITERATIONS = 100; // model turns per task
 const HELPER_ITERATIONS = 25; // turns per helper agent (delegate)
@@ -13,11 +14,27 @@ const BUDGET_WARN = 10; // start warning when this many turns are left
 
 // A note added after each round of tool results once the budget runs low.
 // The last turn is answered without tools, so the work done so far is never thrown away.
-function budgetNote(i, max) {
+function budgetNote(i, max, ctx) {
   const left = max - (i + 1); // turns left after this one
   if (left === 1) return '[Step budget: this is your last turn. Tools are now off. Answer the user now with everything you found: what is done, what you could not get to, and how to continue. Do not apologize at length.]';
-  if (left <= BUDGET_WARN) return `[Step budget: ${left} turns left. Stop exploring and start wrapping up. If the task is too big to finish, answer with what you have and say what is left.]`;
-  return '';
+  const steps = left <= BUDGET_WARN ? `[Step budget: ${left} turns left. Stop exploring and start wrapping up. If the task is too big to finish, answer with what you have and say what is left.]` : '';
+  return [steps, timeNote(ctx)].filter(Boolean).join('\n');
+}
+
+// The user is waiting: past two minutes, and again past four, the model is told how long it has
+// been, so research ends with an answer instead of one more page. Routines run unwatched.
+const TIME_SOFT = 120;
+const TIME_HARD = 240;
+function timeNote(ctx) {
+  if (!ctx?.startedAt || ctx.mode === 'routine') return '';
+  const s = (Date.now() - ctx.startedAt) / 1000;
+  const level = s >= TIME_HARD ? 2 : s >= TIME_SOFT ? 1 : 0;
+  if (level <= (ctx.timeNoted || 0)) return '';
+  ctx.timeNoted = level;
+  const min = Math.floor(s / 60);
+  return level === 1
+    ? `[Time: the user has been waiting ${min} minutes. If you are researching and already have enough for a useful answer, answer now and say what you didn't get to check. If you are partway through doing something on a page, carry on.]`
+    : `[Time: the user has been waiting ${min} minutes. Unless you are partway through an action on a page, answer now with what you have, and say what is left and how to continue.]`;
 }
 const isLastTurn = (i, max) => i === max - 1;
 const OUT_OF_STEPS = '_(I ran out of steps before writing an answer. Ask me to continue and I will pick up from here.)_';
@@ -108,7 +125,7 @@ function resolveRoute(settings, sessionId) {
   if (key === 'chatgpt') {
     if (!cfg.oauth?.access) throw new Error('Sign in to ChatGPT in Settings first.');
     return {
-      format: 'responses', codex: true, oauth: true, sse: true, model,
+      format: 'responses', codex: true, oauth: true, sse: true, model, cacheKey: sessionId,
       url: `${CHATGPT_CODEX}/responses`,
       headers: {
         ...codexHeaders(cfg),
@@ -158,18 +175,40 @@ function pruneImages(msgs, keep, note = OLD_SHOT) {
   return seen;
 }
 
+// Prompt caching. Every turn of a task resends the whole conversation, and a provider that
+// recognizes the start it already processed answers sooner and bills it for less. DeepSeek,
+// Kimi, GLM and OpenAI cache a repeated start on their own; Anthropic models need breakpoints:
+// the system prompt (its stable part first) and the newest message, so the next turn reuses
+// everything up to there.
+const CACHE = { type: 'ephemeral' };
+function systemBlocks(system) {
+  const cut = system.indexOf('\n\n## Your setup');
+  const parts = cut > 0 ? [system.slice(0, cut), system.slice(cut)] : [system];
+  return parts.map((text) => ({ type: 'text', text, cache_control: CACHE }));
+}
+function withCacheMarks(body) {
+  const msgs = body.messages;
+  const last = msgs[msgs.length - 1];
+  if (!last) return body;
+  const content = typeof last.content === 'string'
+    ? [{ type: 'text', text: last.content, cache_control: CACHE }]
+    : last.content.map((b, j) => (j === last.content.length - 1 ? { ...b, cache_control: CACHE } : b));
+  return { ...body, system: systemBlocks(body.system), messages: [...msgs.slice(0, -1), { ...last, content }] };
+}
+
 // Sends a request whose body holds `msgs`; retries without images if the model rejects them.
 async function post(route, body, msgs, signal) {
   pruneImages(msgs, route.noVision ? 0 : MAX_IMAGES, route.noVision ? NO_VISION : OLD_SHOT);
   const opts = { sse: route.sse, oauth: route.oauth };
+  const send = () => postJSON(route.url, route.headers, route.format === 'anthropic' ? withCacheMarks(body) : body, signal, opts);
   try {
-    return await postJSON(route.url, route.headers, body, signal, opts);
+    return await send();
   } catch (e) {
     const visionError = e.status >= 400 && e.status < 500 && ![401, 403, 429].includes(e.status) && /image|vision|multi-?modal|modalit/i.test(e.message);
     if (route.noVision || !visionError || !pruneImages(msgs, Infinity)) throw e;
     route.noVision = true;
     pruneImages(msgs, 0, NO_VISION);
-    return postJSON(route.url, route.headers, body, signal, opts);
+    return send();
   }
 }
 
@@ -227,12 +266,16 @@ async function postJSON(url, headers, body, signal, opts = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Long tasks: once tool output in the conversation gets big, the oldest results are
-// cleared. The calls stay, so the model still knows what it did and can re-run them.
+// Long tasks: every tool result is sent again with each model turn, so a dozen page reads
+// make every later turn slow. Past a budget, older results are first cut to their start
+// (enough to remember what the page was and its first items), then cleared if still too big.
+// The calls stay, so the model still knows what it did and can re-run them.
 
-const CONTEXT_CHARS = 350000;
+const CONTEXT_CHARS = 150000;
 const KEEP_RESULTS = 6;
+const SHORT_CHARS = 2500;
 const CLEARED = '[Result cleared from context to save space. Re-run the tool if you need it again.]';
+const shortened = (t) => `${t.slice(0, SHORT_CHARS)}\n[Rest of this result cleared from context to save space (${t.length.toLocaleString()} characters in all). Re-run the tool if you need it again.]`;
 
 function resultSlots(msgs) {
   const slots = [];
@@ -254,8 +297,16 @@ function compact(msgs) {
   const slots = resultSlots(msgs);
   let total = slots.reduce((n, s) => n + partSize(s.o[s.k]), 0);
   if (total <= CONTEXT_CHARS) return;
-  for (const s of slots.slice(0, -KEEP_RESULTS)) {
-    if (total <= CONTEXT_CHARS * 0.6) break;
+  const old = slots.slice(0, -KEEP_RESULTS);
+  for (const s of old) {
+    if (total <= CONTEXT_CHARS * 0.6) return;
+    const v = s.o[s.k];
+    if (typeof v !== 'string' || v.length <= SHORT_CHARS * 1.5 || v === CLEARED || v.includes('[Rest of this result cleared')) continue;
+    s.o[s.k] = shortened(v);
+    total -= v.length - s.o[s.k].length;
+  }
+  for (const s of old) {
+    if (total <= CONTEXT_CHARS * 0.6) return;
     const size = partSize(s.o[s.k]);
     if (size < 400) continue;
     s.o[s.k] = CLEARED;
@@ -311,7 +362,7 @@ function memorySection(all, history, reads, autoFacts = true) {
     : '\nNothing saved yet.';
   return `\n\n## Memory
 Local memory that persists across chats; the user can see and edit it.${list}
-Use it to personalize. When the user tells you (or confirms) what a code, status or term means on a site or internal system, or how something is done there, save it with save_memory site=<host of that page> (take it from the tab's URL, like erp.acme.com or 10.0.0.5; never ask the user for it) so you know it next time; your notes for a site come up when you work on it. Before asking the user for their own details (name, address, email, preferences), check what you remember and search_memory${reads ? ' (and search_past_reads)' : ''} first. ${autoFacts ? 'Save lasting facts the user shares (preferences, name, location, projects, how they like you to work) or asks you to remember with save_memory. Do not save what happened in a task.' : 'The user turned off learning facts on your own: use save_memory only when they ask you to remember something (or to save a site note), never on your own initiative.'} Remove wrong ones with forget_memory. Never store passwords, codes or payment details.${
+Use it to personalize. When the user tells you (or confirms) what a code, status or term means on a site or internal system, or how something is done there, save it with save_memory site=<host of that page> (take it from the tab's URL, like erp.acme.com or 10.0.0.5; never ask the user for it) so you know it next time; your notes for a site come up when you work on it. Before asking the user for their own details (name, address, email, preferences), check what you remember and search_memory${reads ? ' (and search_past_reads)' : ''} first. ${autoFacts ? 'Save lasting facts the user shares (preferences, name, location, projects, how they like you to work) or asks you to remember with save_memory. When the user corrects how you worked or complains about it (wrong country or site, too slow, opened too much, unwanted conversions), save the lesson as a short rule for next time, unless a saved fact already says it. Do not save what happened in a task.' : 'The user turned off learning facts on your own: use save_memory only when they ask you to remember something (or to save a site note), never on your own initiative.'} When something new updates or contradicts a memory (they moved, changed their mind), save it with replaces=<that id> instead of adding a second one; remove wrong ones with forget_memory. Never store passwords, codes or payment details.${
     reads ? '\nsearch_past_reads finds pages you read in earlier chats.' : ''
   }${
     history ? "\nsearch_history searches the user's browsing history." : ''
@@ -371,6 +422,15 @@ const nowText = () => new Date().toLocaleString('en-US', {
   weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
 });
 
+// The user's country, from the time zone (see place.js), so the model doesn't guess it from
+// a UTC offset or from how the user writes.
+const placeText = () => {
+  const { zone, name, langs } = userPlace();
+  if (!zone && !name) return '';
+  const where = name ? `The user is most likely in ${name} (time zone ${zone || 'unknown'})` : `The user's time zone is ${zone}${langs.length ? `; browser languages ${langs.join(', ')}` : ''}`;
+  return `\n${where}. Go by this, not by their dialect or wording: several countries share a language and a UTC offset. Use that country's sites, stores and currency unless they say otherwise. (This is about places and prices, not the language of your answers.)`;
+};
+
 // Stable text first and per-message parts (setup, memory, matched guides, time, current tab)
 // last, so providers can reuse the cached start of the prompt between messages.
 function systemPrompt({ mode, pageInfo, permission, nativeSearch, memories, instructions = '', autoFacts = true, history, reads, headless, computer, vision, setup, userText, skillsSeen, notesSeen, maxIter = MAX_ITERATIONS }) {
@@ -428,13 +488,16 @@ function systemPrompt({ mode, pageInfo, permission, nativeSearch, memories, inst
 - For "this page", "this tab" or "here", call read_tab (it works behind logins, reads iframes and PDFs; a selector reads one part). To find a name, word or item on a long page, use read_tab find= (after scrolling to load everything on an endless feed) rather than reading it all or writing code. Before saying something isn't there, make sure you covered all of it: if counts don't add up, look again. Browser-internal pages (chrome://, edge://, about: and the like) can't be controlled, but read_tab can capture one after Rold was opened on it. For Rold or browser versions use browser_info. Say so when text came only from a screenshot.${
     acting ? acts : `\n- You can list and read tabs${computer ? ' and screenshot them' : ''}, see their controls with get_page_elements and point at them with point_to, but cannot click, type or navigate.`
   }
-- Call independent tools together in one turn; they run at the same time. For research with separate parts, delegate to helpers that work in parallel.
+- Call independent tools together in one turn; they run at the same time. Each of your turns takes much longer than a page read, so plan ahead: run the searches you'll need together, then read the 2-4 most promising results together in the next turn, instead of one search or one page per turn. For research with separate parts, delegate to helpers that work in parallel.
+- Search results often show the facts you need (prices, dates, specs) in their snippets: use them, and read a page only for what the snippets don't settle. Snippets can be out of date, so confirm the figures your answer rests on (the winner's price, say) on the page, and say which ones came only from a snippet.
 - For tasks with three or more steps, keep a checklist with update_todos and mark what you couldn't do as blocked.
 - Verify: after anything that should change something (sent, saved, added, changed), confirm it from a fresh look at the page. What the page shows (a "Saved" note, the item in its new place) is enough: don't repeat the action or probe the site's code or API to double-check. Only claim what you confirmed (never promise an undo, trash, refund or recovery the site didn't show you), and put anything not done on a line starting with [blocked] with the reason.
 - Use save_file when the user wants a file or export, then summarize it briefly instead of pasting it again.
 - Never do arithmetic over more than a few numbers in your head: compute totals, averages and counts ${acting ? "with run_js" : "step by step in writing"} (or use the figure the page shows).
 - [User follow-up] messages arrive mid-task: adjust right away. Earlier turns may start with a [Tool log] recorded by the app (never write one yourself). On long tasks old tool results may be cleared; re-run a tool if you need one again.
-- You have about ${maxIter} turns. Plan the shortest path and answer once you have enough.
+- You have about ${maxIter} turns. Plan the shortest path and answer once you have enough: when two good sources agree, don't open more pages to double-check.
+- Prices and shopping: look in the stores and marketplaces of the user's country. Read their search results pages (one read_url shows dozens of products with prices) and compare from there; open a single listing only for a detail the results don't show, and only for the few finalists.
+- Currency: give each price in the currency the source shows. Convert only when the user asks or when prices you compare are in different currencies; then state the rate once instead of converting every figure.
 - For lists (an inbox, a feed, results), work from the list page and open only the few items that matter. Prefer URLs that filter directly, e.g. mail.google.com/mail/u/0/#search/is:unread.
 - Answer directly and concisely in markdown: short paragraphs, bullets, tables for comparisons. Don't narrate your tool use. Never use em dashes (—) or en dashes (–); hyphens are fine.${formatsSection()}${
     headless ? '' : '\n\n## Routines\nFor things on a schedule ("every morning", "weekly") or later ("remind me at 5", "check back in an hour"), use create_routine. list_routines and update_routine manage existing ones.'
@@ -455,7 +518,7 @@ ${PERMISSION_TEXT[permission] || PERMISSION_TEXT.guard}${
   }
 
 ## Now
-Current date and time: ${nowText()}.${
+Current date and time: ${nowText()}.${placeText()}${
     pageInfo?.blocked ? `\nThe user's current tab (id=${pageInfo.id}) is on ${host(pageInfo.url)}, a site the user blocked Rold from: don't read or act on it.`
     : pageInfo ? `\nThe user's current tab (id=${pageInfo.id}): "${pageInfo.title}" (${pageInfo.url})` : ''
   }`;
@@ -466,7 +529,7 @@ const HELPER_TOOLS = new Set(['web_search', 'read_url', 'read_tab', 'list_tabs',
 function helperPrompt() {
   return `You are a research helper for Rold, an AI agent in the user's web browser (${BROWSER}). Rold gave you one job. Do it with your tools, then reply with a report for Rold (the user does not see it directly).
 
-Current date and time: ${nowText()}.
+Current date and time: ${nowText()}.${placeText()}
 
 - Search the web and read the most relevant pages before reporting. Run several searches when the job needs it, and call independent tools together in one turn.
 - You can read pages and tabs, but you cannot click, type or change anything.
@@ -551,22 +614,34 @@ async function execTool(tools, name, args, ctx, ui) {
   let label = tool.name;
   try { label = tool.label(args); } catch {}
   const sig = name + JSON.stringify(args);
+  // Models sometimes send the same page read twice in one turn. The second waits for the first
+  // instead of loading the page again, and points to it instead of repeating the text.
+  const dedupe = name === 'read_url';
+  ctx.inflight ||= new Map();
+  if (dedupe && ctx.inflight.has(sig)) {
+    await ctx.inflight.get(sig);
+    return { content: 'Same read as another call in this turn: its result has the page.' };
+  }
   ctx.recentCalls = [...(ctx.recentCalls || []), sig].slice(-8);
   const repeats = ctx.recentCalls.filter((x) => x === sig).length;
   const step = tool.silent ? null : ui.step({ kind: tool.kind, label, status: 'running' });
   let r;
+  const running = (async () => tool.run(args, ctx))();
+  if (dedupe) ctx.inflight.set(sig, running.catch(() => {}));
   try {
-    r = await tool.run(args, ctx);
+    r = await running;
   } catch (e) {
     if (e.name === 'AbortError') throw e;
     r = { content: `Error: ${e.message}`, isError: true, detail: e.message };
+  } finally {
+    if (dedupe) ctx.inflight.delete(sig);
   }
   if (typeof r.content !== 'string') r.content = String(r.content ?? '');
   if (step != null) ui.updateStep(step, { status: r.isError ? 'error' : 'done', detail: r.detail || (r.isError ? r.content : '') });
   if (repeats >= 3) {
     r.content += `\n\n[Note: you have made this exact call ${repeats} times in your last few steps. If it is not getting you closer, try a different approach, or answer with what you have.]`;
   }
-  (r.sources || []).forEach((s) => ui.source(s));
+  (r.sources || []).forEach((s) => ui.source(tool.kind === 'search' ? s : { ...s, read: true }));
   if (r.todos) ui.todos?.(r.todos);
   if (r.showUser && r.image) ui.image?.(r.image);
   ui.log?.({ name, args: logArgs(args), result: r.content.slice(0, 600), ...(r.isError ? { error: true } : {}) });
@@ -631,7 +706,7 @@ async function runAnthropic({ route, tools, system, history, userText, images = 
         b.content.forEach((r) => r.url && ui.source({ title: r.title, url: r.url }));
       } else if (b.type === 'text') {
         text += b.text;
-        (b.citations || []).forEach((c) => c.url && ui.source({ title: c.title, url: c.url }));
+        (b.citations || []).forEach((c) => c.url && ui.source({ title: c.title, url: c.url, read: true }));
       }
     }
     // Pass the assistant content back unchanged (thinking + server tool blocks included).
@@ -651,7 +726,7 @@ async function runAnthropic({ route, tools, system, history, userText, images = 
       });
       const steer = ctx.takeSteer();
       if (steer.length) results.push({ type: 'text', text: steerText(steer) });
-      const note = budgetNote(i, maxIter);
+      const note = budgetNote(i, maxIter, ctx);
       if (note) results.push({ type: 'text', text: note });
       messages.push({ role: 'user', content: results });
       continue;
@@ -680,6 +755,8 @@ async function runResponses({ route, tools, system, history, userText, images = 
   else if (codex) base.reasoning = { summary: 'auto' };
   base.store = false;
   base.include = ['reasoning.encrypted_content'];
+  // Sends every turn of a chat to the same cache, as the Codex CLI does.
+  if (codex && route.cacheKey) base.prompt_cache_key = route.cacheKey;
   if (codex) {
     base.stream = true;
     base.parallel_tool_calls = false;
@@ -709,7 +786,7 @@ async function runResponses({ route, tools, system, history, userText, images = 
         for (const c of item.content || []) {
           if (c.type === 'output_text') {
             text += c.text;
-            (c.annotations || []).forEach((a) => a.type === 'url_citation' && ui.source({ title: a.title, url: a.url }));
+            (c.annotations || []).forEach((a) => a.type === 'url_citation' && ui.source({ title: a.title, url: a.url, read: true }));
           } else if (c.type === 'refusal') text += c.refusal;
         }
       } else if (item.type === 'function_call') calls.push(item);
@@ -737,7 +814,7 @@ async function runResponses({ route, tools, system, history, userText, images = 
     const extra = [];
     if (shots.length) extra.push({ role: 'user', content: shots });
     if (steer.length) extra.push({ role: 'user', content: steerText(steer) });
-    const note = budgetNote(i, maxIter);
+    const note = budgetNote(i, maxIter, ctx);
     if (note) extra.push({ role: 'user', content: note });
     input = [...input, ...replay(resp.output), ...outputs, ...extra];
   }
@@ -785,7 +862,7 @@ async function runChat({ route, tools, system, history, userText, images = [], u
     if (shots.length) messages.push({ role: 'user', content: shots });
     const steer = ctx.takeSteer();
     if (steer.length) messages.push({ role: 'user', content: steerText(steer) });
-    const note = budgetNote(i, maxIter);
+    const note = budgetNote(i, maxIter, ctx);
     if (note) messages.push({ role: 'user', content: note });
   }
   return OUT_OF_STEPS;
@@ -875,7 +952,7 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
   });
   const loop = LOOPS[route.format];
   const ctx = {
-    signal, mode, permission, headless, settings, computer, skillsSeen, siteNotesSeen,
+    signal, mode, permission, headless, settings, computer, skillsSeen, siteNotesSeen, startedAt: Date.now(),
     vision: seesImages, memories: memList,
     chatId: sessionId,
     run: run || { agentTabs: new Set(), lastAgentFocus: 0 },
@@ -896,7 +973,7 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
     const ok = r && !r.isError && r.content;
     ui.updateStep(step, { status: 'done', detail: ok ? r.detail || '' : 'Left for later' });
     if (ok) {
-      (r.sources || []).forEach((x) => ui.source(x));
+      (r.sources || []).forEach((x) => ui.source({ ...x, read: true }));
       ui.log?.({ name, args: logArgs(args), result: r.content.slice(0, 600) });
       if (seesImages) images = [...images, ...resultImages(r)];
       const extra = r.url ? siteGuide(r.url, ctx) + siteNotes(r.url, ctx) : '';

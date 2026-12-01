@@ -49,9 +49,18 @@ async function main() {
     let needsApproval = false;
     const seen = new Set();
     const ui = {
-      step(s) { am.steps.push({ ...s }); setStatus(s.label); return am.steps.length - 1; },
-      updateStep(i, patch) { Object.assign(am.steps[i], patch); },
-      source(s) { if (s?.url && !seen.has(s.url)) { seen.add(s.url); am.sources.push({ title: s.title || s.url, url: s.url }); } },
+      step(s) { am.steps.push({ at: Date.now(), ...s }); setStatus(s.label); return am.steps.length - 1; },
+      updateStep(i, patch) {
+        const s = am.steps[i];
+        if (s.status === 'running' && patch.status && patch.status !== 'running' && s.at) patch = { ...patch, took: Date.now() - s.at };
+        Object.assign(s, patch);
+      },
+      source(s) {
+        if (!s?.url) return;
+        if (seen.has(s.url)) { if (s.read) { const had = am.sources.find((x) => x.url === s.url); if (had) had.read = true; } return; }
+        seen.add(s.url);
+        am.sources.push({ title: s.title || s.url, url: s.url, ...(s.read ? { read: true } : {}) });
+      },
       text(t) { am.text = t; },
       log(entry) { (am.log ||= []).push(entry); if (am.log.length > 150) am.log.splice(0, am.log.length - 150); },
       todos(list) { am.todos = list; },

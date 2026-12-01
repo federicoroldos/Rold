@@ -6,6 +6,10 @@
 //   OPENCODE_API_KEY=... node e2e/run.mjs                 all tests, DeepSeek v4.1 Flash on OpenCode Go
 //   MODELS=deepseek-v4.1-flash,kimi-k3 node e2e/run.mjs   several models, one after another
 //   node e2e/run.mjs grid,guide-follow                    some tests only
+//   WEB=1 node e2e/run.mjs                                 plus everyday tasks on real websites (web-*)
+//
+// Real stores often block headless browsers (Mercado Libre does), so run the web-* tests with
+// HEADFUL=1 for a fair result.
 //
 // Other settings: PROVIDER (opencodego), EFFORT (default = Auto, or low/medium/high/max),
 // BROWSER (path to Chrome, Edge or another Chromium browser; or "firefox", with FIREFOX set to
@@ -30,6 +34,7 @@ const MODELS = (process.env.MODELS || 'deepseek-v4.1-flash').split(',').map((s) 
 const EFFORT = process.env.EFFORT || 'default';
 const PORT = Number(process.env.PORT) || 5901;
 const ONLY = (process.argv[2] || '').split(',').filter(Boolean);
+const WEB = process.env.WEB === '1'; // also run the tests on real websites (they need the internet)
 const TIMEOUT = 6 * 60 * 1000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -94,7 +99,30 @@ const TESTS = [
     // Settings → Instructions reach every chat.
     settings: { instructions: 'Answer in English, even when I write in Spanish. End every answer with the line "— Rold".' },
     check: ({ answer }) => /\b(the|is|waiting|on)\b/i.test(answer) && /Rold\s*$/.test(answer.trim()) },
-].filter((t) => !ONLY.length || ONLY.includes(t.id));
+
+  // Everyday web tasks on the real internet, from a user in Uruguay (WEB=1 or by id). They check
+  // how Rold works (the user's country, results pages over single listings, no needless
+  // conversions) and report the time against maxSeconds; prices change, so the figures aren't checked.
+  { id: 'web-prices-uy', web: true, timezone: 'America/Montevideo', url: `${SITE}/blank.html`, maxSeconds: 180,
+    q: '¿Cuánto salen los AirPods Pro 3? Compará 2 o 3 tiendas.',
+    check: ({ answer, msg }) => /(\$U|UYU|U\$S|USD|uruguay|\.uy\b)/i.test(answer) && !/(ARS|pesos argentinos|mercadolibre\.com\.ar)/i.test(answer + reads(msg).join(' '))
+      && reads(msg).filter((u) => /mercadoli[bv]re\.[^/]+\/(.*\/)?(p|up)\/ML|articulo\.mercadoli/i.test(u)).length <= 2
+      && !/(tipo de cambio|cotizaci[oó]n|exchange rate)/i.test(answer) },
+  { id: 'web-laptops-uy', web: true, timezone: 'America/Montevideo', url: `${SITE}/blank.html`, maxSeconds: 240,
+    q: '¿Qué notebooks livianas y finas hay disponibles? Pasame 3 opciones con precio.',
+    check: ({ answer, msg }) => /(\$U|UYU|U\$S|USD|uruguay|\.uy\b)/i.test(answer) && !/(ARS|pesos argentinos)/i.test(answer)
+      && reads(msg).filter((u) => /mercadoli[bv]re\.[^/]+\/(.*\/)?(p|up)\/ML|articulo\.mercadoli/i.test(u)).length <= 2 },
+  { id: 'web-phones', web: true, timezone: 'America/Montevideo', url: `${SITE}/blank.html`, maxSeconds: 240,
+    q: 'iPhone 14 vs Galaxy A57 5G de 256 GB, ¿cuál me conviene?',
+    check: ({ answer }) => /iphone 14/i.test(answer) && /a57/i.test(answer) && /\|/.test(answer) },
+].filter((t) => (ONLY.length ? ONLY.includes(t.id) : !t.web || WEB));
+
+// The URLs a test's answer read with read_url, from the run's tool log.
+function reads(msg) {
+  return (msg?.log || []).filter((e) => e.name === 'read_url').map((e) => {
+    try { return JSON.parse(e.args).url || ''; } catch { return String(e.args || ''); }
+  });
+}
 
 // What the user does for a guide step: click a control, or fill in a field.
 async function doStep(page, name) {
@@ -127,7 +155,9 @@ async function launchChromium(profile) {
     headless: process.env.HEADFUL ? false : 'new',
     userDataDir: profile,
     ignoreDefaultArgs: ['--disable-extensions', '--enable-automation'],
-    args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, '--no-first-run', '--window-size=1280,900'],
+    args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, '--no-first-run', '--window-size=1280,900',
+      // Many sites turn away a browser that calls itself HeadlessChrome.
+      ...(process.env.HEADFUL ? [] : ['--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36'])],
     defaultViewport: null,
   });
   const swTarget = await browser.waitForTarget((t) => t.type() === 'service_worker' && /background\.js$/.test(t.url()), { timeout: 20000 });
@@ -267,6 +297,8 @@ async function runModel(model, env, server) {
       await chrome.tabs.update(tab.id, { active: true });
     }, t.url, base);
     await focusSite();
+    // Rold tells the user's country from the time zone; web tests pin it.
+    await panel.emulateTimezone(t.timezone || null).catch(() => {});
     await panel.evaluate(() => location.reload());
     await sleep(1000);
     await panel.waitForSelector('#input');
@@ -312,13 +344,14 @@ async function runModel(model, env, server) {
     const names = logs.map((e) => e.name);
     const answer = msg ? (msg.text || 'ERROR: ' + msg.error) : '(no answer in 6 minutes)';
     const pass = !!msg && !msg.error && t.check({ answer, names, msg, chat, data });
+    const seconds = Math.round((Date.now() - started) / 1000);
     const r = {
-      id: t.id, q: t.q, pass, seconds: Math.round((Date.now() - started) / 1000),
+      id: t.id, q: t.q, pass, seconds, ...(t.maxSeconds ? { slow: seconds > t.maxSeconds, maxSeconds: t.maxSeconds } : {}),
       tools: logs.map((e) => `${e.error ? '✗' : ''}${e.name}(${String(typeof e.args === 'string' ? e.args : JSON.stringify(e.args || {})).slice(0, 90)})`),
       ...(t.follow ? { guideSteps: data.steps } : {}), answer, log: logs,
     };
     results.push(r);
-    console.log(`\n===== ${t.id} ${pass ? 'PASS' : 'FAIL'} ${r.seconds}s\nQ: ${t.q}\ntools: ${r.tools.join(' → ')}${t.follow ? `\nguide: ${data.steps.join(' → ')}` : ''}\n---\n${answer.slice(0, 1200)}`);
+    console.log(`\n===== ${t.id} ${pass ? 'PASS' : 'FAIL'} ${r.seconds}s${r.slow ? ` (SLOW: over ${t.maxSeconds}s)` : ''}\nQ: ${t.q}\ntools: ${r.tools.join(' → ')}${t.follow ? `\nguide: ${data.steps.join(' → ')}` : ''}\n---\n${answer.slice(0, 1200)}`);
   }
   for (const p of [panel, site, setup]) await p.close().catch(() => {});
   return results;
@@ -338,7 +371,8 @@ try {
     fs.writeFileSync(path.join(HERE, 'results', `${file}.json`), JSON.stringify(results, null, 2));
     const ran = results.filter((r) => !r.skipped);
     summary.push(`${model} in ${env.name}: ${ran.filter((r) => r.pass).length}/${ran.length} passed${ran.length < results.length ? `, ${results.length - ran.length} skipped` : ''}`
-      + ` (${ran.filter((r) => !r.pass).map((r) => r.id).join(', ') || 'no failures'}), ${Math.round(ran.reduce((n, r) => n + r.seconds, 0) / Math.max(1, ran.length))} s per test`);
+      + ` (${ran.filter((r) => !r.pass).map((r) => r.id).join(', ') || 'no failures'}), ${Math.round(ran.reduce((n, r) => n + r.seconds, 0) / Math.max(1, ran.length))} s per test`
+      + (ran.some((r) => r.slow) ? `; slow: ${ran.filter((r) => r.slow).map((r) => `${r.id} ${r.seconds}s`).join(', ')}` : ''));
   }
 } finally {
   await env?.browser.close().catch(() => {});

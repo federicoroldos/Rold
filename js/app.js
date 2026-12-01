@@ -7,8 +7,9 @@ import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKe
 import { currentPageInfo, clearPoint, setBlockedSites } from './tools.js';
 import { connectChatGPT } from './oauth.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
-import { SHARE_DEFAULTS, shareInventory, shareFileName, buildShareHTML } from './share.js';
+import { SHARE_DEFAULTS, shareInventory, shareFileName, buildShareHTML, orderSources } from './share.js';
 import { BROWSER, CAN_RUN_VISUALS, HAS_FAVICONS, HAS_DEBUGGER } from './compat.js';
+import { checkForUpdate, installIntoFolder, downloadUpdate, afterUpdate } from './update.js';
 
 const MODE = document.body.dataset.mode; // 'newtab' | 'side'
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -402,6 +403,13 @@ function duration(ms) {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 }
 
+// "4.2s" under 10 seconds, "37s" above.
+const tookText = (ms) => (ms < 10000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms / 1000)}s`);
+function stepDetail(s) {
+  const parts = [s.detail ? String(s.detail).slice(0, 200).replace(/\.$/, '') : '', s.took >= 100 ? tookText(s.took) : ''].filter(Boolean);
+  return parts.length ? `<span class="step-detail">${esc(parts.join(' · '))}</span>` : '';
+}
+
 function renderSteps(m) {
   if (!m.steps?.length) return '';
   const running = m.status === 'running';
@@ -411,7 +419,7 @@ function renderSteps(m) {
     <ol class="steps">${m.steps
       .map((s) => `<li class="step ${s.status} k-${s.kind}">
         <span class="step-ic">${s.status === 'running' ? ICONS.spinner : s.status === 'error' ? ICONS.x : ICONS[s.kind] || ICONS.think}</span>
-        <span class="step-body"><span class="step-label">${esc(s.kind === 'think' ? s.label.slice(0, 400) : s.label)}</span>${s.detail ? `<span class="step-detail">${esc(String(s.detail).slice(0, 200))}</span>` : ''}</span>
+        <span class="step-body"><span class="step-label">${esc(s.kind === 'think' ? s.label.slice(0, 400) : s.label)}</span>${stepDetail(s)}</span>
         ${s.at && m.ts ? `<span class="step-time">${clock(s.at - m.ts)}</span>` : ''}
       </li>`)
       .join('')}</ol>
@@ -420,7 +428,7 @@ function renderSteps(m) {
 
 function renderSources(m) {
   if (!m.sources?.length) return '';
-  const shown = m.sources.slice(0, 6);
+  const shown = orderSources(m.sources, m.text).slice(0, 6);
   return `<div class="sources"><div class="sources-title">Sources</div>${shown
     .map((s) => `<a class="source" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="${esc(s.url)}">
       <img src="${esc(favicon(s.url))}" alt="" width="16" height="16"><span>${esc(s.title && s.title !== s.url ? s.title : hostOf(s.url))}</span></a>`)
@@ -1082,13 +1090,22 @@ async function send(text, { regenerate = false, target = null, files = null, gui
       return am.steps.length - 1;
     },
     updateStep(i, patch) {
-      Object.assign(am.steps[i], patch);
+      const s = am.steps[i];
+      // How long the step took, shown next to it, so a slow page or search stands out.
+      if (s.status === 'running' && patch.status && patch.status !== 'running' && s.at) patch = { ...patch, took: Date.now() - s.at };
+      Object.assign(s, patch);
       paint();
     },
     source(s) {
-      if (!s?.url || seen.has(s.url)) return;
+      if (!s?.url) return;
+      if (seen.has(s.url)) {
+        // A search result the agent then read moves up with the pages it read.
+        const had = s.read && am.sources.find((x) => x.url === s.url && !x.read);
+        if (had) { had.read = true; paint(); }
+        return;
+      }
       seen.add(s.url);
-      am.sources.push({ title: s.title || s.url, url: s.url });
+      am.sources.push({ title: s.title || s.url, url: s.url, ...(s.read ? { read: true } : {}) });
       paint();
     },
     text(t) {
@@ -1320,6 +1337,13 @@ function openSettings(tab = settings.provider) {
       <div class="field row"><span>Chat history</span>
         <button type="button" class="btn danger small" data-clear>Delete all chats</button></div>
       </section>
+
+      <h3>${ICONS.retry}Updates</h3>
+      <section class="set-card">
+      <div class="field row"><span>Rold ${esc(chrome.runtime.getManifest().version)}</span>
+        <button type="button" class="btn small" data-update>${esc(updateLabel())}</button></div>
+      <div class="status up-status" data-upstatus hidden></div>
+      </section>
     </div>
   </div>`;
   m.hidden = false;
@@ -1330,6 +1354,78 @@ function openSettings(tab = settings.provider) {
   for (const k of Object.keys(PROVIDERS)) {
     const c = settings.providers[k];
     if (hasCredentials(c) && modelsStale(k, c)) loadModels(k);
+  }
+}
+
+// ---- Updates (Settings → Updates, see update.js) ----
+
+let update = null; // the last check: { mode, current, latest, state, asset }
+
+function updateLabel() {
+  if (update?.state === 'available') return update.mode === 'folder' ? `Install ${update.latest}` : `Download ${update.latest}`;
+  if (update?.state === 'ready') return 'Restart to update';
+  return 'Check for updates';
+}
+
+function updateStatus(text, kind = '') {
+  const el = $('#settingsModal [data-upstatus]');
+  if (!el) return;
+  el.hidden = !text;
+  el.className = `status up-status ${kind}`;
+  el.textContent = text || '';
+}
+
+function updateButton(busy) {
+  const b = $('#settingsModal [data-update]');
+  if (!b) return;
+  b.disabled = !!busy;
+  b.textContent = busy || updateLabel();
+}
+
+// Whether Rold is answering in any of its pages or running a routine: restarting now would cut it off.
+async function roldBusy() {
+  if (runs.size) return true;
+  const { routineRuns = {} } = await chrome.storage.session.get('routineRuns').catch(() => ({}));
+  if (Object.values(routineRuns).some((t) => Date.now() - t < 20 * 60000)) return true;
+  return new Promise((resolve) => {
+    const ch = new BroadcastChannel('rold-busy');
+    let busy = false;
+    ch.onmessage = (e) => { if (e.data?.busy) busy = true; };
+    ch.postMessage({ ask: true });
+    setTimeout(() => { ch.close(); resolve(busy); }, 250);
+  });
+}
+const busyChannel = new BroadcastChannel('rold-busy');
+busyChannel.onmessage = (e) => { if (e.data?.ask) busyChannel.postMessage({ busy: runs.size > 0 }); };
+
+async function updateClick() {
+  const state = update?.state;
+  if (state === 'available' || state === 'ready') {
+    if (await roldBusy()) return updateStatus('Rold is working on something. Update when it finishes.', 'bad');
+  }
+  try {
+    if (state === 'ready') return chrome.runtime.reload();
+    if (state === 'available' && update.mode === 'folder') {
+      updateStatus('');
+      const done = await installIntoFolder(update, (step) => updateButton(step));
+      if (!done) updateButton();
+      return;
+    }
+    if (state === 'available') {
+      await downloadUpdate(update);
+      updateStatus(`Saved to Downloads/Rold. Unzip it over the folder Rold runs from, replacing the files, then reload Rold. Your chats and settings stay.`, 'good');
+      return;
+    }
+    updateButton('Checking…');
+    updateStatus('');
+    update = await checkForUpdate();
+    updateButton();
+    if (update.state === 'current') updateStatus(`Rold is up to date.`, 'good');
+    else if (update.state === 'throttled') updateStatus('The browser checked a moment ago. Try again later.');
+    else if (update.state === 'managed') updateStatus('Your organization manages updates for Rold.');
+  } catch (err) {
+    updateButton();
+    updateStatus(err.message || String(err), 'bad');
   }
 }
 
@@ -1775,6 +1871,7 @@ function bindSettings() {
       toast(`Using ${cfg.model} on ${PROVIDERS[key].label}`);
       return saveSettings(settings);
     }
+    if (e.target.closest('[data-update]')) return updateClick();
     if (e.target.closest('[data-clear]')) {
       if (!confirm('Delete all chats? This cannot be undone.')) return;
       runs.forEach((r) => r.controller.abort());
@@ -2210,6 +2307,8 @@ async function init() {
     setTimeout(() => openSettings('opencode'), 300);
   }
   $('#input').focus();
+  // After an update: delete leftover update zips, and say once that it worked.
+  afterUpdate().then((u) => u && toast(`Rold updated to ${u.to}.`)).catch(() => {});
 }
 
 init();

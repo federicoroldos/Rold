@@ -476,6 +476,7 @@ select option { background: var(--raised); color: var(--text); }
 .status { font-size: 13px; color: var(--text-3); word-break: break-word; }
 .status.good { color: var(--text-2); }
 .status.bad { color: var(--bad); }
+.up-status { padding: 0 0 14px; }
 
 .switch { appearance: none; width: 36px; height: 20px; border-radius: 999px; background: var(--line-strong); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.12); position: relative; cursor: pointer; flex: none; transition: background 0.15s; border: 0; padding: 0; margin: 0; }
 .switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform 0.15s; box-shadow: 0 1px 2px rgba(0,0,0,0.2); }

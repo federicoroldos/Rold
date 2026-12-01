@@ -81,8 +81,20 @@ function todosHTML(m, o, I) {
     <ul>${m.todos.map((t) => `<li class="todo t-${esc(t.status)}"><span class="todo-box">${mark[t.status] || ''}</span><span>${esc(t.text)}</span></li>`).join('')}</ul></div>`;
 }
 
+// Sources in order of use: pages the answer links to, then pages the agent read, then search
+// results it only saw. Each group keeps the order the sources came in.
+export function orderSources(list, text = '') {
+  const t = String(text || '');
+  const rank = (s) => {
+    const u = String(s.url || '');
+    if (u && (t.includes(u) || t.includes(u.replace(/\/$/, '')))) return 0;
+    return s.read ? 1 : 2;
+  };
+  return (list || []).map((s, i) => ({ s, i, r: rank(s) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.s);
+}
+
 function sourcesHTML(m, o) {
-  const list = o.sources ? (m.sources || []).filter((s) => isWebUrl(s.url)) : [];
+  const list = o.sources ? orderSources(m.sources, m.text).filter((s) => isWebUrl(s.url)) : [];
   if (!list.length) return '';
   return `<div class="sources"><div class="sources-title">Sources</div>${list
     .map((s) => `<a class="source" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="${esc(s.url)}"><span class="source-host">${esc(hostOf(s.url))}</span><span>${esc(s.title && s.title !== s.url ? s.title : s.url)}</span></a>`)
