@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Rold: AI Browsing Agent",
   "short_name": "Rold",
-  "version": "0.11.9",
+  "version": "0.12.0",
   "description": "Your new tab as an AI agent that searches the web, reads pages and uses your tabs. Claude, GPT and more.",
   "homepage_url": "https://github.com/federicoroldos/Rold",
   "minimum_chrome_version": "116",
