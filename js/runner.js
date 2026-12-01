@@ -62,7 +62,7 @@ async function main() {
         return false;
       },
     };
-    const memories = settings.memory?.enabled ? await getMemories(settings) : [];
+    const memories = await getMemories(settings);
     setStatus('Working');
     const out = await runAgent({
       settings, history, userText: text, ui, signal: ac.signal,

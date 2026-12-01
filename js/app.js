@@ -1,6 +1,6 @@
 import {
   PROVIDERS, getSettings, saveSettings, isConfigured, hasCredentials, getChats, saveChat, deleteChat, clearChats,
-  getMemories, saveMemories, getRoutines, saveRoutine, deleteRoutine, getReads, clearReads,
+  getMemories, saveMemories, getRoutines, saveRoutine, deleteRoutine, clearReads,
 } from './storage.js';
 import { renderMarkdown, esc } from './markdown.js';
 import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, complete } from './agent.js';
@@ -1114,7 +1114,7 @@ async function send(text, { regenerate = false, target = null, files = null, gui
 
   if (MODE === 'side') await refreshPageInfo();
   try {
-    const memories = settings.memory?.enabled ? await getMemories(settings) : [];
+    const memories = await getMemories(settings);
     const out = await runAgent({
       settings,
       history,
@@ -1256,7 +1256,7 @@ function providerPane(key) {
       <button type="button" class="btn small" data-loadmodels title="Reload the model list">Refresh</button></div>
     </label>
     <div class="pane-actions">
-      <button type="button" class="btn primary" data-use>Use ${esc(p.label)}</button>
+      <button type="button" class="btn primary" data-use${useBlock(key) ? ` disabled title="${useBlock(key)}"` : ''}>Use ${esc(p.label)}</button>
       ${p.keyUrl ? `<a class="btn link" href="${p.keyUrl}" target="_blank" rel="noopener">Get a key${ICONS.external}</a>` : ''}
       <span class="status" data-status></span>
     </div>
@@ -1292,35 +1292,34 @@ function openSettings(tab = settings.provider) {
         <input type="checkbox" class="switch" data-x="sessions" ${settings.extras?.sessions && chrome.sessions ? 'checked' : ''}></label>
       </section>
 
-      <h3>${ICONS.memory}Memory</h3>
+      <h3>${ICONS.memory}Facts</h3>
       <section class="set-card">
-      <label class="field row"><span>Memory</span>
+      <label class="field row"><span>Let Rold learn facts on its own</span>
         <input type="checkbox" class="switch" data-m="enabled" ${settings.memory.enabled ? 'checked' : ''}></label>
-      <label class="field row"><span>Use browsing history</span>
-        <input type="checkbox" class="switch" data-m="history" ${settings.memory.history ? 'checked' : ''}></label>
-      <label class="field row"><span>Keep task memories</span>
-        <select data-m="retention">${[['never', 'Never forget'], ['30d', '30 days'], ['90d', '90 days']]
+      <label class="field row"><span>Keep facts about past tasks</span>
+        <select data-m="retention">${[['never', 'Forever'], ['30d', '30 days'], ['90d', '90 days']]
           .map(([v, l]) => `<option value="${v}" ${settings.memory.retention === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <div class="field row"><span>Remember pages it reads<small id="readsCount">So it can find them again in later chats</small></span>
-        <span class="row-ctl"><button type="button" class="btn small" data-clearreads>Clear</button>
-        <input type="checkbox" class="switch" data-m="reads" ${settings.memory.reads !== false ? 'checked' : ''}></span></div>
       <div class="mem-list" id="memList"></div>
-      <div class="key-row mem-add"><input id="memNew" placeholder="Add a memory" autocomplete="off">
+      <div class="key-row mem-add"><input id="memNew" placeholder="Add a fact" autocomplete="off">
         <button type="button" class="btn small" data-memadd>Add</button>
-        <button type="button" class="btn small" data-memtidy title="Merge duplicates and drop outdated memories">${ICONS.broom}<span>Tidy up</span></button></div>
+        <button type="button" class="btn small" data-memtidy title="Merge repeated facts and drop outdated ones (you confirm first)">${ICONS.broom}<span>Merge duplicates</span></button></div>
       </section>
 
       <h3>${ICONS.shield}Privacy</h3>
       <section class="set-card">
-      <label class="field priv-field"><span>Sites Rold never reads<small>One per line, like mybank.com (its subdomains too). Rold won't read, scan, capture or act on them.</small></span>
-        <textarea data-p="blocked" rows="3" spellcheck="false" placeholder="mybank.com&#10;hr.mycompany.com">${esc((settings.privacy?.blocked || []).join('\n'))}</textarea></label>
-      <p class="set-note">What Rold reads from a page (its text, PDFs, screenshots) is sent to your AI provider to answer. That includes your company's internal systems: block the ones you shouldn't share.</p>
+      <label class="field row"><span>Use browsing history</span>
+        <input type="checkbox" class="switch" data-m="history" ${settings.memory.history ? 'checked' : ''}></label>
+      <div class="field row"><span>Remember pages it reads</span>
+        <span class="row-ctl"><button type="button" class="btn small" data-clearreads title="Forget the pages Rold has read so far">Forget them</button>
+        <input type="checkbox" class="switch" data-m="reads" ${settings.memory.reads !== false ? 'checked' : ''}></span></div>
+      <label class="field priv-field"><span>Sites Rold never reads</span>
+        <textarea data-p="blocked" rows="3" spellcheck="false">${esc((settings.privacy?.blocked || []).join('\n'))}</textarea></label>
       </section>
 
       <h3>${ICONS.display}Appearance and data</h3>
       <section class="set-card">
       <label class="field row"><span>Theme</span>
-        <select data-g="theme">${[['system', 'Match the system'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<option value="${v}" ${settings.theme === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <select data-g="theme">${[['system', 'Match system'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<option value="${v}" ${settings.theme === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <div class="field row"><span>Chat history</span>
         <button type="button" class="btn danger small" data-clear>Delete all chats</button></div>
       </section>
@@ -1329,10 +1328,6 @@ function openSettings(tab = settings.provider) {
   m.hidden = false;
   showPane(tab);
   renderMemories();
-  getReads().then((list) => {
-    const el = $('#readsCount');
-    if (el && list.length) el.textContent = `${list.length} page${list.length === 1 ? '' : 's'} remembered`;
-  }).catch(() => {});
   // Fill in model lists for connected accounts that have no list yet.
   for (const k of Object.keys(PROVIDERS)) {
     const c = settings.providers[k];
@@ -1490,6 +1485,21 @@ function refreshTabDots() {
     if (on && !dot) t.insertAdjacentHTML('beforeend', `<span class="ok" title="Connected">${ICONS.check}</span>`);
     if (!on && dot) dot.remove();
   });
+  // "Use <provider>" stays greyed out until it has a key (or sign-in) and a chosen model.
+  $$('#settingsModal .pane').forEach((p) => {
+    const btn = $('[data-use]', p);
+    if (!btn) return;
+    const why = useBlock(p.dataset.pane);
+    btn.disabled = !!why;
+    if (why) btn.title = why; else btn.removeAttribute('title');
+  });
+}
+
+// Why a provider can't be used yet ('' when it can).
+function useBlock(key) {
+  const cfg = settings.providers[key];
+  if (!hasCredentials(cfg)) return PROVIDERS[key].oauth ? 'Sign in first' : 'Add your API key first';
+  return cfg.model ? '' : 'Choose a model first';
 }
 
 async function signIn(pane) {
@@ -1598,7 +1608,7 @@ Reply with the JSON array only, no other text.`;
 
 async function tidyMemories(btn) {
   const list = await getMemories(settings);
-  if (list.length < 3) return toast('Nothing to tidy yet.');
+  if (list.length < 3) return toast('Not enough facts to merge yet.');
   if (!isConfigured(settings)) return toast('Connect a model first.');
   const label = btn.innerHTML;
   btn.disabled = true;
@@ -1628,12 +1638,12 @@ async function tidyMemories(btn) {
         };
       });
     if (!next.length) throw new Error('the model returned an empty list.');
-    if (!confirm(`Tidy up memories: ${list.length} now, ${next.length} after merging duplicates and dropping outdated ones. Apply?`)) return;
+    if (!confirm(`Merge duplicates: ${list.length} facts now, ${next.length} after merging repeated ones and dropping outdated ones. Apply?`)) return;
     await saveMemories(next);
     renderMemories();
-    toast(`Memories tidied: ${list.length} → ${next.length}.`);
+    toast(`Facts merged: ${list.length} → ${next.length}.`);
   } catch (err) {
-    toast('Could not tidy memories: ' + (err.message || err));
+    toast('Could not merge facts: ' + (err.message || err));
   } finally {
     btn.disabled = false;
     btn.innerHTML = label;
@@ -1748,9 +1758,7 @@ function bindSettings() {
     if (e.target.closest('[data-clearreads]')) {
       if (!confirm('Forget the pages Rold has read? This cannot be undone.')) return;
       await clearReads();
-      const el = $('#readsCount');
-      if (el) el.textContent = 'So it can find them again in later chats';
-      return toast('Past reads cleared.');
+      return toast('Forgot the pages Rold has read.');
     }
 
     // Routines

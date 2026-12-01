@@ -275,7 +275,7 @@ const PERMISSION_TEXT = {
 const PERMISSION_NAME = { read: 'Read only', guard: 'Ask before acting (Guard)', full: 'Full access' };
 
 // What the agent knows about its own setup, so it can answer "which model are you?" and similar.
-function aboutSection({ setup, permission, computer, memories, history, version }) {
+function aboutSection({ setup, permission, computer, autoFacts, history, version }) {
   if (!setup) return '';
   const effort = setup.effort
     ? `${setup.effort}${setup.chosenEffort === 'default' ? ' (Auto: Rold picks a level for each message)' : setup.chosenEffort && setup.chosenEffort !== setup.effort ? ` (the user picked ${setup.chosenEffort}; the closest this model supports)` : ''}`
@@ -285,11 +285,11 @@ function aboutSection({ setup, permission, computer, memories, history, version 
 ## Your setup (current for this message)
 - Rold ${version}, a browser extension. Model: ${setup.model}. Provider: ${setup.providerLabel}${setup.plan ? ` (${setup.plan})` : ''}, via ${setup.via}.
 - Thinking effort: ${effort}${setup.efforts?.length ? ` (levels: ${setup.efforts.join(', ')})` : ''}.
-- Permission: ${PERMISSION_NAME[permission] || PERMISSION_NAME.guard}. Computer use: ${computer ? 'on' : 'off'}. Web search: your search tools. Memory: ${memories ? 'on' : 'off'}${memories ? `, browsing history: ${history ? 'on' : 'off'}` : ''}.
+- Permission: ${PERMISSION_NAME[permission] || PERMISSION_NAME.guard}. Computer use: ${computer ? 'on' : 'off'}. Web search: your search tools. Learning facts on its own: ${autoFacts ? 'on' : 'off'}, browsing history: ${history ? 'on' : 'off'}.
 The user can switch model, provider or effort between messages, so trust this section over earlier replies and over what your training suggests about who you are. Answer questions about your setup from here, without tools.`;
 }
 
-function memorySection(all, history, reads) {
+function memorySection(all, history, reads, autoFacts = true) {
   if (!all) return '';
   const memories = all.filter((m) => !m.site);
   const list = memories.length
@@ -300,7 +300,7 @@ function memorySection(all, history, reads) {
     : '\nNothing saved yet.';
   return `\n\n## Memory
 Local memory that persists across chats; the user can see and edit it.${list}
-Use it to personalize. When the user tells you (or confirms) what a code, status or term means on a site or internal system, or how something is done there, save it with save_memory site=<host of that page> (take it from the tab's URL, like erp.acme.com or 10.0.0.5; never ask the user for it) so you know it next time; your notes for a site come up when you work on it. Before asking the user for their own details (name, address, email, preferences), check what you remember and search_memory${reads ? ' (and search_past_reads)' : ''} first. Save lasting facts the user shares (preferences, name, location, projects) or asks you to remember with save_memory, and a short task memory after a notable task. Remove wrong ones with forget_memory. Never store passwords, codes or payment details.${
+Use it to personalize. When the user tells you (or confirms) what a code, status or term means on a site or internal system, or how something is done there, save it with save_memory site=<host of that page> (take it from the tab's URL, like erp.acme.com or 10.0.0.5; never ask the user for it) so you know it next time; your notes for a site come up when you work on it. Before asking the user for their own details (name, address, email, preferences), check what you remember and search_memory${reads ? ' (and search_past_reads)' : ''} first. ${autoFacts ? 'Save lasting facts the user shares (preferences, name, location, projects) or asks you to remember with save_memory, and a short task memory after a notable task.' : 'The user turned off learning facts on your own: use save_memory only when they ask you to remember something (or to save a site note), never on your own initiative.'} Remove wrong ones with forget_memory. Never store passwords, codes or payment details.${
     reads ? '\nsearch_past_reads finds pages you read in earlier chats.' : ''
   }${
     history ? "\nsearch_history searches the user's browsing history." : ''
@@ -362,7 +362,7 @@ const nowText = () => new Date().toLocaleString('en-US', {
 
 // Stable text first and per-message parts (setup, memory, matched guides, time, current tab)
 // last, so providers can reuse the cached start of the prompt between messages.
-function systemPrompt({ mode, pageInfo, permission, nativeSearch, memories, history, reads, headless, computer, vision, setup, userText, skillsSeen, notesSeen, maxIter = MAX_ITERATIONS }) {
+function systemPrompt({ mode, pageInfo, permission, nativeSearch, memories, autoFacts = true, history, reads, headless, computer, vision, setup, userText, skillsSeen, notesSeen, maxIter = MAX_ITERATIONS }) {
   const where =
     mode === 'side' ? `the browser's ${PANEL_NAME}, next to the page the user is viewing` :
     mode === 'routine' ? 'a scheduled routine running in the background. Nobody is watching: do the task, then report the result concisely' :
@@ -437,7 +437,7 @@ function systemPrompt({ mode, pageInfo, permission, nativeSearch, memories, hist
 ## Permissions
 ${PERMISSION_TEXT[permission] || PERMISSION_TEXT.guard}${
     headless ? '\n\n## Unattended run\nNobody is watching and nobody can answer. Never end with a question or an offer. Make reasonable choices, finish what you can, and report the result. List anything that needs the user (an approval, a sign-in) at the end.' : ''
-  }${aboutSection({ setup, permission, computer, memories, history, version })}${memorySection(memories, history, reads)}${
+  }${aboutSection({ setup, permission, computer, autoFacts, history, version })}${memorySection(memories, history, reads, autoFacts)}${
     pickedSiteNotes({ memories, pageInfo, seen: notesSeen })
   }${
     pickedGuides({ userText, pageInfo, mode, seen: skillsSeen })
@@ -787,7 +787,7 @@ const LOOPS = { anthropic: runAnthropic, responses: runResponses, chat: runChat 
 
 async function runHelpers({ tasks, route, settings, ui, ctx, signal, loop, useHistory }) {
   const tools = selectTools({
-    nativeSearch: false, permission: 'read', memory: !!settings.memory?.enabled, history: useHistory,
+    nativeSearch: false, permission: 'read', memory: true, history: useHistory,
     headless: true, computer: false, sub: true, reads: settings.memory?.reads !== false,
   }).filter((t) => HELPER_TOOLS.has(t.name));
   return Promise.all(tasks.map(async (task, n) => {
@@ -834,21 +834,23 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
   const permission = settings.permission || 'guard';
   setBlockedSites(settings.privacy?.blocked);
   const mem = settings.memory || {};
-  const useHistory = !!(mem.enabled && mem.history && globalThis.chrome?.history);
+  const useHistory = !!(mem.history && globalThis.chrome?.history);
+  // mem.enabled = Rold saves facts on its own. Facts already saved are always used.
+  const autoFacts = mem.enabled !== false;
   // Text-only models can't use screenshots: no computer use, and images are dropped up front.
   const seesImages = settings.providers[settings.provider]?.vision?.[route.model] !== false;
   if (!seesImages) route.noVision = true;
   const computer = settings.computerUse !== false && !!globalThis.chrome?.debugger && seesImages;
   const tools = selectTools({
-    nativeSearch: false, permission, memory: !!mem.enabled, history: useHistory, headless, computer, vision: seesImages,
+    nativeSearch: false, permission, memory: true, history: useHistory, headless, computer, vision: seesImages,
     extras: settings.extras, reads: mem.reads !== false,
   });
   const skillsSeen = new Set();
   const siteNotesSeen = new Set();
-  const memList = mem.enabled ? memories : null;
+  const memList = memories || [];
   const system = systemPrompt({
     mode, pageInfo, permission, nativeSearch: false, headless, computer, vision: seesImages,
-    memories: memList, history: useHistory, reads: !!mem.enabled && mem.reads !== false,
+    memories: memList, autoFacts, history: useHistory, reads: mem.reads !== false,
     userText, skillsSeen, notesSeen: siteNotesSeen,
     setup: {
       model: route.model,
