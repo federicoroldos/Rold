@@ -90,6 +90,14 @@ function syncRun() {
   queue = chat ? (queues[chat.id] ||= []) : [];
 }
 
+// A chat whose task runs in another Rold tab: that tab saves it as it goes, so it shows here live.
+function runningElsewhere(c) {
+  return !!c && !runs.has(c.id) && c.messages?.at(-1)?.status === 'running';
+}
+
+// Rold tabs tell each other about stops, follow-ups and deletions for the chats they run.
+const tabsChannel = new BroadcastChannel('rold-tabs');
+
 // ---------------------------------------------------------------------------
 // Shell
 
@@ -331,6 +339,7 @@ function chatBadge(c) {
   const r = runs.get(c.id);
   if (r?.confirm) return `<span class="cl-ic warn" title="Waiting for your approval">${ICONS.shield}</span>`;
   if (r) return `<span class="cl-ic" title="Working">${ICONS.spinner}</span>`;
+  if (runningElsewhere(c)) return `<span class="cl-ic" title="Working in another Rold tab">${ICONS.spinner}</span>`;
   return c.routineId ? `<span class="cl-ic" title="Routine">${ICONS.routine}</span>` : '<span class="cl-ic"></span>';
 }
 
@@ -879,7 +888,8 @@ function looksLikeUrl(s) {
 
 // While a task runs, the send button stops it (empty box) or steers / queues a follow-up (text typed).
 function updateSendBtn() {
-  const running = !!controller;
+  const elsewhere = runningElsewhere(chat);
+  const running = !!controller || elsewhere;
   const hasText = !!$('#input').value.trim() || (!running && attachments.length > 0);
   const searching = inputMode === 'search';
   const stop = running && !hasText;
@@ -888,7 +898,7 @@ function updateSendBtn() {
   $('#sendBtn').classList.toggle('stop', stop);
   $('#sendBtn').title = stop ? 'Stop' : searching ? 'Search (Enter)' : running ? (queueMode ? 'Queue' : 'Steer') : 'Send (Enter)';
   $('#input').placeholder = searching ? SEARCH_PLACEHOLDER : run?.ask ? 'Type your answer' : running ? (queueMode ? 'Queue a follow-up' : 'Steer the agent') : PLACEHOLDER;
-  $('#pauseBtn').hidden = !running;
+  $('#pauseBtn').hidden = !running || elsewhere;
   $('#pauseBtn').innerHTML = run?.paused ? ICONS.play : ICONS.pause;
   $('#pauseBtn').title = run?.paused ? 'Resume' : 'Pause and take over';
 }
@@ -915,18 +925,43 @@ function resumeRun() {
 function followUp(text) {
   $('#input').value = '';
   autosize();
+  // The task runs in another Rold tab: that tab takes the message.
+  if (runningElsewhere(chat)) { tabsChannel.postMessage({ followUp: chat.id, text }); return; }
   if (run?.ask) { run.ask.done(text); updateSendBtn(); return; } // a typed reply answers the open question
   if (settings.followUp === 'queue' || !run) {
     queue.push(text);
     renderQueue();
-  } else {
-    run.steer.push(text);
-    const am = run.chat.messages[run.idx];
-    am.steps.push({ kind: 'steer', label: text, status: 'running', at: Date.now() });
-    run.paint();
-    if (run.paused) resumeRun();
-  }
+  } else steerRun(run, text);
   updateSendBtn();
+}
+
+function stopCurrent() {
+  if (controller) controller.abort();
+  else if (runningElsewhere(chat)) tabsChannel.postMessage({ stop: chat.id });
+}
+
+function steerRun(r, text) {
+  r.steer.push(text);
+  const am = r.chat.messages[r.idx];
+  am.steps.push({ kind: 'steer', label: text, status: 'running', at: Date.now() });
+  r.paint();
+  if (r.paused) {
+    r.paused = false;
+    const res = r.resume;
+    r.resume = null;
+    r.paint();
+    res?.();
+  }
+}
+
+// A follow-up typed in another Rold tab for a task running in this one.
+function remoteFollowUp(id, text) {
+  const r = runs.get(id);
+  if (!r) return;
+  if (r.ask) r.ask.done(text);
+  else if (settings.followUp === 'queue') (queues[id] ||= []).push(text);
+  else steerRun(r, text);
+  if (chat?.id === id) { renderQueue(); updateSendBtn(); }
 }
 
 function setInputMode(mode) {
@@ -962,6 +997,7 @@ async function send(text, { regenerate = false, target = null, files = null, gui
   if (!text) return;
   let thisChat = target || chat;
   if (thisChat && runs.has(thisChat.id)) return;
+  if (runningElsewhere(thisChat)) return toast('This chat is working in another Rold tab.');
 
   if (MODE === 'newtab' && own && !files?.length && looksLikeUrl(text)) {
     const url = /^https?:\/\//i.test(text) ? text : `https://${text}`;
@@ -1013,16 +1049,32 @@ async function send(text, { regenerate = false, target = null, files = null, gui
   const thisRun = {
     controller: ctrl, chat: thisChat, idx, agentTabs: new Set(), lastAgentFocus: 0,
     paused: false, pauseReason: '', resume: null, steer: [], confirm: null,
-    paint: () => { if (onScreen()) rerenderMessage(idx); },
+    paint: () => { if (onScreen()) rerenderMessage(idx); persist(); },
   };
   runs.set(thisChat.id, thisRun);
   if (onScreen()) { syncRun(); renderThread(); updateSendBtn(); }
   renderChatList();
 
-  // Keeps the browser from freezing this page while it sits in a background tab.
+  // Keeps the browser from freezing this page while it sits in a background tab. Other Rold tabs
+  // also watch this lock to know when the task ends, even if this tab is closed mid-task.
   let release;
   const held = new Promise((res) => { release = res; });
   navigator.locks?.request(`rold-run-${thisChat.id}`, () => held).catch(() => {});
+
+  // Saves the chat as the task goes (at most once a second), so other Rold tabs show it live.
+  let saveTimer = null;
+  let lastSave = 0;
+  function persist() {
+    if (saveTimer) return;
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      if (!runs.has(thisChat.id) || !chats[thisChat.id]) return;
+      lastSave = Date.now();
+      thisChat.updated = lastSave;
+      saveChat(thisChat).catch(() => {});
+    }, Math.max(0, 1000 - (Date.now() - lastSave)));
+  }
+  persist();
 
   const seen = new Set();
   const paint = thisRun.paint;
@@ -1103,7 +1155,7 @@ async function send(text, { regenerate = false, target = null, files = null, gui
     if (e.name === 'AbortError') am.text = (am.text ? am.text + '\n\n' : '') + '_Stopped._';
     else am.error = e.message || String(e);
   } finally {
-    release();
+    clearTimeout(saveTimer);
     // Follow-ups the agent never got to read run next, as their own messages.
     const q = (queues[thisChat.id] ||= []);
     q.unshift(...thisRun.steer.splice(0));
@@ -1123,7 +1175,10 @@ async function send(text, { regenerate = false, target = null, files = null, gui
     thisChat.updated = Date.now();
     if (onScreen()) { syncRun(); paint(); updateSendBtn(); renderQueue(); }
     renderChatList();
-    if (chats[thisChat.id]) saveChat(thisChat).catch((err) => toast('Could not save chat: ' + err.message));
+    // The run lock is let go once the finished chat is saved, so a tab watching it reads the final answer.
+    (chats[thisChat.id] ? saveChat(thisChat) : Promise.resolve())
+      .catch((err) => toast('Could not save chat: ' + err.message))
+      .finally(release);
     // Queued follow-ups run next, even if you're looking at another chat.
     if (q.length && !signal.aborted && chats[thisChat.id]) {
       setTimeout(() => {
@@ -1828,6 +1883,7 @@ function bindSettings() {
       runs.forEach((r) => r.controller.abort());
       for (const k in queues) delete queues[k];
       await clearChats();
+      tabsChannel.postMessage({ cleared: true });
       chats = {};
       newChat();
       toast('All chats deleted.');
@@ -1953,9 +2009,9 @@ function bind() {
     e.preventDefault();
     const text = input.value.trim();
     if (inputMode === 'search' && text) return webSearch(text);
-    if (controller) {
+    if (controller || runningElsewhere(chat)) {
       if (text) followUp(text);
-      else controller.abort();
+      else stopCurrent();
     } else send(input.value);
   });
   $('#pauseBtn').addEventListener('click', () => {
@@ -2072,6 +2128,7 @@ function bind() {
       runs.get(id)?.controller.abort();
       delete queues[id];
       await deleteChat(id);
+      tabsChannel.postMessage({ deleted: id });
       delete chats[id];
       if (chat?.id === id) newChat();
       else renderChatList();
@@ -2165,7 +2222,7 @@ function bind() {
       if (!$('#shareModal').hidden) closeShare();
       else if (!$('#settingsModal').hidden) { $('#settingsModal').hidden = true; renderModelPill(); }
       else if (MENUS.some((id) => !$('#' + id).hidden)) closeMenus();
-      else if (controller) controller.abort();
+      else stopCurrent();
     }
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); newChat(); }
   });
@@ -2189,12 +2246,78 @@ function bind() {
     if (changes.settings?.newValue && !runs.size && $('#settingsModal').hidden) {
       getSettings().then((s) => { settings = s; applyTheme(); renderModelPill(); });
     }
-    if (changes.chats && !runs.size) {
-      getChats().then((c) => { chats = c; if (chat && c[chat.id] && chat.updated < c[chat.id].updated) { chat = c[chat.id]; renderThread(); } renderChatList(); });
-    }
+    if (changes.chats) mergeChats(changes.chats.newValue || {});
     if (changes.routines && !$('#settingsModal').hidden) renderRoutines();
     if (changes.memories && !$('#settingsModal').hidden && !document.activeElement?.matches('.mem-text')) renderMemories();
   });
+
+  tabsChannel.onmessage = ({ data: d }) => {
+    if (d?.stop) runs.get(d.stop)?.controller.abort();
+    else if (d?.followUp && d.text) remoteFollowUp(d.followUp, d.text);
+    else if (d?.deleted) dropChat(d.deleted);
+    else if (d?.cleared) { for (const id of Object.keys(chats)) dropChat(id); }
+  };
+}
+
+// Another page saved the chats (a Rold tab, a routine). Chats this tab is working on keep
+// this tab's copy, which is the newest; everything else takes the saved one.
+function mergeChats(stored) {
+  const next = { ...stored };
+  for (const [id, r] of runs) next[id] = r.chat;
+  chats = next;
+  if (chat && !runs.has(chat.id)) {
+    const fresh = chats[chat.id];
+    if (!fresh) {
+      // Only drop the chat on screen once it's surely gone, not on a save that raced ahead of it.
+      if (chat.messages?.length) chats[chat.id] = chat;
+    } else if ((fresh.updated || 0) > (chat.updated || 0)) {
+      const grew = fresh.messages.length !== chat.messages.length;
+      chat = fresh;
+      syncRun();
+      // Same messages: redraw only the last one, so the page doesn't jump while you read.
+      if (grew) renderThread();
+      else rerenderMessage(chat.messages.length - 1);
+      updateSendBtn();
+    } else chats[chat.id] = chat;
+  }
+  renderChatList();
+  watchRuns();
+}
+
+// A chat deleted in another Rold tab: stop its task here and let it go.
+function dropChat(id) {
+  runs.get(id)?.controller.abort();
+  delete queues[id];
+  delete chats[id];
+  if (chat?.id === id) newChat();
+  else renderChatList();
+}
+
+// For chats running in another Rold tab, wait on that tab's run lock. When it's let go, the task
+// ended; if the chat still says it's running, that tab closed mid-task, so mark the task stopped.
+const watching = new Set();
+function watchRuns() {
+  if (!navigator.locks) return;
+  for (const c of Object.values(chats)) {
+    if (!runningElsewhere(c) || watching.has(c.id)) continue;
+    const id = c.id;
+    watching.add(id);
+    navigator.locks.request(`rold-run-${id}`, { mode: 'shared' }, async () => {
+      watching.delete(id);
+      const { pending = [] } = await navigator.locks.query();
+      if (runs.has(id) || pending.some((l) => l.name === `rold-run-${id}`)) return; // already running again
+      const saved = (await getChats())[id];
+      const m = saved?.messages?.at(-1);
+      if (m?.status !== 'running') return;
+      m.status = 'done';
+      m.doneAt = Date.now();
+      m.waiting = false;
+      (m.steps || []).forEach((s) => s.status === 'running' && (s.status = 'error'));
+      if (!m.error) m.text = (m.text ? m.text + '\n\n' : '') + '_Stopped: the Rold tab running this closed._';
+      saved.updated = Date.now();
+      await saveChat(saved);
+    }).catch(() => {});
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2216,6 +2339,7 @@ async function init() {
   renderChatList();
   renderThread();
   bind();
+  watchRuns(); // chats running in other Rold tabs, or left running by a tab that closed
   // Routine notifications open newtab.html#chat=<id>.
   const fromHash = /^#chat=(.+)$/.exec(location.hash);
   if (fromHash && chats[fromHash[1]]) openChat(fromHash[1]);

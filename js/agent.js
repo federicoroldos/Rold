@@ -1,7 +1,7 @@
 // Provider adapters + the agent loop.
 // Formats: Anthropic Messages, OpenAI Responses, OpenAI-compatible Chat Completions.
 
-import { selectTools, releaseComputer, setBlockedSites } from './tools.js';
+import { selectTools, releaseComputer, setBlockedSites, closeAgentTabs } from './tools.js';
 import { skillForUrl, skillsForText, skillIndex, skillText } from './skills.js';
 import { PROVIDERS } from './storage.js';
 import { ensureOAuth } from './oauth.js';
@@ -467,16 +467,17 @@ function systemPrompt({ mode, permission, nativeSearch, memories, instructions =
     acting ? acts : `\n- You can list and read tabs${computer ? ' and screenshot them' : ''}, see their controls with get_page_elements and point at them with point_to, but cannot click, type or navigate.`
   }
 - Call independent tools together in one turn; they run at the same time. Each of your turns takes much longer than a page read, so plan ahead: run the searches you'll need together, then read the 2-4 most promising results together in the next turn, instead of one search or one page per turn. For research with separate parts, delegate to helpers that work in parallel.
-- Search results often show the facts you need (prices, dates, specs) in their snippets: use them, and read a page only for what the snippets don't settle. Snippets can be out of date, so confirm the figures your answer rests on (the winner's price, say) on the page, and say which ones came only from a snippet.
+- Search results often show the facts you need (prices, dates, specs) in their snippets: use them, and read a page only for what the snippets don't settle. Snippets can be out of date, so confirm the figures your answer rests on (the winner's price, say) on the page, and say which ones came only from a snippet. For store products, the store's results page is that page: a price seen there is confirmed.
 - For tasks with three or more steps, keep a checklist with update_todos and mark what you couldn't do as blocked.
 - Verify: after anything that should change something (sent, saved, added, changed), confirm it from a fresh look at the page. What the page shows (a "Saved" note, the item in its new place) is enough: don't repeat the action or probe the site's code or API to double-check. Only claim what you confirmed (never promise an undo, trash, refund or recovery the site didn't show you), and put anything not done on a line starting with [blocked] with the reason.
 - Use save_file when the user wants a file or export, then summarize it briefly instead of pasting it again.
 - Never do arithmetic over more than a few numbers in your head: compute totals, averages and counts ${acting ? "with run_js" : "step by step in writing"} (or use the figure the page shows).
 - [User follow-up] messages arrive mid-task: adjust right away. Earlier turns may start with a [Tool log] recorded by the app (never write one yourself). On long tasks old tool results may be cleared; re-run a tool if you need one again.
 - You have about ${maxIter} turns. Plan the shortest path and answer once you have enough: when two good sources agree, don't open more pages to double-check.
-- Prices and shopping: look in the stores and marketplaces of the user's country. Read their search results pages (one read_url shows dozens of products with prices) and compare from there; open a single listing only for a detail the results don't show, and only for the few finalists.
+- Prices and shopping: look in the stores and marketplaces of the user's country and work from their search results pages. One read_url of a results page shows dozens of products, each with its title (which usually carries the key specs: RAM, processor, storage, screen), price and seller, so read one to three results pages (a search URL with the user's terms or filters, e.g. listado.mercadolibre.com.uy/notebook-32gb) and compare and recommend from there. Don't open individual listings to check, verify or compare products: the results page is the source for this. Open a listing only when the user asks about that product, or for one detail they asked about that results pages never show (then read_url it, at most two or three); never open listings one by one in tabs.
 - Currency: give each price in the currency the source shows. Convert only when the user asks or when prices you compare are in different currencies; then state the rate once instead of converting every figure.
-- For lists (an inbox, a feed, results), work from the list page and open only the few items that matter. Prefer URLs that filter directly, e.g. mail.google.com/mail/u/0/#search/is:unread.
+- For lists (an inbox, a feed, results), work from the list page and open only the few items that matter. To read a page you don't need to act on, use read_url (it closes its tab itself)${acting ? `, not open_tab.
+- Tabs you open close by themselves when you finish the task, so put everything the user needs (findings, prices, links) in your answer. Pass keep=true to open_tab for a page the user asked you to open or should look at afterwards; tabs you typed into (a draft, a filled form) and tabs opened with active=true stay open too.` : '.'} Prefer URLs that filter directly, e.g. mail.google.com/mail/u/0/#search/is:unread.
 - Answer directly and concisely in markdown: short paragraphs, bullets, tables for comparisons. Don't narrate your tool use. Never use em dashes (—) or en dashes (–); hyphens are fine.${formatsSection()}${
     headless ? '' : '\n\n## Routines\nFor things on a schedule ("every morning", "weekly") or later ("remind me at 5", "check back in an hour"), use create_routine. list_routines and update_routine manage existing ones.'
   }${guidesIndex()}
@@ -531,6 +532,8 @@ function toolLogText(log, withResults) {
   if (!Array.isArray(log) || !log.length) return '';
   const lines = log.slice(-LOG_LINES).map((l) => {
     const head = `- ${l.name}(${l.args || ''})${l.error ? ' failed' : ''}`;
+    // App notes (the tabs closed at the end, with their URLs) stay whole in every turn.
+    if (l.note && l.result) return `${head}\n  → ${String(l.result).replace(/\n/g, '; ').slice(0, 2000)}`;
     return withResults && l.result ? `${head}\n  → ${String(l.result).replace(/\s+/g, ' ').slice(0, 500)}` : head;
   });
   return `[Tool log recorded by the app for this turn${log.length > LOG_LINES ? ` (last ${LOG_LINES} of ${log.length} calls)` : ''}${withResults ? ', results shortened' : ''}. Pages may have changed since.]\n${lines.join('\n')}\n[End of tool log]`;
@@ -939,6 +942,20 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
     return await loop({ route, settings, tools, system, history, userText, images, ui, ctx, signal });
   } finally {
     if (computer) releaseComputer(ctx.run); // closes the browser's debugging bar
+    // The tabs opened only to look things up close now. The chat keeps what was found in them
+    // (the answer and the tool log), and the log lists their addresses so later turns can
+    // open or read one again instead of reaching for a tab that's gone.
+    try {
+      const closed = await closeAgentTabs(ctx.run);
+      if (closed.length) {
+        ui.log?.({
+          name: 'tabs_closed_by_app',
+          args: '',
+          note: true,
+          result: `When this task ended, the app closed the ${closed.length} tab${closed.length === 1 ? '' : 's'} you had opened (their ids no longer work). To look at one again, read_url or open_tab its URL:\n${closed.map((t) => `${t.title || '(no title)'} | ${t.url}`).join('\n')}`,
+        });
+      }
+    } catch {}
   }
 }
 

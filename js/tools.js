@@ -46,6 +46,30 @@ export async function addToAgentGroup(tabId, ctx) {
 
 let lastAgentTabId = null; // the tab the agent opened most recently (see targetTab)
 
+// Tabs that stay open after the task: ones opened for the user, and ones with text typed into
+// them (a draft, a form for the user to review), which must never be lost to the cleanup.
+function keepTab(ctx, tab) {
+  if (tab?.id != null && ctx?.run) (ctx.run.keepTabs ||= new Set()).add(tab.id);
+}
+
+// When a task ends, the tabs it opened only to look things up close. Kept: tabs the agent opened
+// for the user (active, or keep=true), tabs it typed into, the tab an active guide waits on, and
+// any tab the user is looking at. Returns the closed tabs, for the chat's tool log.
+export async function closeAgentTabs(run) {
+  const keep = run?.keepTabs || new Set();
+  const closed = [];
+  for (const id of run?.agentTabs || []) {
+    if (keep.has(id) || id === run.guide?.tabId) continue;
+    const t = await chrome.tabs.get(id).catch(() => null);
+    if (!t || t.active) continue;
+    closed.push({ id, title: t.title || '', url: t.url || t.pendingUrl || '' });
+  }
+  if (closed.length) await chrome.tabs.remove(closed.map((t) => t.id)).catch(() => {});
+  run?.agentTabs?.clear();
+  if (closed.some((t) => t.id === lastAgentTabId)) lastAgentTabId = null;
+  return closed;
+}
+
 async function openAgentTab(url, ctx, active = false, remember = true) {
   if (active && ctx?.run) ctx.run.lastAgentFocus = Date.now();
   const tab = await chrome.tabs.create({ url, active });
@@ -584,11 +608,46 @@ async function readViaTab(url, ctx) {
   const tab = await openAgentTab(url, ctx, false, false);
   try {
     await waitForText(tab.id, ctx);
+    await passStopPage(tab.id, ctx);
     if (ctx?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     return await inject(tab.id, readPage, [MAX_TEXT]);
   } finally {
     chrome.tabs.remove(tab.id).catch(() => {});
   }
+}
+
+// Some stores answer a first visit with a near-empty stop page (Mercado Libre's "Continuar") that
+// sets a cookie and then moves on by itself, or shows the real page on the next load. Reading it
+// right away gave the agent nothing, so it went opening listings one by one instead. Give such a
+// page a few seconds to move on, then load it once more. Clicking through it is never done.
+const STOP_WORDS = /continu|verif|moment|check|redirect|loading|wait|espera|aguard|cargando|redirig/i;
+async function passStopPage(tabId, ctx) {
+  const bodyText = async () => {
+    try {
+      const [r] = await withTimeout(chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => (document.body?.innerText || '').trim().slice(0, 300),
+      }), 2000, 'probe');
+      return r?.result ?? null;
+    } catch { return null; }
+  };
+  const textLength = async () => (await bodyText())?.length ?? -1;
+  const first = await chrome.tabs.get(tabId).catch(() => null);
+  if (!first || !isWebUrl(first.url) || isBlockedUrl(first.url)) return;
+  const text = await bodyText();
+  // Only a stop page: a short page that's simply short is read as it is.
+  if (text == null || text.length >= 200 || !(wantsTab(first.url) || STOP_WORDS.test(text))) return;
+  const start = Date.now();
+  while (Date.now() - start < 6000) {
+    await sleep(400);
+    if (ctx?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    const t = await chrome.tabs.get(tabId).catch(() => null);
+    if (!t) return;
+    if (t.url !== first.url || (await textLength()) >= 200) return waitForText(tabId, ctx);
+  }
+  await chrome.tabs.reload(tabId).catch(() => {});
+  await sleep(300);
+  await waitForText(tabId, ctx);
 }
 
 const host = (u) => {
@@ -1436,12 +1495,19 @@ export const TOOLS = [
     name: 'open_tab',
     kind: 'tab',
     browserControl: true,
-    description: 'Open a URL in a new tab in your "Rold" tab group and wait for it to load. Returns the new tab id. Opens in the background unless active=true.',
-    parameters: obj({ url: str('Absolute http(s) URL.'), active: { type: 'boolean', description: 'Switch to the tab (default false).' } }, ['url']),
+    description: 'Open a URL in a new tab in your "Rold" tab group and wait for it to load. Returns the new tab id. Opens in the background unless active=true. Tabs you open close by themselves when you finish the task, unless active=true or keep=true, or you typed into them.',
+    parameters: obj({
+      url: str('Absolute http(s) URL.'),
+      active: { type: 'boolean', description: 'Switch to the tab (default false). The tab stays open after the task.' },
+      keep: { type: 'boolean', description: 'Leave the tab open after the task, for a page the user asked you to open or should look at (default false: it closes when you finish).' },
+    }, ['url']),
     label: (a) => `Opening ${host(a.url)}`,
-    async run({ url, active }, ctx) {
-      const tab = await openAgentTab(normalizeUrl(url), ctx, !!active);
+    async run({ url, active, keep }, ctx) {
+      url = normalizeUrl(url);
+      const tab = await openAgentTab(url, ctx, !!active);
+      if (active || keep) keepTab(ctx, tab);
       await waitForText(tab.id, ctx);
+      if (wantsTab(url)) await passStopPage(tab.id, ctx); // only stores known for a stop page: other short pages may be apps to act on
       const t = await chrome.tabs.get(tab.id);
       return { content: `Opened tab id=${t.id}: ${t.title} (${t.url})`, url: t.url };
     },
@@ -1567,6 +1633,7 @@ export const TOOLS = [
     label: (a) => `Typing “${String(a.text || '').slice(0, 40)}”`,
     async run({ tab_id, element_id, text, append, submit, consequential }, ctx) {
       const tab = await targetTab(tab_id);
+      if (!submit) keepTab(ctx, tab); // a search typed and submitted is a lookup, not a draft
       const { frameId, local } = parseEl(element_id);
       const d = await injectAt(tab.id, frameId, describeEl, [local]);
       if (!d) return { content: 'Element not found (the page changed). Call get_page_elements again.', isError: true };
@@ -1683,6 +1750,7 @@ export const TOOLS = [
       const tab = await targetTab(tab_id);
       const steps = (Array.isArray(actions) ? actions : []).slice(0, 20);
       if (!steps.length) return { content: 'No actions given.', isError: true };
+      if (steps.some((s) => s?.action === 'type')) keepTab(ctx, tab);
       const crucialStep = (s, d) =>
         s.action === 'click' ? crucialClick(d)
         : s.action === 'type' ? !!s.submit && !d.search
@@ -1984,6 +2052,7 @@ export const TOOLS = [
     async run({ tab_id, text, key, repeat, consequential }, ctx) {
       if (!text && !key) return { content: 'Give text, key, or both.', isError: true };
       const tab = await controlTab(tab_id, ctx);
+      if (text) keepTab(ctx, tab);
       if (key) parseCombo(key); // validate before typing anything
       const f = await evalInTab(tab.id, focusInfo);
       if (f?.secret) return { content: 'Refused: the focused field looks like a password, one-time code or payment field. Ask the user to fill it in.', isError: true };
@@ -2100,6 +2169,7 @@ export const TOOLS = [
       const steps = (Array.isArray(raw) ? raw : []).slice(0, 25);
       if (!steps.length) return { content: 'No steps given.', isError: true };
       const tab = await controlTab(tab_id, ctx);
+      if (steps.some((s) => s?.action === 'type')) keepTab(ctx, tab);
       for (const s of steps) if (s.action === 'key') parseCombo(s.key || ''); // validate keys first
       if (consequential && !(await approve(ctx, `Run ${steps.length} mouse and keyboard steps on ${host(tab.url)}`, true))) return { content: DECLINED, isError: true };
       const before = await tabIds();

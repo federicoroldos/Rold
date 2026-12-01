@@ -101,23 +101,33 @@ export function isConfigured(settings, key = settings.provider) {
 // ---- chats ----
 const MAX_CHATS = 200;
 
+// All chats live under one key that several pages write (Rold tabs, routines). Writes take
+// turns, so one page never saves over a chat another page saved a moment before.
+function chatsLock(fn) {
+  return globalThis.navigator?.locks ? navigator.locks.request('rold-chats', fn) : fn();
+}
+
 export async function getChats() {
   const { chats } = await chrome.storage.local.get('chats');
   return chats || {};
 }
 
-export async function saveChat(chat) {
-  const chats = await getChats();
-  chats[chat.id] = chat;
-  const ids = Object.keys(chats).sort((a, b) => (chats[b].updated || 0) - (chats[a].updated || 0));
-  for (const id of ids.slice(MAX_CHATS)) delete chats[id];
-  await chrome.storage.local.set({ chats });
+export function saveChat(chat) {
+  return chatsLock(async () => {
+    const chats = await getChats();
+    chats[chat.id] = chat;
+    const ids = Object.keys(chats).sort((a, b) => (chats[b].updated || 0) - (chats[a].updated || 0));
+    for (const id of ids.slice(MAX_CHATS)) delete chats[id];
+    await chrome.storage.local.set({ chats });
+  });
 }
 
 export async function deleteChat(id) {
-  const chats = await getChats();
-  delete chats[id];
-  await chrome.storage.local.set({ chats });
+  await chatsLock(async () => {
+    const chats = await getChats();
+    delete chats[id];
+    await chrome.storage.local.set({ chats });
+  });
   // A chat's routines go with it.
   const routines = await getRoutines();
   const left = Object.fromEntries(Object.entries(routines).filter(([, r]) => r.chatId !== id));
@@ -125,7 +135,7 @@ export async function deleteChat(id) {
 }
 
 export async function clearChats() {
-  await chrome.storage.local.set({ chats: {} });
+  await chatsLock(() => chrome.storage.local.set({ chats: {} }));
   const routines = await getRoutines();
   await chrome.storage.local.set({ routines: Object.fromEntries(Object.entries(routines).filter(([, r]) => !r.chatId)) });
 }
