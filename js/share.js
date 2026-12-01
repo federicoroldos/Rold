@@ -102,7 +102,6 @@ function assistantHTML(m, o, I, summary) {
     : text ? `<div class="md">${renderMarkdown(text)}</div>` : '';
   return `<div class="msg assistant"><div class="msg-main">
     ${stepsHTML(m, o, I, summary)}${todosHTML(m, o, I)}${sourcesHTML(m, o)}${body}${shotsHTML(m, o)}
-    ${m.model ? `<div class="msg-actions"><span class="meta">${esc(m.model)}</span></div>` : ''}
   </div></div>`;
 }
 
@@ -195,8 +194,8 @@ body { overflow: auto; background: var(--canvas); }
 .share-page .thread { padding-top: 26px; border-top: 1px solid var(--line); margin-top: 20px; }
 .share-sum { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--text-2); }
 .share-sum svg { color: var(--text-3); }
-.msg-actions { opacity: 1; margin-left: 0; }
-.meta { margin-left: 0; }
+.model-change { display: flex; align-items: center; gap: 12px; margin: 18px 0 26px; font-size: 12.5px; color: var(--text-3); }
+.model-change::before, .model-change::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
 .source-host { flex: none; color: var(--text-3); font-size: 12.5px; min-width: 0; }
 .shot { cursor: default; }
 .share-foot { max-width: 728px; margin: 0 auto; padding: 14px 24px 26px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--text-3); }
@@ -216,14 +215,41 @@ async function loadAssets() {
   return (assets = { css, icon });
 }
 
-// deps: { icons, stepSummary } from the app, so the page looks exactly like the chat.
-export async function buildShareHTML(chat, opts, { icons: I, stepSummary }) {
+// Which model answered, so the page can say it in the header and mark where it changed.
+const effortOf = (m) => m.effort || '';
+function modelChange(prev, m, effortLabel) {
+  if (!prev || !m.model) return '';
+  const effort = effortOf(m) ? effortLabel(effortOf(m)) : '';
+  if (m.model !== prev.model) return `Model changed to ${m.model}${effort ? ` · ${effort}` : ''}`;
+  if (effortOf(m) && effortOf(prev) && effortOf(m) !== effortOf(prev)) return `Effort changed to ${effort}`;
+  return '';
+}
+function threadHTML(msgs, o, I, summary, effortLabel) {
+  const out = [];
+  let prev = null;
+  msgs.forEach((m, i) => {
+    if (m.role === 'user') return out.push(userHTML(m, o, I));
+    const change = modelChange(prev, m, effortLabel);
+    if (change) {
+      // The switch happened before the question this answers, so the line goes above that question.
+      const at = msgs[i - 1]?.role === 'user' ? out.length - 1 : out.length;
+      out.splice(at, 0, `<div class="model-change"><span>${esc(change)}</span></div>`);
+    }
+    if (m.model) prev = m;
+    out.push(assistantHTML(m, o, I, summary));
+  });
+  return out.join('');
+}
+
+// deps: { icons, stepSummary, effortLabel } from the app, so the page looks exactly like the chat.
+export async function buildShareHTML(chat, opts, { icons: I, stepSummary, effortLabel = (k) => k }) {
   const o = { ...SHARE_DEFAULTS, ...opts };
   const { css, icon } = await loadAssets();
   const msgs = shareable(chat);
   const title = chat.title || 'Chat';
   const date = new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
-  const thread = msgs.map((m) => (m.role === 'user' ? userHTML(m, o, I) : assistantHTML(m, o, I, stepSummary))).join('');
+  const thread = threadHTML(msgs, o, I, stepSummary, effortLabel);
+  const models = [...new Set(msgs.map((m) => (m.role === 'assistant' && m.model) || '').filter(Boolean))];
   const home = chrome.runtime.getManifest().homepage_url;
   const iconTag = isImageSrc(icon) ? `<img src="${icon}" alt="">` : '';
   // No network at all: the page, and every visual in it, can't load or send anything.
@@ -245,38 +271,12 @@ ${isImageSrc(icon) ? `<link rel="icon" href="${icon}">` : ''}
   <header class="share-head">
     <div class="share-brand">${iconTag}<span>Rold</span></div>
     <h1>${esc(title)}</h1>
-    <div class="share-meta">Shared ${esc(date)}</div>
+    <div class="share-meta">Shared ${esc(date)}${models.length ? ` · ${esc(models.join(', '))}` : ''}</div>
   </header>
   <main class="thread">${thread}</main>
-  <footer class="share-foot">A conversation with Rold, an AI new tab and browsing agent${isWebUrl(home) ? ` · <a href="${esc(home)}" target="_blank" rel="noopener noreferrer">${esc(home.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, ''))}</a>` : ''}</footer>
+  <footer class="share-foot">A conversation with Rold${isWebUrl(home) ? ` · <a href="${esc(home)}" target="_blank" rel="noopener noreferrer">${esc(home.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, ''))}</a>` : ''}</footer>
 </div>
 <script>(${pageScript})()</script>
 </body>
 </html>`;
-}
-
-// The same chat as plain text (Markdown), for pasting into a message.
-export function buildShareText(chat, opts, { stepSummary }) {
-  const o = { ...SHARE_DEFAULTS, ...opts };
-  const out = [`# ${chat.title || 'Chat'}`, ''];
-  for (const m of shareable(chat)) {
-    if (m.role === 'user') {
-      const n = m.files?.length || 0;
-      const files = n ? (o.files ? ` (attached: ${m.files.map((f) => f.name).join(', ')})` : ` (${plural(n, '1 attachment', '# attachments')})`) : '';
-      out.push(`**You:**${files}`, m.text || '', '');
-      continue;
-    }
-    out.push('**Rold:**');
-    if (m.steps?.length && o.steps !== 'none') {
-      out.push(`_${stepSummary(m.steps)}_`);
-      if (o.steps === 'all') m.steps.forEach((s) => out.push(`- ${String(s.kind === 'think' ? String(s.label || '').slice(0, 400) : s.label || '').replace(/\s+/g, ' ')}`));
-    }
-    if (m.error) out.push(`Something went wrong: ${m.error}`);
-    // Visuals and screenshots can't be pasted as text.
-    else if (m.text) out.push(m.text.replace(VISUAL_BLOCK, '_(Chart: open the shared page to see it.)_'));
-    const src = o.sources ? (m.sources || []).filter((s) => isWebUrl(s.url)) : [];
-    if (src.length) out.push('', 'Sources:', ...src.map((s) => `- ${s.title && s.title !== s.url ? `${s.title}: ` : ''}${s.url}`));
-    out.push('');
-  }
-  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }

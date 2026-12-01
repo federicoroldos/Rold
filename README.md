@@ -71,7 +71,7 @@ Password and card fields are always off-limits.
 Tasks that run on their own: every few minutes, daily, on weekdays, weekly, or once at a set time (*"remind me in 20 minutes"*). They run in the background and send a notification with the result. A routine can start a new chat each time or keep adding to an existing one, and you can ask the agent to set one up for you. **Routines** in the sidebar lists them, with their recent runs, and lets you add, run, pause, edit or delete one.
 
 ### 🔗 Share a chat
-**Share** (top right of a chat) saves the chat as one web page that opens in any browser, on a phone or a computer, so you can send it to someone who doesn't use Rold. A preview shows exactly what's in it. Screenshots, your attachments and the agent's individual steps are left out unless you add them back. The page has no tracking and can't load anything from the internet. You can also copy the chat as text.
+**Share** (top right of a chat) saves the chat as one web page that opens in any browser, on a phone or a computer, so you can send it to someone who doesn't use Rold. A preview shows exactly what's in it. Screenshots, your attachments and the agent's individual steps are left out unless you add them back. It names the models that answered and marks where you switched models. The page has no tracking and can't load anything from the internet.
 
 ### 🪟 Side panel
 The same chat next to whatever page you're on: the toolbar button or **Ctrl+Shift+Y** opens it (in Firefox it's the sidebar, **Alt+Shift+Y**). It knows which page you're looking at and reads it as soon as you send, so *"summarize this"* or *"why can't I invoice this order?"* gets answered fast. You can also right-click any page or selection → **Ask Rold**.

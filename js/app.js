@@ -7,7 +7,7 @@ import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKe
 import { currentPageInfo, clearPoint, setBlockedSites } from './tools.js';
 import { connectChatGPT } from './oauth.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
-import { SHARE_DEFAULTS, shareInventory, shareFileName, buildShareHTML, buildShareText } from './share.js';
+import { SHARE_DEFAULTS, shareInventory, shareFileName, buildShareHTML } from './share.js';
 import { BROWSER, CAN_RUN_VISUALS, HAS_FAVICONS, HAS_DEBUGGER } from './compat.js';
 
 const MODE = document.body.dataset.mode; // 'newtab' | 'side'
@@ -1040,6 +1040,8 @@ async function send(text, { regenerate = false, target = null, files = null, gui
     role: 'assistant', text: '', steps: [], sources: [], status: 'running',
     provider: settings.provider, model: settings.providers[settings.provider].model, ts: Date.now(),
   };
+  const effortOpts = currentEffortOptions();
+  if (effortOpts.length) am.effort = pickEffort(chosenEffort(settings), effortOpts) || 'default'; // the thinking effort chosen, shown when a shared chat switches models
   msgs.push(am);
   const idx = msgs.length - 1;
   if (!target) { $('#input').value = ''; autosize(); }
@@ -1353,7 +1355,7 @@ function openRoutines() {
 
 let shareOpts = { ...SHARE_DEFAULTS };
 let shareChatRef = null;
-const shareDeps = () => ({ icons: ICONS, stepSummary });
+const shareDeps = () => ({ icons: ICONS, stepSummary, effortLabel: (k) => EFFORT_LABEL[k] || k });
 
 function openShare() {
   if (!chat?.messages?.length) return;
@@ -1363,12 +1365,11 @@ function openShare() {
   const sw = (key, label, hint) => (has[key]
     ? `<label class="field row"><span>${label}${hint ? `<small>${hint}</small>` : ''}</span><input type="checkbox" class="switch" data-s="${key}" ${shareOpts[key] ? 'checked' : ''}></label>`
     : '');
-  const sysShare = !!navigator.canShare?.({ files: [new File([''], 'chat.html', { type: 'text/html' })] });
   const m = $('#shareModal');
   m.innerHTML = `<div class="dialog share-dialog" role="dialog" aria-label="Share chat">
     <div class="dlg-head"><h2>Share chat</h2><button class="icon-btn" data-close title="Close">${ICONS.x}</button></div>
     <div class="dlg-body">
-      <p class="share-lede">Saves this chat as one web page. Anyone can open it in a browser, on a phone or a computer, without Rold. It only has what you see in the preview.</p>
+      <p class="share-lede">Save this chat as an HTML file, feel free to share it with anyone.</p>
       ${has.steps || has.sources || has.visuals || has.files || has.screenshots ? `<section class="set-card">
         ${has.steps ? `<label class="field row"><span>What the agent did<small data-stephint></small></span>
           <select data-s="steps"><option value="none">Leave out</option><option value="summary" selected>Summary</option><option value="all">Every step</option></select></label>` : ''}
@@ -1381,8 +1382,6 @@ function openShare() {
       <iframe class="share-preview" id="sharePreview" sandbox="allow-scripts allow-popups" title="Preview of the shared page"></iframe>
     </div>
     <div class="dlg-foot">
-      <button type="button" class="btn" data-share="text">${ICONS.copy}<span>Copy as text</span></button>
-      ${sysShare ? `<button type="button" class="btn" data-share="system">${ICONS.external}<span>Send…</span></button>` : ''}
       <button type="button" class="btn primary" data-share="file">${ICONS.file}<span>Download page</span></button>
     </div>
   </div>`;
@@ -1424,23 +1423,9 @@ async function doShare(how, btn) {
   const c = shareChatRef;
   if (!c) return;
   try {
-    if (how === 'text') {
-      await navigator.clipboard.writeText(buildShareText(c, shareOpts, shareDeps()));
-      toast('Copied. Paste it into any message.');
-      return;
-    }
     btn.disabled = true;
     const html = await buildShareHTML(c, shareOpts, shareDeps());
     const name = shareFileName(c);
-    if (how === 'system') {
-      try {
-        await navigator.share({ files: [new File([html], name, { type: 'text/html' })], title: c.title || 'Chat' });
-        closeShare();
-      } catch (e) {
-        if (e.name !== 'AbortError') throw e;
-      }
-      return;
-    }
     const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
     const a = document.createElement('a');
     a.href = url;

@@ -13,7 +13,7 @@ These are saved only in your browser profile, with `chrome.storage.local`. They 
 
 Uninstalling the extension deletes all of it.
 
-When you share a chat, Rold saves it as a file on your computer (or hands it to your system's share menu). It isn't uploaded anywhere: who gets it is up to you.
+When you share a chat, Rold saves it as a file on your computer. It isn't uploaded anywhere: who gets it is up to you.
 
 ## What is sent to third parties, and when
 
