@@ -4,14 +4,14 @@ import {
 } from './storage.js';
 import { renderMarkdown, esc } from './markdown.js';
 import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt } from './agent.js';
-import { currentPageInfo, clearPoint, setBlockedSites } from './tools.js';
+import { clearPoint, setBlockedSites } from './tools.js';
 import { connectChatGPT } from './oauth.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
 import { SHARE_DEFAULTS, shareInventory, shareFileName, buildShareHTML, orderSources } from './share.js';
 import { BROWSER, CAN_RUN_VISUALS, HAS_FAVICONS, HAS_DEBUGGER } from './compat.js';
 import { checkForUpdate, installIntoFolder, downloadUpdate, afterUpdate } from './update.js';
 
-const MODE = document.body.dataset.mode; // 'newtab' | 'side'
+const MODE = document.body.dataset.mode; // 'newtab'
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -33,7 +33,6 @@ const ICONS = {
   send: ic('<path d="M12 19V5M5 12l7-7 7 7"/>', 'stroke-width="2.2"'),
   stop: '<svg viewBox="0 0 24 24" width="14" height="14"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>',
   gear: ic('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
-  menu: ic('<path d="M4 6h16M4 12h16M4 18h16"/>'),
   sidebar: ic('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>'),
   trash: ic('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'),
   copy: ic('<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>'),
@@ -91,13 +90,11 @@ function syncRun() {
   controller = run?.controller || null;
   queue = chat ? (queues[chat.id] ||= []) : [];
 }
-let includePage = true;
-let pageInfo = null;
 
 // ---------------------------------------------------------------------------
 // Shell
 
-const PLACEHOLDER = MODE === 'side' ? 'Ask about this page or anything' : 'Ask anything, search the web, or enter a URL';
+const PLACEHOLDER = 'Ask anything, search the web, or enter a URL';
 const SEARCH_PLACEHOLDER = "Search with your browser's search engine";
 let inputMode = 'chat'; // 'chat' sends to the agent, 'search' hands the text to the browser's search engine
 
@@ -120,7 +117,7 @@ function shell() {
     <div class="scrim" id="scrim"></div>
     <main class="main is-empty" id="main">
       <header class="topbar">
-        <button class="icon-btn" id="showSidebar" title="Chats">${MODE === 'side' ? ICONS.menu : ICONS.sidebar}</button>
+        <button class="icon-btn" id="showSidebar" title="Chats">${ICONS.sidebar}</button>
         <div class="topbar-title"><button type="button" class="title-btn" id="topTitle"></button></div>
         <button class="icon-btn" id="shareChat" title="Share chat" hidden>${ICONS.share}</button>
       </header>
@@ -133,7 +130,6 @@ function shell() {
       </div>
       <div class="composer-wrap">
         <form class="composer" id="composer">
-          <div class="ctx-row" id="ctxRow"></div>
           <div class="queue-row" id="queueRow"></div>
           <div class="attach-row" id="attachRow"></div>
           <textarea id="input" rows="1" placeholder="${PLACEHOLDER}" autocomplete="off"></textarea>
@@ -280,19 +276,9 @@ const GREETINGS = {
   monday: ["Monday. Let's get ahead of the week.", 'New week, new questions. Where to?'],
   friday: ["Friday afternoon. What's left before the weekend?", 'Almost the weekend. What do we need?'],
   weekend: ['Weekend mode. What are we exploring?', "Slow weekend? Let's find something interesting.", 'Any weekend plans to look up?'],
-  side: [
-    'What can I help with on this page?',
-    'Want a summary of this page?',
-    'Questions about this page?',
-    'What should I do on this page?',
-    'Need something from this page?',
-    'What do you want to know about this?',
-    'Want me to dig into this page?',
-  ],
 };
 
 function greetingPool(d = new Date()) {
-  if (MODE === 'side') return { slot: 'side', pool: GREETINGS.side };
   const h = d.getHours();
   const day = d.getDay(); // 0 Sunday … 6 Saturday
   const part = h < 5 || h >= 22 ? 'night' : h < 8 ? 'early' : h < 12 ? 'morning' : h < 14 ? 'midday' : h < 18 ? 'afternoon' : 'evening';
@@ -510,7 +496,7 @@ function messageHTML(m, idx) {
 function renderTopTitle() {
   const t = $('#topTitle');
   const editable = !!chat?.messages?.length;
-  t.textContent = chat?.title || (MODE === 'side' ? 'Rold' : '');
+  t.textContent = chat?.title || '';
   t.disabled = !editable;
   t.title = editable ? 'Rename chat' : '';
   t.hidden = !t.textContent;
@@ -757,36 +743,6 @@ function toggleModelMenu(show) {
 }
 
 // ---------------------------------------------------------------------------
-// Context row (side panel: current page chip)
-
-async function refreshPageInfo() {
-  if (MODE !== 'side') return;
-  pageInfo = await currentPageInfo();
-  const row = $('#ctxRow');
-  if (!pageInfo) { row.innerHTML = ''; return; }
-  const img = `<img src="${esc(favicon(pageInfo.url))}" width="14" height="14" alt="">`;
-  row.title = pageInfo.url;
-  if (pageInfo.blocked) {
-    row.innerHTML = `${img}<span class="ctx-title off" title="Blocked in Settings > Privacy">Rold doesn't read ${esc(hostOf(pageInfo.url))}</span>`;
-    return;
-  }
-  const internal = includePage && looksInternal(pageInfo.url) && !settings.privacy?.internalOk;
-  row.innerHTML = (internal ? `<div class="ctx-warn">${ICONS.shield}<span>This looks like an internal page. What Rold reads on it is sent to ${esc(PROVIDERS[settings.provider]?.vendor || 'your AI provider')} to answer.</span><button type="button" class="btn link small" data-ctx="ok">Got it</button><button type="button" class="btn link small" data-ctx="block">Block this site</button></div>` : '') + (includePage
-    ? `${img}<span class="ctx-title">${esc(pageInfo.title || hostOf(pageInfo.url))}</span><span class="ctx-host">${esc(hostOf(pageInfo.url))}</span><button type="button" class="x-btn" data-ctx="remove" title="Leave this page out">${ICONS.x}</button>`
-    : `<button type="button" class="ctx-add" data-ctx="add" title="Include this page">${ICONS.plus}<span class="ctx-title">Include ${esc(pageInfo.title || hostOf(pageInfo.url))}</span></button>`);
-}
-
-// Company networks and local machines: intranet names, private addresses, internal domains.
-function looksInternal(u) {
-  let h = '';
-  try { h = new URL(u).hostname.toLowerCase(); } catch { return false; }
-  if (!h) return false;
-  if (!h.includes('.') || h === 'localhost') return true;
-  if (/^(10|127)\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\.|^169\.254\./.test(h)) return true;
-  return /\.(local|lan|corp|internal|intranet|intra|home|localdomain)$/.test(h) || /^(intranet|internal|intra)\./.test(h);
-}
-
-// ---------------------------------------------------------------------------
 // Live guides: point_to follow=true leaves a highlight that waits for the user to do a step.
 // When they do (a message from the page), or the tab moves to another page, Rold continues
 // with a [Guide] message in the same chat. Anything the user sends ends the guide.
@@ -983,7 +939,7 @@ function setInputMode(mode) {
 }
 
 // Search mode: the browser's own search engine runs the query, in this tab on the new tab page.
-// A new tab is used from the side panel, or when leaving would stop tasks running here.
+// A new tab is used when leaving would stop tasks running here.
 async function webSearch(text) {
   text = text.trim();
   if (!text) return;
@@ -1129,7 +1085,6 @@ async function send(text, { regenerate = false, target = null, files = null, gui
     },
   };
 
-  if (MODE === 'side') await refreshPageInfo();
   try {
     const memories = await getMemories(settings);
     const out = await runAgent({
@@ -1140,7 +1095,6 @@ async function send(text, { regenerate = false, target = null, files = null, gui
       ui,
       signal,
       mode: MODE,
-      pageInfo: MODE === 'side' && includePage ? pageInfo : null,
       sessionId: thisChat.id,
       memories,
       run: thisRun,
@@ -1679,7 +1633,6 @@ async function setBlocked(list) {
   setBlockedSites(list);
   await saveSettings(settings);
   renderBlocked();
-  refreshPageInfo();
 }
 
 // The Instructions box is as tall as its text.
@@ -2152,7 +2105,7 @@ function bind() {
   });
   $('#showSidebar').addEventListener('click', () => {
     const app = $('.app');
-    if (MODE === 'side' || window.innerWidth < 860) app.classList.toggle('sidebar-open');
+    if (window.innerWidth < 860) app.classList.toggle('sidebar-open');
     else {
       app.classList.remove('sidebar-collapsed');
       try { localStorage.setItem('rold.sidebar', 'open'); } catch {}
@@ -2219,20 +2172,6 @@ function bind() {
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); newChat(); }
   });
 
-  $('#ctxRow').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-ctx]');
-    if (!b) return;
-    const what = b.dataset.ctx;
-    if (what === 'ok' || what === 'block') {
-      settings.privacy = { ...settings.privacy, internalOk: true };
-      if (what === 'block' && pageInfo) settings.privacy.blocked = [...new Set([...(settings.privacy.blocked || []), hostOf(pageInfo.url)])];
-      setBlockedSites(settings.privacy.blocked);
-      saveSettings(settings);
-      if (what === 'block') toast(`Rold won't read ${hostOf(pageInfo.url)}. Undo in Settings > Privacy.`);
-    } else includePage = what === 'add';
-    refreshPageInfo();
-  });
-
   bindSettings();
 
   chrome.runtime.onMessage.addListener((msg) => {
@@ -2245,13 +2184,7 @@ function bind() {
     for (const [id, g] of guides) if (g.tabId === tabId && info.url.split('#')[0] !== String(g.url).split('#')[0]) guideStep(id, 'navigated');
   });
 
-  if (MODE === 'side') {
-    chrome.tabs.onActivated.addListener(refreshPageInfo);
-    chrome.tabs.onRemoved.addListener((tabId) => { for (const [id, g] of guides) if (g.tabId === tabId) endGuide(id, false); });
-    chrome.tabs.onUpdated.addListener((id, info) => { if (info.title || info.status === 'complete') refreshPageInfo(); });
-    chrome.windows.onFocusChanged.addListener(refreshPageInfo);
-    chrome.storage.session.onChanged.addListener((changes) => { if (changes.pendingPrompt?.newValue) consumePending(); });
-  }
+  chrome.tabs.onRemoved.addListener((tabId) => { for (const [id, g] of guides) if (g.tabId === tabId) endGuide(id, false); });
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
@@ -2266,14 +2199,6 @@ function bind() {
   });
 }
 
-async function consumePending() {
-  const { pendingPrompt } = await chrome.storage.session.get('pendingPrompt');
-  if (!pendingPrompt || Date.now() - pendingPrompt.ts > 60000) return;
-  await chrome.storage.session.remove('pendingPrompt');
-  newChat();
-  send(pendingPrompt.text);
-}
-
 // ---------------------------------------------------------------------------
 
 async function init() {
@@ -2285,7 +2210,7 @@ async function init() {
   for (const c of Object.values(chats)) for (const m of c.messages || []) if (m.guide?.active) m.guide.active = false;
   applyTheme();
   try {
-    if ((localStorage.getItem('rold.sidebar') ?? localStorage.getItem('rold-harness.sidebar')) === 'collapsed' || MODE === 'side') $('.app').classList.add('sidebar-collapsed');
+    if ((localStorage.getItem('rold.sidebar') ?? localStorage.getItem('rold-harness.sidebar')) === 'collapsed') $('.app').classList.add('sidebar-collapsed');
   } catch {}
   tickClock();
   setInterval(tickClock, 15000);
@@ -2296,8 +2221,6 @@ async function init() {
   // Routine notifications open newtab.html#chat=<id>.
   const fromHash = /^#chat=(.+)$/.exec(location.hash);
   if (fromHash && chats[fromHash[1]]) openChat(fromHash[1]);
-  await refreshPageInfo();
-  if (MODE === 'side') consumePending();
   // Refresh model lists saved before effort info existed, quietly in the background.
   for (const k of Object.keys(PROVIDERS)) {
     const c = settings.providers[k];

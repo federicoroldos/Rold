@@ -2,7 +2,7 @@
 
 *Last updated: November 22, 2026*
 
-Rold is a browser extension that turns the new tab page and the side panel into an AI assistant and browsing agent. It has no servers of its own, and its developer does not collect, receive, store or sell any of your data.
+Rold is a browser extension that turns the new tab page into an AI assistant and browsing agent. It has no servers of its own, and its developer does not collect, receive, store or sell any of your data.
 
 ## What stays on your device
 

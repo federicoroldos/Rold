@@ -171,7 +171,7 @@ const fresh = (o) => o?.access && (!o.expires || o.expires > Date.now() + 60000)
 export async function ensureOAuth(key, cfg) {
   if (!cfg?.oauth?.access) return null;
   if (fresh(cfg.oauth)) return cfg.oauth.access;
-  // Another page (a routine, the side panel) may have refreshed it already. OpenAI rotates
+  // Another page (a routine, another tab) may have refreshed it already. OpenAI rotates
   // refresh tokens, so using an old one would fail.
   const stored = await storedOAuth(key);
   if (stored?.access && (stored.expires || 0) > (cfg.oauth.expires || 0)) {

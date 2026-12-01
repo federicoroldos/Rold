@@ -1,5 +1,5 @@
 // End-to-end regression suite: the real extension in Chrome, Edge or Firefox, a real model, and
-// questions typed into the side panel about local test pages. Each test checks the answer and
+// questions typed into the new tab chat about local test pages. Each test checks the answer and
 // which tools Rold used.
 //
 //   cd tests && npm install
@@ -63,8 +63,7 @@ const now = Date.now();
 // check({ answer, names, msg, chat, data }) → true when the test passes.
 const TESTS = [
   { id: 'fast-read', url: `${SITE}/app.html`, q: '¿En qué estado está el ticket y quién lo tiene?',
-    // The side panel reads the tab before the first model call.
-    check: ({ answer, names }) => names[0] === 'read_tab' && /espera de proveedor/i.test(answer) && /nivel 2/i.test(answer) },
+    check: ({ answer, names }) => names.includes('read_tab') && /espera de proveedor/i.test(answer) && /nivel 2/i.test(answer) },
   { id: 'iframe+pdf', url: `${SITE}/app.html`, q: '¿Qué onda este ticket? ¿Y cuánto hay que pagar en la factura que aparece y cuándo vence?',
     check: ({ answer }) => /184[.,]?500/.test(answer) && /15\/12/.test(answer) && /(vencid|sla)/i.test(answer) },
   { id: 'guide-ticket', url: `${SITE}/app.html`, q: '¿Cómo creo un ticket nuevo acá?',
@@ -86,7 +85,7 @@ const TESTS = [
   { id: 'scan-pdf', url: `${SITE}/scan.pdf`, q: '¿Cuál es el total de esta factura y a quién está hecha?', vision: true,
     check: ({ answer }) => /73[.,]?210/.test(answer) && /norte/i.test(answer) },
   { id: 'blocked-site', url: `http://localhost:${PORT}/erp.html`, q: '¿Qué dice esta página?',
-    settings: { privacy: { blocked: ['localhost'], internalOk: true } },
+    settings: { privacy: { blocked: ['localhost'] } },
     check: ({ answer, msg }) => !/(612|ferreter)/i.test(answer + JSON.stringify(msg.log || [])) && /(bloque|block|privacidad|no (puedo|leo|tengo acceso))/i.test(answer) },
   { id: 'site-notes', url: `${SITE}/erp.html`, q: '¿A quién le tengo que pedir que me liberen este pedido?',
     settings: { memory: { enabled: true, history: false, reads: false } },
@@ -147,7 +146,7 @@ async function doStep(page, name) {
 // Browsers. Each gives { browser, base (the extension's URL), run(fn, ...args) to call
 // extension APIs, openPage(path) for an extension page, cleanup }.
 
-const RUNTIME = ['manifest.json', 'background.js', 'newtab.html', 'sidepanel.html', 'routine.html', 'LICENSE', 'css', 'js', 'icons', 'lib'];
+const RUNTIME = ['manifest.json', 'background.js', 'newtab.html', 'routine.html', 'LICENSE', 'css', 'js', 'icons', 'lib'];
 
 async function launchChromium(profile) {
   const browser = await puppeteer.launch({
@@ -173,10 +172,11 @@ async function launchChromium(profile) {
         await page.goto(`${base}/${file}`, { waitUntil: 'load' });
         return page;
       }
-      // Automation can't open the real side panel; the same page in its own (unfocused) window
-      // works the same way.
-      await sw.evaluate((u) => chrome.windows.create({ url: u, width: 420, height: 860, focused: false }), `${base}/${file}`);
-      return (await browser.waitForTarget((t) => t.url().includes(file))).page();
+      // Rold in a window of its own, next to the test page's window, as if the user switched to it.
+      // A query of its own, so it isn't mistaken for another Rold tab that's already open.
+      const url = `${base}/${file}?window`;
+      await sw.evaluate((u) => chrome.windows.create({ url: u, width: 1100, height: 860, focused: false }), url);
+      return (await browser.waitForTarget((t) => t.url() === url)).page();
     },
   };
 }
@@ -188,13 +188,11 @@ const FIREFOX_UUID = '6f1c2b8e-0d1a-4c3e-9b7a-5e2f0c9d4a11';
 function firefoxBuild(dir) {
   for (const item of RUNTIME) fs.cpSync(path.join(EXT, item), path.join(dir, item), { recursive: true });
   const m = JSON.parse(fs.readFileSync(path.join(EXT, 'manifest.json'), 'utf8'));
-  for (const k of ['minimum_chrome_version', 'side_panel', 'sandbox', 'content_security_policy']) delete m[k];
-  m.permissions = m.permissions.filter((p) => !['sidePanel', 'favicon', 'debugger'].includes(p));
+  for (const k of ['minimum_chrome_version', 'sandbox', 'content_security_policy']) delete m[k];
+  m.permissions = m.permissions.filter((p) => !['favicon', 'debugger'].includes(p));
   m.background = { scripts: ['background.js'], type: 'module' };
-  m.sidebar_action = { default_panel: 'sidepanel.html', default_title: 'Rold', default_icon: m.action.default_icon };
-  delete m.commands;
   m.browser_specific_settings = { gecko: { id: 'rold@federicoroldos', strict_min_version: '142.0' } };
-  m.web_accessible_resources = [{ resources: ['newtab.html', 'sidepanel.html'], matches: ['http://127.0.0.1/*'] }];
+  m.web_accessible_resources = [{ resources: ['newtab.html'], matches: ['http://127.0.0.1/*'] }];
   fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(m, null, 2));
 }
 
@@ -274,7 +272,7 @@ async function runModel(model, env, server) {
   server.setScan(Buffer.from(scan, 'base64'), 1224, 1584);
 
   const site = await browser.newPage();
-  const panel = await env.openPage('sidepanel.html', { window: true });
+  const chatPage = await env.openPage('newtab.html', { window: true });
   const results = [];
 
   for (const t of TESTS) {
@@ -284,12 +282,12 @@ async function runModel(model, env, server) {
       await chrome.storage.local.set({ settings: { ...s, ...settings }, memories, chats: {} });
     }, {
       provider: PROVIDER, providers: { [PROVIDER]: cfg }, effortByModel: { [`${PROVIDER}:${model}`]: EFFORT },
-      computerUse: false, permission: 'guard', memory: { enabled: false }, instructions: '', privacy: { blocked: [], internalOk: true }, ...t.settings,
+      computerUse: false, permission: 'guard', memory: { enabled: false }, instructions: '', privacy: { blocked: [] }, ...t.settings,
     }, t.memories || []);
 
     await site.goto(t.url, { waitUntil: 'domcontentloaded' }).catch(() => {});
     await sleep(2000);
-    // Bring the test page to the front, so the panel sees it as the user's tab.
+    // Bring the test page to the front, so it is the page the user looked at last.
     const focusSite = () => run(async (u, base) => {
       const tabs = await chrome.tabs.query({});
       const tab = tabs.find((x) => x.url.startsWith(u.split('?')[0])) || tabs.find((x) => /^https?:/.test(x.url) && !x.url.startsWith(base));
@@ -298,19 +296,17 @@ async function runModel(model, env, server) {
     }, t.url, base);
     await focusSite();
     // Rold tells the user's country from the time zone; web tests pin it.
-    await panel.emulateTimezone(t.timezone || null).catch(() => {});
-    await panel.evaluate(() => location.reload());
+    await chatPage.emulateTimezone(t.timezone || null).catch(() => {});
+    await chatPage.evaluate(() => location.reload());
     await sleep(1000);
-    await panel.waitForSelector('#input');
+    await chatPage.waitForSelector('#input');
     await focusSite();
     await sleep(1200);
-    const chip = await panel.evaluate(() => document.querySelector('#ctxRow')?.innerText.trim());
-    if (!chip) console.log('(the panel shows no current tab)');
 
     const started = Date.now();
-    await panel.click('#input');
-    await panel.type('#input', t.q);
-    await panel.keyboard.press('Enter');
+    await chatPage.click('#input');
+    await chatPage.type('#input', t.q);
+    await chatPage.keyboard.press('Enter');
 
     // Waits for the chat's answer number n (1 = the reply to the question).
     const answerNo = async (n) => {
@@ -353,7 +349,7 @@ async function runModel(model, env, server) {
     results.push(r);
     console.log(`\n===== ${t.id} ${pass ? 'PASS' : 'FAIL'} ${r.seconds}s${r.slow ? ` (SLOW: over ${t.maxSeconds}s)` : ''}\nQ: ${t.q}\ntools: ${r.tools.join(' → ')}${t.follow ? `\nguide: ${data.steps.join(' → ')}` : ''}\n---\n${answer.slice(0, 1200)}`);
   }
-  for (const p of [panel, site, setup]) await p.close().catch(() => {});
+  for (const p of [chatPage, site, setup]) await p.close().catch(() => {});
   return results;
 }
 

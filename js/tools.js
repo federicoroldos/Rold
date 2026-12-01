@@ -5,7 +5,7 @@ import { getMemories, saveMemories, saveRoutine, getRoutines, deleteRoutine, get
 import { normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
 import { snapshotPage, describeEl, clickEl, typeEl, pressKeyEl, scrollEl, runInPage, drawMarks, armDialogs, takeDialogs, pointToEl, clearPoint, collectList } from './page.js';
 import { SKILLS, getSkill, skillText } from './skills.js';
-import { BROWSER, INTERNAL_URL, PANEL_NAME, browserName } from './compat.js';
+import { BROWSER, INTERNAL_URL, browserName } from './compat.js';
 import { loadPdf, pdfReading, pdfFind, isPdfUrl, pdfPageImages } from './pdf.js';
 import { searchRegion } from './place.js';
 
@@ -1400,7 +1400,7 @@ export const TOOLS = [
             content:
               header +
               `This is a browser-internal page. ${BROWSER} blocks extensions from reading it directly, and the screenshot fallback was not allowed. ` +
-              `Open the Rold ${PANEL_NAME} while this page is in front (click the Rold toolbar button, or right-click → Summarize this page with Rold), then ask again. ` +
+              'Ask the user to copy the text they need from it into the chat; for browser or Rold versions, use browser_info. ' +
               `(Capture failed: ${shot.error})`,
             detail: tab.title,
           };
@@ -2621,23 +2621,4 @@ export function selectTools({ nativeSearch, permission, memory, history, headles
     !(t.interactive && headless));
 }
 
-// Reads the user's tab up front (side panel), so the model starts with it instead of spending a
-// turn on read_tab. Returns the tool result, or null when it takes too long or fails.
-export async function prefetchTab(name, args, ctx, ms = 7000) {
-  const tool = TOOLS.find((t) => t.name === name);
-  try {
-    return await withTimeout(tool.run(args, ctx), ms, 'slow');
-  } catch {
-    return null;
-  }
-}
-
 export { clearPoint };
-
-export async function currentPageInfo() {
-  try {
-    const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    if (t && isWebUrl(t.url)) return { id: t.id, title: t.title, url: t.url, blocked: isBlockedUrl(t.url) };
-  } catch {}
-  return null;
-}

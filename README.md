@@ -7,7 +7,7 @@
 
 <br>
 
-[![Chromium browsers](https://img.shields.io/badge/Chrome%20%C2%B7%20Edge%20%C2%B7%20Brave%20%C2%B7%20Opera-116%2B-4285F4?style=for-the-badge&logo=googlechrome&logoColor=white)](#installation)
+[![Chromium](https://img.shields.io/badge/Chromium-116%2B-4285F4?style=for-the-badge&logo=googlechrome&logoColor=white)](#installation)
 [![Firefox](https://img.shields.io/badge/Firefox-142%2B-FF7139?style=for-the-badge&logo=firefoxbrowser&logoColor=white)](#installation)
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-8b7bff?style=for-the-badge)](manifest.json)
 [![License: MIT](https://img.shields.io/badge/license-MIT-ff8a4c?style=for-the-badge)](LICENSE)
@@ -72,18 +72,15 @@ Password and card fields are always off-limits.
 ### 🧠 Instructions and facts
 **Settings → Instructions and Facts** is where you tell Rold how to answer and work (*"be brief, answer in Spanish, sort options from best to worst"*); it follows them in every chat. It also learns facts about you (where you live, how you like answers, who's who) and uses them in every chat. The same section lists every fact so you can add, edit or delete them. Turn off *Let Rold learn facts on its own* and it saves only what you ask it to remember. It can also look through your browsing history, your bookmarks and recently closed tabs if you turn those on, and remember the pages it read so it can find them again later. Tell it what something means on a site or an internal system (*"BLQ-CRED here means a credit hold; Accounts releases it"*) and it keeps that as a note for that site, which comes up whenever you're there.
 
+<p align="center">
+  <img src=".github/assets/settings.png" alt="Settings: your instructions for every chat and the facts Rold knows about you, which you can edit or delete." width="100%">
+</p>
+
 ### ⏰ Routines
 Tasks that run on their own: every few minutes, daily, on weekdays, weekly, or once at a set time (*"remind me in 20 minutes"*). They run in the background and send a notification with the result. A routine can start a new chat each time or keep adding to an existing one, and you can ask the agent to set one up for you. **Routines** in the sidebar lists them, with their recent runs, and lets you add, run, pause, edit or delete one.
 
 ### 🔗 Share a chat
 **Share** (top right of a chat) saves the chat as one web page that opens in any browser, on a phone or a computer, so you can send it to someone who doesn't use Rold. A preview shows exactly what's in it. Screenshots, your attachments and the agent's individual steps are left out unless you add them back. It names the models that answered and marks where you switched models. The page has no tracking and can't load anything from the internet.
-
-<table>
-  <tr>
-    <td width="32%" valign="top"><img src=".github/assets/sidepanel.png" alt="The side panel summarizing the page next to it."></td>
-    <td width="68%" valign="top"><img src=".github/assets/settings.png" alt="Settings: your instructions for every chat and the facts Rold knows about you, which you can edit or delete."></td>
-  </tr>
-</table>
 
 <a id="installation"></a>
 
@@ -159,12 +156,12 @@ Models load as soon as you paste a key or sign in. Under the chat box you can sw
 </details>
 
 > [!NOTE]
-> Browsers don't let extensions read or control their own internal pages (`chrome://`, `edge://`, `about:` and the like) or the add-ons store. Open Rold's side panel on one of those pages (toolbar button, or right-click → **Summarize this page with Rold**) and `read_tab` can capture the visible area and read it from the screenshot with a vision-capable model. For build and browser details, `browser_info` is faster.
+> Browsers don't let extensions read or control their own internal pages (`chrome://`, `edge://`, `about:` and the like) or the add-ons store. For build and browser details, `browser_info` tells the agent which Rold and browser version you're on.
 
 ## Privacy
 
 - Your API keys, ChatGPT sign-in, chats and memories stay in this browser profile. They're never synced or sent anywhere else.
-- Your messages, and the pages the agent reads, go only to the provider you picked. Web searches go to DuckDuckGo or Bing. That includes your company's internal systems: the first time you use Rold on one, it reminds you.
+- Your messages, and the pages the agent reads, go only to the provider you picked. Web searches go to DuckDuckGo or Bing. That includes your company's internal systems.
 - **Settings → Privacy** lists sites Rold never reads, scans, captures or acts on (your bank, HR, anything you shouldn't share).
 - No analytics, no tracking, no servers of its own.
 
@@ -173,10 +170,9 @@ Models load as soon as you paste a key or sign in. Under the chat box you can sw
 <br>
 
 ```
-manifest.json         MV3 manifest: new tab override, side panel, context menus
-background.js         side panel (sidebar in Firefox), right-click menu, routine alarms
+manifest.json         MV3 manifest: new tab override
+background.js         toolbar button, routine alarms
 newtab.html           new tab page
-sidepanel.html        side panel
 routine.html          background runner for routines
 visual.html           sandboxed page that runs visuals and the share preview (Chromium)
 css/app.css

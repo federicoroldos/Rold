@@ -16,7 +16,7 @@ $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
 
 # Only what the extension needs at runtime.
-$items = @('manifest.json', 'background.js', 'newtab.html', 'sidepanel.html', 'routine.html', 'visual.html', 'LICENSE', 'css', 'js', 'icons', 'lib')
+$items = @('manifest.json', 'background.js', 'newtab.html', 'routine.html', 'visual.html', 'LICENSE', 'css', 'js', 'icons', 'lib')
 $allFiles = foreach ($item in $items) {
   $p = Join-Path $root $item
   if (Test-Path $p -PathType Container) { Get-ChildItem $p -Recurse -File } else { Get-Item $p }
@@ -54,28 +54,12 @@ function New-Package($name, $manifest, $skip = @()) {
 # Chromium: the manifest as it is.
 New-Package "Rold-$version-chromium.zip" $manifestText
 
-# Firefox: no side panel (it has a sidebar), no sandbox pages (visuals are drawn without
-# scripts there), no debugger (no computer use) and no favicon service. Background scripts
-# instead of a service worker.
+# Firefox: no sandbox pages (visuals are drawn without scripts there), no debugger (no computer
+# use) and no favicon service. Background scripts instead of a service worker.
 $m = $manifestText | ConvertFrom-Json
-foreach ($key in 'minimum_chrome_version', 'side_panel', 'sandbox', 'content_security_policy') { $m.PSObject.Properties.Remove($key) }
-$m.permissions = @($m.permissions | Where-Object { $_ -notin 'sidePanel', 'favicon', 'debugger' })
+foreach ($key in 'minimum_chrome_version', 'sandbox', 'content_security_policy') { $m.PSObject.Properties.Remove($key) }
+$m.permissions = @($m.permissions | Where-Object { $_ -notin 'favicon', 'debugger' })
 $m.background = [ordered]@{ scripts = @('background.js'); type = 'module' }
-$m.action.default_title = 'Open Rold in the sidebar'
-$m.description = $m.description -replace 'side panel', 'sidebar'
-$m | Add-Member -NotePropertyName sidebar_action -NotePropertyValue ([ordered]@{
-  default_panel = 'sidepanel.html'
-  default_title = 'Rold'
-  default_icon = $m.action.default_icon
-  open_at_install = $false
-})
-# Ctrl+Shift+Y opens the Downloads library in Firefox.
-$m.commands = [ordered]@{
-  _execute_sidebar_action = [ordered]@{
-    suggested_key = [ordered]@{ default = 'Alt+Shift+Y' }
-    description = 'Open the Rold sidebar'
-  }
-}
 $m | Add-Member -NotePropertyName browser_specific_settings -NotePropertyValue ([ordered]@{
   gecko = [ordered]@{
     id = 'rold@federicoroldos'

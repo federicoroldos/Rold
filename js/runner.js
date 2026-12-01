@@ -75,7 +75,7 @@ async function main() {
     setStatus('Working');
     const out = await runAgent({
       settings, history, userText: text, ui, signal: ac.signal,
-      mode: 'routine', pageInfo: null, sessionId: chat.id, memories, headless: true,
+      mode: 'routine', sessionId: chat.id, memories, headless: true,
     });
     am.text = out || am.text || '_(No answer returned.)_';
     result = { status: needsApproval ? 'needs approval' : 'done' };

@@ -3,7 +3,7 @@
   "name": "Rold: AI Browsing Agent",
   "short_name": "Rold",
   "version": "0.11.8",
-  "description": "Your new tab and side panel as an AI agent that searches the web, reads pages and uses your tabs. Claude, GPT and more.",
+  "description": "Your new tab as an AI agent that searches the web, reads pages and uses your tabs. Claude, GPT and more.",
   "homepage_url": "https://github.com/federicoroldos/Rold",
   "minimum_chrome_version": "116",
   "icons": {
@@ -17,8 +17,6 @@
     "unlimitedStorage",
     "tabs",
     "scripting",
-    "sidePanel",
-    "contextMenus",
     "favicon",
     "tabGroups",
     "alarms",
@@ -39,9 +37,6 @@
   "chrome_url_overrides": {
     "newtab": "newtab.html"
   },
-  "side_panel": {
-    "default_path": "sidepanel.html"
-  },
   "sandbox": {
     "pages": [
       "visual.html"
@@ -51,18 +46,10 @@
     "sandbox": "sandbox allow-scripts allow-popups; default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:"
   },
   "action": {
-    "default_title": "Open Rold in the side panel",
+    "default_title": "Open Rold",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png"
-    }
-  },
-  "commands": {
-    "_execute_action": {
-      "suggested_key": {
-        "default": "Ctrl+Shift+Y"
-      },
-      "description": "Open the Rold side panel"
     }
   }
 }

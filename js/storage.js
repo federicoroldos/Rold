@@ -40,7 +40,7 @@ const DEFAULTS = {
   followUp: 'steer', // messages sent while the agent works: 'steer' | 'queue'
   memory: { enabled: true, history: false, reads: true }, // enabled = Rold saves facts on its own; reads = keep a log of pages read
   instructions: '', // how the user wants Rold to answer and work, used in every chat
-  privacy: { blocked: [], internalOk: false }, // blocked: hosts Rold never reads; internalOk: the internal-page notice was seen
+  privacy: { blocked: [] }, // blocked: hosts Rold never reads
   extras: { bookmarks: false, sessions: false }, // optional browser permissions the user turned on
   theme: 'system',
 };
@@ -76,7 +76,7 @@ export async function getSettings() {
 }
 
 export async function saveSettings(settings) {
-  // A sign-in may have been refreshed by another page (a routine, the side panel) since this
+  // A sign-in may have been refreshed by another page (a routine, another tab) since this
   // copy was loaded. Refresh tokens are single use, so never write an older login over a newer one.
   try {
     const { settings: stored } = await chrome.storage.local.get('settings');

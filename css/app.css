@@ -158,7 +158,7 @@ svg { flex: none; }
 .cl-item.active, .sidebar .cl-item.active:hover { color: var(--text); font-weight: 600; background: var(--bg); box-shadow: var(--shadow-xs); }
 .cl-ic { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-3); flex: none; }
 .cl-ic.warn { color: var(--accent); }
-.cl-ic svg, .cl-del svg, .x-btn svg, .ctx-add svg { width: 16px; height: 16px; }
+.cl-ic svg, .cl-del svg, .x-btn svg { width: 16px; height: 16px; }
 .cl-del { opacity: 0; border: 0; background: none; padding: 2px; border-radius: 6px; color: var(--text-3); display: inline-flex; }
 .cl-item:hover .cl-del, .cl-del:focus-visible { opacity: 1; }
 .cl-del:hover { color: var(--bad); }
@@ -208,7 +208,6 @@ svg { flex: none; }
 .main.is-empty .hero { display: block; margin-bottom: 18px; }
 .main.is-empty .thread { display: none; }
 .greeting { font-size: 28px; font-weight: 600; margin: 0; letter-spacing: -0.02em; line-height: 1.3; }
-.app.side .greeting { font-size: 19px; }
 
 /* ---------- composer ---------- */
 .composer-wrap { padding: 0 24px 16px; max-width: 728px; width: 100%; margin: 0 auto; flex: none; position: relative; }
@@ -268,17 +267,7 @@ svg { flex: none; }
 /* Segoe UI draws its letters about 1.5px below the middle of the line, so the icons are
    lowered to match the text's visual center instead of its box. */
 .tool-btn svg { width: 17px; height: 17px; flex: none; position: relative; top: 1px; }
-.app.side .tool-btn .t-label, .app.side .tool-btn .t-sub { display: none; }
-.app.side .tool-btn .t-main { max-width: 150px; }
 
-.ctx-row:empty, .queue-row:empty { display: none; }
-.ctx-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); margin-bottom: 6px; min-width: 0; }
-.ctx-row img { border-radius: 3px; }
-.ctx-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.ctx-host { color: var(--text-3); flex: none; }
-.ctx-row.off { color: var(--text-3); }
-.ctx-add { display: inline-flex; align-items: center; gap: 8px; border: 0; background: none; padding: 0; font-size: 13px; color: var(--text-3); min-width: 0; }
-.ctx-add:hover { color: var(--text); }
 .x-btn { border: 0; background: none; padding: 3px; display: inline-flex; color: var(--text-3); border-radius: 6px; flex: none; }
 .x-btn:hover { color: var(--text); background: var(--hover); }
 
@@ -294,8 +283,6 @@ svg { flex: none; }
   box-shadow: var(--shadow); padding: 6px; z-index: 40;
 }
 .main.is-empty .popover { bottom: auto; top: calc(100% + 6px); }
-/* the side panel keeps its message box at the bottom, so menus open upward there */
-.app.side .main.is-empty .popover { top: auto; bottom: calc(100% + 6px); }
 .mm-title { font-size: 12px; color: var(--text-3); padding: 8px 10px 4px; }
 .mm-item { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: none; padding: 8px 10px; border-radius: 7px; text-align: left; color: var(--text); }
 .mm-item:hover { background: var(--hover); }
@@ -327,7 +314,6 @@ select option { background: var(--raised); color: var(--text); }
   font-size: 15px; line-height: 1.55; white-space: pre-wrap; word-wrap: break-word;
 }
 .msg.prompt:first-child { margin-top: 4px; }
-.app.side .prompt { max-width: 85%; }
 
 .msg { margin: 0; }
 .msg-main { min-width: 0; }
@@ -385,7 +371,6 @@ select option { background: var(--raised); color: var(--text); }
 .notice-text strong { font-weight: 600; }
 .notice-text span { color: var(--text-2); word-wrap: break-word; }
 .notice-btns { display: flex; align-items: center; gap: 6px; }
-.app.side .notice-btns { width: 100%; justify-content: flex-end; }
 
 /* ---------- markdown ---------- */
 .md { word-wrap: break-word; }
@@ -452,9 +437,6 @@ select option { background: var(--raised); color: var(--text); }
 .tab .ok { color: var(--text-3); display: inline-flex; order: 1; }
 .tab .plan { grid-column: 1 / -1; font-size: 12px; text-align: left; order: 2; }
 .tab .ok svg { width: 14px; height: 14px; }
-.app.side .tabs { gap: 14px; }
-.app.side .tab { font-size: 13px; }
-.app.side .tab .plan { font-size: 11.5px; }
 .btn svg { width: 16px; height: 16px; }
 .btn.link svg { width: 14px; height: 14px; }
 .dlg-body h3 svg { width: 16px; height: 16px; }
@@ -529,24 +511,8 @@ select option { background: var(--raised); color: var(--text); }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 12px); background: var(--text); color: var(--on-ink); padding: 8px 16px; border-radius: 10px; font-size: 13.5px; box-shadow: var(--shadow); opacity: 0; transition: all 0.2s; z-index: 200; max-width: calc(100% - 32px); }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
-/* ---------- side panel / narrow ---------- */
-.app.side .sidebar,
-.app.sidebar-overlay .sidebar { position: absolute; top: 0; bottom: 0; left: 0; margin-left: 0; transform: translateX(-100%); box-shadow: var(--shadow); }
-.app.side.sidebar-open .sidebar { transform: none; }
+/* ---------- narrow ---------- */
 .app.sidebar-open .scrim { display: block; position: absolute; inset: 0; background: rgba(0,0,0,0.25); z-index: 25; }
-.app.side .thread, .app.side .composer-wrap, .app.side .hero { padding-left: 18px; padding-right: 18px; }
-.app.side .topbar { padding: 0 6px; height: 52px; }
-.app.side .main { background: var(--canvas); }
-.app.side .sheet { display: flex; flex-direction: column; flex: 1; min-height: 0; margin: 0 6px 6px; background: var(--bg); border-radius: 12px; box-shadow: var(--shadow-sheet); }
-.app.side .main.scrolled .topbar { box-shadow: none; }
-.app.side .main.is-empty .topbar { position: static; }
-.app.side .main.is-empty { justify-content: flex-start; }
-.app.side .main.is-empty .scroller { flex: 1; display: flex; flex-direction: column; justify-content: center; }
-.app.side .main.is-empty .composer-wrap { padding-bottom: 14px; }
-.app.side .step-time { display: none; }
-.app.side .dlg-body { padding: 0 12px 16px; }
-.app.side .dlg-head { padding-left: 16px; }
-.app.side .set-card { padding: 4px 14px; }
 
 @media (max-width: 860px) {
   .app.newtab .sidebar { position: absolute; top: 0; bottom: 0; left: 0; margin-left: 0; transform: translateX(-100%); box-shadow: var(--shadow); }
@@ -625,9 +591,6 @@ select option { background: var(--raised); color: var(--text); }
 .share-preview { display: block; width: 100%; height: 380px; border: 0; border-radius: 12px; background: var(--canvas); box-shadow: var(--shadow-xs); color-scheme: normal; }
 .dlg-foot { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; padding: 12px 20px 16px; border-top: 1px solid var(--line); }
 .dlg-foot .btn:disabled { opacity: 0.6; cursor: default; }
-.app.side .share-preview { height: 280px; }
-.app.side .dlg-foot { justify-content: stretch; }
-.app.side .dlg-foot .btn { flex: 1; justify-content: center; }
 
 /* Live guides: the user's step as a small note, and the "waiting for you" bar */
 .msg.guide-note { display: flex; align-items: center; gap: 6px; align-self: flex-end; margin: 10px 0 2px; font-size: 12.5px; color: var(--text-3); }
@@ -637,10 +600,3 @@ select option { background: var(--raised); color: var(--text); }
 .guide-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; animation: guide-pulse 1.6s ease-in-out infinite; }
 @keyframes guide-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .guide-dot { animation: none; } }
-
-/* Privacy */
-.ctx-row { flex-wrap: wrap; }
-.ctx-warn { flex: 1 0 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; padding: 8px 10px; margin-bottom: 2px; border-radius: 10px; background: var(--bubble); font-size: 12.5px; color: var(--text-2); }
-.ctx-warn svg { width: 14px; height: 14px; flex: none; }
-.ctx-warn > span { flex: 1 1 180px; }
-.ctx-title.off { color: var(--text-3); }

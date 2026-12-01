@@ -16,15 +16,6 @@ export const HAS_FAVICONS = !!manifest.permissions?.includes('favicon');
 // Computer use needs the debugger API, which only Chromium browsers have.
 export const HAS_DEBUGGER = !!chrome.debugger;
 
-// The panel next to the page: Chromium's side panel, or Firefox's sidebar.
-export const PANEL_NAME = chrome.sidePanel ? 'side panel' : 'sidebar';
-
-// Opens the panel. Call it straight from a click or menu handler: both browsers need a user gesture.
-export function openPanel(tabId) {
-  if (chrome.sidePanel?.open) return chrome.sidePanel.open({ tabId }).catch(() => {});
-  return globalThis.browser?.sidebarAction?.open().catch(() => {});
-}
-
 // "Microsoft Edge 131.0.2903.70", "Firefox 140.0", "Brave 131"…
 export async function browserName() {
   if (IS_FIREFOX) {

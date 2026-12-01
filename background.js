@@ -1,52 +1,16 @@
 // Rold background (a service worker in Chromium browsers, an event page in Firefox):
-// side panel wiring, context menus and routines.
+// the toolbar button and routines.
 
 import { getRoutines, getChats } from './js/storage.js';
 import { nextRunTime, addRun } from './js/routines.js';
-import { openPanel } from './js/compat.js';
 
-// The toolbar button opens Rold next to the page: Chromium's side panel, or Firefox's sidebar.
-// A browser with neither gets Rold in a new tab.
-if (!chrome.sidePanel) {
-  chrome.action.onClicked.addListener(() => {
-    if (globalThis.browser?.sidebarAction) browser.sidebarAction.toggle();
-    else chrome.tabs.create({ url: chrome.runtime.getURL('newtab.html') });
-  });
-}
-
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
-
-  chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({
-      id: 'rold-ask-selection',
-      title: 'Ask Rold about “%s”',
-      contexts: ['selection'],
-    });
-    chrome.contextMenus.create({
-      id: 'rold-summarize-page',
-      title: 'Summarize this page with Rold',
-      contexts: ['page'],
-    });
-  });
-  syncAlarms();
+// The toolbar button opens Rold in a new tab.
+chrome.action.onClicked.addListener(() => {
+  chrome.tabs.create({ url: chrome.runtime.getURL('newtab.html') });
 });
 
+chrome.runtime.onInstalled.addListener(syncAlarms);
 chrome.runtime.onStartup.addListener(syncAlarms);
-
-chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (!tab || tab.id == null) return;
-  // Opening the panel must happen synchronously inside the user gesture.
-  openPanel(tab.id);
-
-  let text = '';
-  if (info.menuItemId === 'rold-ask-selection' && info.selectionText) {
-    text = `Explain this, from the page I'm on ("${tab.title || tab.url}"):\n\n> ${info.selectionText.trim()}`;
-  } else if (info.menuItemId === 'rold-summarize-page') {
-    text = 'Summarize the page I am on. Lead with the key points, then anything notable.';
-  }
-  if (text) chrome.storage.session.set({ pendingPrompt: { text, ts: Date.now() } });
-});
 
 // ---------------------------------------------------------------------------
 // Routines: one alarm per active routine, at its next run time.
