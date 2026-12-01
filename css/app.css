@@ -128,8 +128,12 @@ svg { flex: none; }
 }
 .row-btn:hover { background: var(--hover); color: var(--text); }
 .row-btn.strong { color: var(--text); font-weight: 500; }
-.sb-search { display: flex; align-items: center; gap: 10px; padding: 7px 10px; color: var(--text-3); border-bottom: 1px solid var(--line); margin: 4px 0 2px; }
+/* the chat search bar: an inset field of its own under the nav */
+.sb-search { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 7px 10px; border-radius: 10px; color: var(--text-3); cursor: text;
+  background: var(--canvas-hover); box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.12); }
+.sb-search:focus-within { box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.12), 0 0 0 1px var(--accent); }
 .sb-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: 14px; color: var(--text); }
+.sb-search input::-webkit-search-cancel-button { display: none; }
 .sb-search input::placeholder { color: var(--text-3); }
 
 .chat-list { flex: 1; overflow-y: auto; margin: 14px -4px 8px; padding: 0 4px; }
@@ -144,10 +148,9 @@ svg { flex: none; }
 .cl-item:hover { background: var(--hover); color: var(--text); }
 .sidebar .icon-btn:hover, .sidebar .cl-item:hover { background: var(--canvas-hover); }
 /* the sidebar's buttons sit on a shade of their own, a step above the canvas */
-.sidebar .row-btn, .sidebar .sb-search { background: var(--canvas-hover); color: var(--text); }
+.sidebar .row-btn { background: var(--canvas-hover); color: var(--text); }
 .sidebar .row-btn:hover { background: var(--canvas-press); }
 .sidebar .row-btn:active { background: var(--canvas-press); }
-.sidebar .sb-search { border-bottom: 0; border-radius: 8px; margin: 0; }
 /* the nav buttons join into one shaded column: only its outer corners are rounded */
 .sb-nav > * { border-radius: 0; }
 .sb-nav > :first-child { border-radius: 10px 10px 0 0; }

@@ -110,10 +110,9 @@ function shell() {
       </div>
       <nav class="sb-nav">
         <button class="row-btn strong" id="newChat">${ICONS.compose}<span>New chat</span></button>
-        <button class="row-btn" id="searchChats">${ICONS.search}<span>Search</span></button>
-        <label class="sb-search" id="searchRow" hidden>${ICONS.search}<input id="chatSearch" placeholder="Search chats" autocomplete="off" spellcheck="false"></label>
         <button class="row-btn" id="openRoutines">${ICONS.routine}<span>Routines</span></button>
       </nav>
+      <label class="sb-search">${ICONS.search}<input id="chatSearch" type="search" placeholder="Search chats" autocomplete="off" spellcheck="false" aria-label="Search chats"></label>
       <div class="chat-list" id="chatList"></div>
       <button class="row-btn" id="openSettings">${ICONS.sliders}<span>Settings</span></button>
     </aside>
@@ -2035,25 +2034,14 @@ function bind() {
   });
 
   $('#newChat').addEventListener('click', newChat);
-  $('#searchChats').addEventListener('click', () => {
-    const row = $('#searchRow');
-    row.hidden = !row.hidden;
-    $('#searchChats').hidden = !row.hidden;
-    if (!row.hidden) $('#chatSearch').focus();
-  });
   $('#chatSearch').addEventListener('input', (e) => { chatFilter = e.target.value; renderChatList(); });
   $('#chatSearch').addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     e.stopPropagation();
+    e.preventDefault();
     chatFilter = e.target.value = '';
-    $('#searchRow').hidden = true;
-    $('#searchChats').hidden = false;
+    e.target.blur();
     renderChatList();
-  });
-  $('#chatSearch').addEventListener('blur', (e) => {
-    if (e.target.value) return;
-    $('#searchRow').hidden = true;
-    $('#searchChats').hidden = false;
   });
   $('#openRoutines').addEventListener('click', () => {
     openRoutines();
