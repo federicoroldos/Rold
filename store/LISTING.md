@@ -146,7 +146,7 @@ Open source (MIT): https://github.com/federicoroldos/Rold
 | Extension logo (Edge: 300 × 300) | `store/images/logo-300.png` |
 | Small promotional tile (440 × 280) | `store/images/tile-small-440x280.png` |
 | Large promotional tile / marquee (1400 × 560) | `store/images/tile-large-1400x560.png` |
-| Screenshots (1280 × 800) | `store/images/screenshot-1-agent.png` … `screenshot-4-routines.png` |
+| Screenshots (1280 × 800) | `store/images/screenshot-1-agent.png` … `screenshot-5-routines.png` |
 
 Firefox takes the screenshots only (the icon comes from the package). Leave out the computer use screenshot there, if any shows it.
 

@@ -17,7 +17,7 @@ An AI chat on every new tab that is also a browsing agent, for Chrome, Edge, Bra
 </div>
 
 <p align="center">
-  <img src=".github/assets/agent.png" alt="Rold replying to an email: it opened the inbox and Ana's email, typed the reply and is waiting for approval before clicking Send." width="100%">
+  <img src=".github/assets/agent.png" alt="Rold comparing the MacBook Air M4, ThinkPad X1 Carbon and Dell XPS 13 for programming: it searched twice, read three store and spec pages, and answered with a table of prices in US$ and specs." width="100%">
 </p>
 
 ## Features
@@ -50,21 +50,25 @@ Ask *"how do I…?"* and it points at each button or field on your page, one ste
 
 Password and card fields are always off-limits.
 
+<p align="center">
+  <img src=".github/assets/settings.png" alt="Settings: the OpenCode Zen account with its model, and the agent options: permissions, messages sent while it works, Computer use and web search." width="100%">
+</p>
+
 ### 💬 Talk to it while it works
 Type while it works to correct it, or queue messages for when it finishes. **⏸ Pause** lets you take over the browser. Tasks keep running in the background and notify you when they need your approval.
 
 ### 🧠 Instructions and facts
 Tell it how to answer in **Settings → Instructions and Facts**, and it follows that in every chat. It remembers facts about you and notes about the sites you use, and you can edit or delete each one.
 
-<p align="center">
-  <img src=".github/assets/settings.png" alt="Settings: your instructions for every chat and the facts Rold knows about you, which you can edit or delete." width="100%">
-</p>
-
 ### ⏰ Routines
 Tasks that run on their own, once or on a schedule, and notify you with the result. You can ask it to set one up.
 
 ### 🔗 Share a chat
 **Share** saves a chat as one web page anyone can open, with no tracking.
+
+<p align="center">
+  <img src=".github/assets/share.png" alt="A shared chat opened in the browser: the laptop comparison with its sources and table, as one page that works without Rold." width="100%">
+</p>
 
 <a id="installation"></a>
 
