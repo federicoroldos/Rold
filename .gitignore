@@ -18,3 +18,6 @@ dist/
 
 # Local Claude Code settings
 .claude/
+
+# End-to-end test results
+tests/e2e/results/

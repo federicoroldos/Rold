@@ -21,7 +21,7 @@ Rold only sends data when you ask it to do something, or when one of your routin
 
 | Service | What is sent | Why |
 | :-- | :-- | :-- |
-| The AI provider you choose: OpenCode (Zen or Go) or OpenAI (ChatGPT) | Your messages; the text of pages and tabs the agent reads; screenshots of tabs when Computer use is on or when you ask it to read a browser-internal page; relevant memories; your API key or ChatGPT sign-in token | To generate answers and decide on the agent's next steps |
+| The AI provider you choose: OpenCode (Zen or Go) or OpenAI (ChatGPT) | Your messages; the text of pages and tabs the agent reads; screenshots of tabs when a page shows something that isn't text (a chart, a scan), when Computer use is on, or when you ask it to read a browser-internal page; relevant memories; your API key or ChatGPT sign-in token | To generate answers and decide on the agent's next steps |
 | OpenAI sign-in (auth.openai.com), only if you sign in with ChatGPT | The sign-in itself, which happens on OpenAI's page, and later requests to keep the sign-in fresh | To use your ChatGPT plan without an API key |
 | DuckDuckGo or Bing | Search queries | Web search |
 | The websites the agent opens | Normal page requests, like any visit from your browser | To read pages and act on them |
@@ -35,6 +35,10 @@ How each AI provider handles what it receives is governed by that provider's own
 
 - **Pages and tabs:** Rold reads a page only when it needs to for a task you started, or for one of your routines. It acts on pages (clicks, typing, screenshots) only for those tasks too.
 - **Browser-internal pages:** Browsers block extensions from their own internal pages (`chrome://`, `edge://`, `about:` and the like). If you open Rold on one of those pages, it can capture the visible area and send that screenshot to your AI provider so it can read the page for your request.
+- **PDFs:** to read a PDF you have open or one shown inside a page, Rold downloads it again with your browser session (so PDFs behind a login work) and extracts its text on your device with the bundled pdf.js library. Only the text the agent needs goes to your AI provider, like any other page.
+- **Screenshots:** when a page shows something that isn't text (a chart, a dashboard, a scanned PDF), Rold can capture the visible part of the tab in front and send that image to your AI provider, for a task you started. With Computer use on, it can also capture background tabs.
+- **Blocked sites:** sites you list in Settings → Privacy are never read, captured or acted on, and their addresses are hidden from the agent's tab list.
+- **Internal systems:** the first time you use Rold on a page that looks like part of a company network (an intranet name, a private address), it reminds you that what it reads there goes to your AI provider, and offers to block that site.
 - **Browsing history:** read only if you turn on *Use browsing history* in Settings. You can turn it off at any time.
 - **Debugger:** used only while a task is running, to take screenshots and send mouse and keyboard input. The browser shows a bar while it's active, and Rold detaches when the task ends. This is only in Chromium browsers: Firefox has no debugger for extensions, so Rold doesn't use one there.
 - **Sensitive fields:** the agent never types into password, one-time-code or payment card fields.

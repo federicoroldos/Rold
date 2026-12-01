@@ -39,6 +39,7 @@ const DEFAULTS = {
   permission: 'guard', // 'read' | 'guard' | 'full'
   followUp: 'steer', // messages sent while the agent works: 'steer' | 'queue'
   memory: { enabled: true, history: false, retention: 'never', reads: true }, // retention: 'never' | '30d' | '90d'; reads = keep a log of pages read
+  privacy: { blocked: [], internalOk: false }, // blocked: hosts Rold never reads; internalOk: the internal-page notice was seen
   extras: { bookmarks: false, sessions: false }, // optional browser permissions the user turned on
   theme: 'system',
 };

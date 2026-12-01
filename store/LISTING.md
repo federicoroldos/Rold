@@ -48,7 +48,7 @@ The Chrome Web Store and Edge ask for one per permission. Firefox doesn't ask, a
 | `unlimitedStorage` | Chat history and memories can exceed the default 10 MB local storage quota over time. |
 | `tabs` | Lists the open tabs and reads their titles and URLs, so the assistant can tell which page the user means. Also opens, switches and closes the tabs the agent works in, and opens OpenAI's sign-in page when the user signs in with ChatGPT, reading the sign-in result from that tab's address. |
 | `activeTab` | Captures the visible area of a browser-internal page (for example the extensions page) after the user invokes Rold on that tab, because the browser blocks direct access to those pages. |
-| `scripting` | Reads the text of a page, and clicks or types on it, when the user asks the assistant to read that page or act on it. |
+| `scripting` | Reads the text of a page, and clicks or types on it, when the user asks the assistant to read that page or act on it. When the user asks how to do something, it highlights the next button or field on their page and notices when they use it, to show the following step. |
 | `sidePanel` (Chromium only) | Shows the assistant in the side panel, next to the page the user is viewing. |
 | `contextMenus` | Adds "Ask Rold" to the right-click menu for pages and selected text. |
 | `favicon` (Chromium only) | Shows site icons next to the sources the assistant cites. |
@@ -61,7 +61,7 @@ The Chrome Web Store and Edge ask for one per permission. Firefox doesn't ask, a
 | `bookmarks` (optional) | Requested only when the user turns on "Bookmarks" in Settings, so the assistant can find and add bookmarks when asked. |
 | `sessions` (optional) | Requested only when the user turns on "Recently closed tabs" in Settings, so the assistant can find and reopen a tab the user closed. |
 | `history` (optional) | Requested only when the user turns on "Use browsing history" in Settings, so the assistant can find pages the user visited before. |
-| Host permission `<all_urls>` | The user can ask the agent to read or act on any website they choose. Pages are read only for tasks the user starts, or for routines they created. |
+| Host permission `<all_urls>` | The user can ask the agent to read or act on any website they choose. Pages are read only for tasks the user starts, or for routines they created. It also captures the visible area of the tab in front when a page shows something that isn't text (a chart, a scanned PDF) that the assistant needs to see. The user can list sites Rold must never read in Settings > Privacy. |
 
 ### Remote code
 
@@ -179,7 +179,7 @@ The debugger permission is used only during a task the user starts (screenshots 
 
 ### Firefox
 
-AMO asks whether the code is minified or generated. It isn't: the zip is the source as it is, so no separate source upload is needed.
+AMO asks whether the code is minified or generated. Rold's own code isn't: the zip is the source as it is. The only minified files are the third-party library pdf.js in lib/pdfjs, unmodified from the official package, so no separate source upload is needed. Say so in the reviewer notes below.
 
 ```
 Rold needs an OpenCode API key to answer. For this test, use an OpenCode Zen key (small prepaid balance): <PASTE KEY HERE>
@@ -194,6 +194,7 @@ About the linter warnings:
 - The Function constructor in js/page.js is the run_js tool: a script the AI model writes for a task the user started, run in that web page (never in the extension). In the default Guard mode the user approves each script first.
 - innerHTML is set from js/markdown.js, which escapes all text before adding its own markup, and from templates whose values go through esc().
 - sidePanel and debugger calls are guarded by feature checks and never run in Firefox.
+- lib/pdfjs/pdf.min.mjs and lib/pdfjs/pdf.worker.min.mjs are Mozilla's pdf.js 6.5.438, unmodified from the pdfjs-dist npm package (legacy/build): https://www.npmjs.com/package/pdfjs-dist/v/6.5.438. Rold uses it to read the text of PDFs, with isEvalSupported off.
 
 The source is the same for all browsers: https://github.com/federicoroldos/Rold (store/build.ps1 writes the Firefox manifest). ChatGPT sign-in is optional and needs a paid ChatGPT account. No remote code, analytics or developer-side servers.
 ```

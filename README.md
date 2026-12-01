@@ -40,6 +40,11 @@ With **Computer use** on (Settings → Agent), it takes screenshots of tabs and 
 
 Computer use needs a Chromium browser. Firefox doesn't give extensions a way to do it, so there Rold uses the page's elements instead (clicking, typing and reading still work).
 
+Even without Computer use (and in Firefox), a model that sees images can look at the tab in front, so it reads charts, dashboards and scanned PDFs too. Long tables that load rows as you scroll are read to the end, and content inside frames and PDFs shown in a page is read with the rest.
+
+### 🧑‍🏫 Shows you how
+Ask *"how do I…?"* or *"guide me"* and it doesn't do it for you: it rings the button or field on your own page with a short note and waits. When you click it (or fill it in), it looks at the new screen and points at the next step, until you're done. **Stop guiding** ends it, and so does sending any message.
+
 ### 🛡️ You decide how much it can do
 The pill under the chat box sets the permission mode:
 
@@ -60,7 +65,7 @@ Password and card fields are always off-limits.
 - Tasks keep running when you switch tabs or open another chat. If one needs your approval, the chat gets a badge and you get a notification.
 
 ### 🧠 Memory
-It remembers what matters about you (where you live, how you like answers, who's who) and uses it in every chat. You can see, edit and delete every memory, and choose how long task memories last. It can also look through your browsing history, your bookmarks and recently closed tabs if you turn those on, and remember the pages it read so it can find them again later. **Tidy up** merges duplicate memories and drops stale ones (you confirm first).
+It remembers what matters about you (where you live, how you like answers, who's who) and uses it in every chat. You can see, edit and delete every memory, and choose how long task memories last. It can also look through your browsing history, your bookmarks and recently closed tabs if you turn those on, and remember the pages it read so it can find them again later. Tell it what something means on a site or an internal system (*"BLQ-CRED here means a credit hold; Accounts releases it"*) and it keeps that as a note for that site, which comes up whenever you're there. **Tidy up** merges duplicate memories and drops stale ones (you confirm first).
 
 ### ⏰ Routines
 Tasks that run on their own: every few minutes, daily, on weekdays, weekly, or once at a set time (*"remind me in 20 minutes"*). They run in the background and send a notification with the result. A routine can start a new chat each time or keep adding to an existing one, and you can ask the agent to set one up for you. **Routines** in the sidebar lists them, with their recent runs, and lets you add, run, pause, edit or delete one.
@@ -69,7 +74,7 @@ Tasks that run on their own: every few minutes, daily, on weekdays, weekly, or o
 **Share** (top right of a chat) saves the chat as one web page that opens in any browser, on a phone or a computer, so you can send it to someone who doesn't use Rold. A preview shows exactly what's in it. Screenshots, your attachments and the agent's individual steps are left out unless you add them back. The page has no tracking and can't load anything from the internet. You can also copy the chat as text.
 
 ### 🪟 Side panel
-The same chat next to whatever page you're on: the toolbar button or **Ctrl+Shift+Y** opens it (in Firefox it's the sidebar, **Alt+Shift+Y**). It knows which page you're looking at, so *"summarize this"* just works. You can also right-click any page or selection → **Ask Rold**.
+The same chat next to whatever page you're on: the toolbar button or **Ctrl+Shift+Y** opens it (in Firefox it's the sidebar, **Alt+Shift+Y**). It knows which page you're looking at and reads it as soon as you send, so *"summarize this"* or *"why can't I invoice this order?"* gets answered fast. You can also right-click any page or selection → **Ask Rold**.
 
 <table>
   <tr>
@@ -114,7 +119,7 @@ To build both zips from the source, run `store/build.ps1` (they land in `dist/`)
 
 Zen's free models (the ones ending in `-free`, and `big-pickle`) only work inside OpenCode's own app, so Rold doesn't list them. ChatGPT sign-in uses the same login as OpenAI's Codex CLI, so usage counts toward your plan's Codex limits. Web search goes through DuckDuckGo, falling back to Bing, with every account.
 
-Models load as soon as you paste a key or sign in. Under the chat box you can switch provider and model, and set the thinking effort for models that have it.
+Models load as soon as you paste a key or sign in. Under the chat box you can switch provider and model, and set the thinking effort for models that have it. **Auto** (the default) picks a level for each message: less for quick questions and guide steps, more for ones that need reasoning.
 
 > [!NOTE]
 > Claude models are used through OpenCode Zen or OpenCode Go. Anthropic accounts and OpenAI API keys aren't supported.
@@ -126,14 +131,15 @@ Models load as soon as you paste a key or sign in. Under the chat box you can sw
 | Tool | What it does |
 | :-- | :-- |
 | `web_search` | Search the web |
-| `read_url` | Read any page (falls back to a background tab for sites that need JavaScript) |
-| `list_tabs`, `read_tab` | See your open tabs and read them, including pages you're logged into, or find every mention of something on a long page |
+| `read_url` | Read any page or PDF (falls back to a background tab for sites that need JavaScript) |
+| `list_tabs`, `read_tab` | See your open tabs and read them, including pages you're logged into, content inside iframes and PDFs (a PDF tab or one shown in the page), every row of a long list that loads as you scroll, or every mention of something on a long page |
 | `browser_info` | Installed Rold and browser version, platform and current tab |
 | `open_tab`, `navigate_tab`, `scroll_page`, `close_tab` | Drive tabs |
+| `point_to` | Guide you: ring a button or field on your page with a short note, and wait for you to do that step before showing the next one |
 | `get_page_elements`, `click_element`, `type_text`, `press_key`, `wait` | Use pages: buttons, links, forms, menus. After an action it shows only what changed |
 | `batch_actions` | Several clicks, typing and keys on a page in one step |
 | `run_js` | Run a short script on a page to read or change it when clicking is too slow (asks first in Guard) |
-| `screenshot` | See a tab, including background tabs, optionally with every control boxed and numbered; or show it to you as proof |
+| `screenshot` | See a tab (charts, dashboards, scans), optionally with every control boxed and numbered; or show it to you as proof. Background tabs need Computer use |
 | `click_at`, `type_keys`, `scroll_at`, `drag`, `computer_batch` | Real mouse and keyboard at screen coordinates or onto elements, one step or several at once (Computer use) |
 | `request_approval`, `ask_user` | Ask you before doing something important, or ask a quick question |
 | `update_todos` | Keep a checklist for longer tasks |
@@ -142,7 +148,7 @@ Models load as soon as you paste a key or sign in. Under the chat box you can sw
 | `save_file`, `download_url` | Save text it made as a file, or download a file |
 | `search_history` | Search your browsing history (only when turned on) |
 | `search_bookmarks`, `add_bookmark`, `recently_closed` | Bookmarks and recently closed tabs (only when turned on) |
-| `save_memory`, `forget_memory`, `search_memory` | Remember, forget or look up things about you |
+| `save_memory`, `forget_memory`, `search_memory` | Remember, forget or look up things about you, or notes about how a site works |
 | `search_past_reads` | Find pages it read before (only when turned on) |
 | `create_routine`, `list_routines`, `update_routine` | Set up, see and change scheduled tasks (asks first) |
 
@@ -154,7 +160,8 @@ Models load as soon as you paste a key or sign in. Under the chat box you can sw
 ## Privacy
 
 - Your API keys, ChatGPT sign-in, chats and memories stay in this browser profile. They're never synced or sent anywhere else.
-- Your messages, and the pages the agent reads, go only to the provider you picked. Web searches go to DuckDuckGo or Bing.
+- Your messages, and the pages the agent reads, go only to the provider you picked. Web searches go to DuckDuckGo or Bing. That includes your company's internal systems: the first time you use Rold on one, it reminds you.
+- **Settings → Privacy** lists sites Rold never reads, scans, captures or acts on (your bank, HR, anything you shouldn't share).
 - No analytics, no tracking, no servers of its own.
 
 <details>
@@ -178,10 +185,24 @@ js/storage.js         settings, chats, memories, routines
 js/share.js           turns a chat into one shareable web page
 js/compat.js          what differs between Chromium browsers and Firefox
 js/markdown.js        safe markdown renderer
+js/page.js            scripts run inside web pages: element snapshot, clicks, typing, highlights
+js/pdf.js             reads the text of PDFs
+lib/pdfjs/            Mozilla's pdf.js, unmodified (Apache 2.0)
 store/build.ps1       builds the Chromium and Firefox zips
+tests/e2e/            end-to-end tests: the real extension, a real model, local test pages
 ```
 
 No build step to try changes: edit a file and reload the extension. The Firefox zip gets its own manifest, which `store/build.ps1` writes from `manifest.json`.
+
+The end-to-end tests load Rold in a browser, ask a real model questions about local test pages (an ERP screen, a PDF, a scanned invoice, a chart, a long list, a guide) and check the answers and the tools it used. They need an OpenCode Go key:
+
+```
+cd tests
+npm install
+OPENCODE_API_KEY=... node e2e/run.mjs
+```
+
+`MODELS=a,b` compares models, `BROWSER=firefox` runs them in Firefox, and a test list (`node e2e/run.mjs guide-follow,grid-all-rows`) runs only those. See the top of `tests/e2e/run.mjs` for the rest.
 
 </details>
 

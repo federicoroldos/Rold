@@ -4,7 +4,7 @@ import {
 } from './storage.js';
 import { renderMarkdown, esc } from './markdown.js';
 import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, complete } from './agent.js';
-import { currentPageInfo } from './tools.js';
+import { currentPageInfo, clearPoint, setBlockedSites } from './tools.js';
 import { connectChatGPT } from './oauth.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
 import { SHARE_DEFAULTS, shareInventory, shareFileName, buildShareHTML, buildShareText } from './share.js';
@@ -465,6 +465,7 @@ function askCard(q) {
 }
 
 function messageHTML(m, idx) {
+  if (m.role === 'user' && m.guide) return `<div class="msg guide-note" data-idx="${idx}">${ICONS.check}<span>${esc(m.guide)}</span></div>`;
   if (m.role === 'user') {
     const files = fileChips(m.files);
     return `<div class="msg user prompt" data-idx="${idx}">${files ? `<div class="msg-files">${files}</div>` : ''}${esc(m.text)}</div>`;
@@ -487,6 +488,7 @@ function messageHTML(m, idx) {
       ${renderSources(m)}
       ${body}
       ${renderShots(m)}
+      ${m.guide?.active ? `<div class="guide-bar"><span class="guide-dot"></span><span>Waiting for you: ${esc(m.guide.label || m.guide.name)}</span><button type="button" class="btn link small" data-act="stopguide">Stop guiding</button></div>` : ''}
       <div class="confirm-slot">${confirming ? notice(ICONS.shield, 'Approve this action?', run.confirm.text,
         '<button type="button" class="btn" data-v="0">Deny</button><button type="button" class="btn primary" data-v="1">Approve</button>', 'confirm-card') : ''}${asking ? askCard(run.ask) : ''}</div>
       ${m.status !== 'running' ? `<div class="msg-actions">
@@ -700,7 +702,7 @@ function renderEffortMenu() {
   const cur = pickEffort(chosenEffort(settings), opts) || 'default';
   $('#effortMenu').innerHTML = `${['default', ...opts]
     .map((v) => `<button type="button" class="mm-item ${v === cur ? 'active' : ''}" data-effort="${v}">
-      <span class="mm-text"><span class="mm-name">${EFFORT_LABEL[v] || v}</span></span>
+      <span class="mm-text"><span class="mm-name">${EFFORT_LABEL[v] || v}</span>${v === 'default' ? '<span class="mm-sub">Rold picks per message</span>' : ''}</span>
       ${v === cur ? ICONS.check : ''}</button>`)
     .join('')}`;
 }
@@ -758,9 +760,69 @@ async function refreshPageInfo() {
   if (!pageInfo) { row.innerHTML = ''; return; }
   const img = `<img src="${esc(favicon(pageInfo.url))}" width="14" height="14" alt="">`;
   row.title = pageInfo.url;
-  row.innerHTML = includePage
+  if (pageInfo.blocked) {
+    row.innerHTML = `${img}<span class="ctx-title off" title="Blocked in Settings > Privacy">Rold doesn't read ${esc(hostOf(pageInfo.url))}</span>`;
+    return;
+  }
+  const internal = includePage && looksInternal(pageInfo.url) && !settings.privacy?.internalOk;
+  row.innerHTML = (internal ? `<div class="ctx-warn">${ICONS.shield}<span>This looks like an internal page. What Rold reads on it is sent to ${esc(PROVIDERS[settings.provider]?.vendor || 'your AI provider')} to answer.</span><button type="button" class="btn link small" data-ctx="ok">Got it</button><button type="button" class="btn link small" data-ctx="block">Block this site</button></div>` : '') + (includePage
     ? `${img}<span class="ctx-title">${esc(pageInfo.title || hostOf(pageInfo.url))}</span><span class="ctx-host">${esc(hostOf(pageInfo.url))}</span><button type="button" class="x-btn" data-ctx="remove" title="Leave this page out">${ICONS.x}</button>`
-    : `<button type="button" class="ctx-add" data-ctx="add" title="Include this page">${ICONS.plus}<span class="ctx-title">Include ${esc(pageInfo.title || hostOf(pageInfo.url))}</span></button>`;
+    : `<button type="button" class="ctx-add" data-ctx="add" title="Include this page">${ICONS.plus}<span class="ctx-title">Include ${esc(pageInfo.title || hostOf(pageInfo.url))}</span></button>`);
+}
+
+// Company networks and local machines: intranet names, private addresses, internal domains.
+function looksInternal(u) {
+  let h = '';
+  try { h = new URL(u).hostname.toLowerCase(); } catch { return false; }
+  if (!h) return false;
+  if (!h.includes('.') || h === 'localhost') return true;
+  if (/^(10|127)\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\.|^169\.254\./.test(h)) return true;
+  return /\.(local|lan|corp|internal|intranet|intra|home|localdomain)$/.test(h) || /^(intranet|internal|intra)\./.test(h);
+}
+
+// ---------------------------------------------------------------------------
+// Live guides: point_to follow=true leaves a highlight that waits for the user to do a step.
+// When they do (a message from the page), or the tab moves to another page, Rold continues
+// with a [Guide] message in the same chat. Anything the user sends ends the guide.
+
+const guides = new Map(); // chatId → { token, tabId, frameId, name, label, url, idx }
+
+function endGuide(chatId, clear = true) {
+  const g = guides.get(chatId);
+  if (!g) return;
+  guides.delete(chatId);
+  const c = chats[chatId];
+  const m = c?.messages?.[g.idx];
+  if (m?.guide) {
+    m.guide.active = false;
+    if (chat === c) rerenderMessage(g.idx);
+    saveChat(c).catch(() => {});
+  }
+  if (clear) chrome.scripting.executeScript({ target: { tabId: g.tabId, frameIds: [g.frameId || 0] }, func: clearPoint }).catch(() => {});
+}
+
+async function tabSettled(tabId) {
+  for (let i = 0; i < 16; i++) {
+    const t = await chrome.tabs.get(tabId).catch(() => null);
+    if (!t || t.status === 'complete') break;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  await new Promise((r) => setTimeout(r, 700));
+}
+
+async function guideStep(chatId, how) {
+  const g = guides.get(chatId);
+  if (!g) return;
+  endGuide(chatId, false);
+  const c = chats[chatId];
+  if (!c || runs.has(chatId)) return;
+  await tabSettled(g.tabId);
+  if (runs.has(chatId)) return;
+  const did = how === 'navigated' ? 'went on to another page' : `${how} “${g.name}”`;
+  send(`[Guide] The user ${did}${g.label ? ` (your step: “${g.label}”)` : ''}. Continue the guide from the new screen.`, {
+    target: c,
+    guide: how === 'navigated' ? 'You moved on to another page' : `You ${how} “${g.name}”`,
+  });
 }
 
 function renderQueue() {
@@ -931,7 +993,7 @@ async function webSearch(text) {
 }
 
 // target: the chat to run in (defaults to the one on screen). Runs keep going when you switch away.
-async function send(text, { regenerate = false, target = null, files = null } = {}) {
+async function send(text, { regenerate = false, target = null, files = null, guide = '' } = {}) {
   text = text.trim();
   const own = !regenerate && !target; // typed in the composer: takes the pending attachments
   if (!files && own) files = attachments.length ? attachments.slice() : null;
@@ -964,11 +1026,12 @@ async function send(text, { regenerate = false, target = null, files = null } = 
     chat = thisChat;
   }
   const onScreen = () => chat === thisChat;
+  endGuide(thisChat.id);
 
   const msgs = thisChat.messages;
   const history = buildHistory(msgs);
 
-  if (!regenerate) msgs.push({ role: 'user', text, ts: Date.now(), ...(files?.length ? { files } : {}) });
+  if (!regenerate) msgs.push({ role: 'user', text, ts: Date.now(), ...(files?.length ? { files } : {}), ...(guide ? { guide } : {}) });
   if (own && files?.length) { attachments = []; renderAttachments(); }
   const userMsg = msgs[msgs.length - 1];
   const images = (userMsg.files || [])
@@ -1080,6 +1143,13 @@ async function send(text, { regenerate = false, target = null, files = null } = 
     am.waiting = false;
     am.steps.forEach((s) => s.status === 'running' && (s.status = 'error'));
     runs.delete(thisChat.id);
+    // A guide step the agent pointed at with follow=true now waits for the user.
+    const g = thisRun.guide;
+    if (g && !signal.aborted && !am.error && chats[thisChat.id]) {
+      guides.set(thisChat.id, { ...g, idx });
+      am.guide = { name: g.name, label: g.label, active: true };
+      if (thisRun.guideDone) setTimeout(() => guideStep(thisChat.id, thisRun.guideDone), 0);
+    }
     thisChat.updated = Date.now();
     if (onScreen()) { syncRun(); paint(); updateSendBtn(); renderQueue(); }
     renderChatList();
@@ -1238,6 +1308,13 @@ function openSettings(tab = settings.provider) {
       <div class="key-row mem-add"><input id="memNew" placeholder="Add a memory" autocomplete="off">
         <button type="button" class="btn small" data-memadd>Add</button>
         <button type="button" class="btn small" data-memtidy title="Merge duplicates and drop outdated memories">${ICONS.broom}<span>Tidy up</span></button></div>
+      </section>
+
+      <h3>${ICONS.shield}Privacy</h3>
+      <section class="set-card">
+      <label class="field priv-field"><span>Sites Rold never reads<small>One per line, like mybank.com (its subdomains too). Rold won't read, scan, capture or act on them.</small></span>
+        <textarea data-p="blocked" rows="3" spellcheck="false" placeholder="mybank.com&#10;hr.mycompany.com">${esc((settings.privacy?.blocked || []).join('\n'))}</textarea></label>
+      <p class="set-note">What Rold reads from a page (its text, PDFs, screenshots) is sent to your AI provider to answer. That includes your company's internal systems: block the ones you shouldn't share.</p>
       </section>
 
       <h3>${ICONS.display}Appearance and data</h3>
@@ -1499,7 +1576,7 @@ async function renderMemories() {
   const list = (await getMemories(settings)).sort((a, b) => (b.updated || b.created) - (a.updated || a.created));
   el.innerHTML = list
     .map((m) => `<div class="mem-item" data-mid="${esc(m.id)}">
-      <span class="mem-kind">${m.kind === 'episodic' ? 'Task' : 'Fact'}</span>
+      <span class="mem-kind"${m.site ? ` title="${esc(m.site)}"` : ''}>${m.site ? 'Site' : m.kind === 'episodic' ? 'Task' : 'Fact'}</span>
       <input class="mem-text" value="${esc(m.text)}" spellcheck="false">
       <button type="button" class="icon-btn" data-memdel="${esc(m.id)}" title="Forget">${ICONS.trash}</button></div>`)
     .join('');
@@ -1758,6 +1835,14 @@ function bindSettings() {
   });
 
   m.addEventListener('input', (e) => {
+    if (e.target.dataset.p === 'blocked') {
+      const list = e.target.value.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+      settings.privacy = { ...settings.privacy, blocked: list };
+      setBlockedSites(list);
+      saveSettings(settings);
+      refreshPageInfo();
+      return;
+    }
     const f = e.target.dataset.f;
     const g = e.target.dataset.g;
     const mk = e.target.dataset.m;
@@ -1908,6 +1993,7 @@ function bind() {
   });
 
   $('#thread').addEventListener('click', (e) => {
+    if (e.target.closest('[data-act="stopguide"]')) { if (chat) endGuide(chat.id); return; }
     const cv = e.target.closest('.confirm-card [data-v]');
     if (cv) { run?.confirm?.done(cv.dataset.v === '1'); return; }
     if (run?.ask) {
@@ -2076,13 +2162,33 @@ function bind() {
 
   $('#ctxRow').addEventListener('click', (e) => {
     const b = e.target.closest('[data-ctx]');
-    if (b) { includePage = b.dataset.ctx === 'add'; refreshPageInfo(); }
+    if (!b) return;
+    const what = b.dataset.ctx;
+    if (what === 'ok' || what === 'block') {
+      settings.privacy = { ...settings.privacy, internalOk: true };
+      if (what === 'block' && pageInfo) settings.privacy.blocked = [...new Set([...(settings.privacy.blocked || []), hostOf(pageInfo.url)])];
+      setBlockedSites(settings.privacy.blocked);
+      saveSettings(settings);
+      if (what === 'block') toast(`Rold won't read ${hostOf(pageInfo.url)}. Undo in Settings > Privacy.`);
+    } else includePage = what === 'add';
+    refreshPageInfo();
   });
 
   bindSettings();
 
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg?.type !== 'rold-guide' || !msg.token) return;
+    for (const [id, g] of guides) if (g.token === msg.token) { guideStep(id, msg.how || 'clicked'); return; }
+    for (const r of runs.values()) if (r.guide?.token === msg.token) r.guideDone = msg.how || 'clicked';
+  });
+  chrome.tabs.onUpdated.addListener((tabId, info) => {
+    if (!info.url) return;
+    for (const [id, g] of guides) if (g.tabId === tabId && info.url.split('#')[0] !== String(g.url).split('#')[0]) guideStep(id, 'navigated');
+  });
+
   if (MODE === 'side') {
     chrome.tabs.onActivated.addListener(refreshPageInfo);
+    chrome.tabs.onRemoved.addListener((tabId) => { for (const [id, g] of guides) if (g.tabId === tabId) endGuide(id, false); });
     chrome.tabs.onUpdated.addListener((id, info) => { if (info.title || info.status === 'complete') refreshPageInfo(); });
     chrome.windows.onFocusChanged.addListener(refreshPageInfo);
     chrome.storage.session.onChanged.addListener((changes) => { if (changes.pendingPrompt?.newValue) consumePending(); });
@@ -2114,7 +2220,10 @@ async function consumePending() {
 async function init() {
   shell();
   settings = await getSettings();
+  setBlockedSites(settings.privacy?.blocked);
   chats = await getChats();
+  // A guide waits only while the page that started it stays open.
+  for (const c of Object.values(chats)) for (const m of c.messages || []) if (m.guide?.active) m.guide.active = false;
   applyTheme();
   try {
     if ((localStorage.getItem('rold.sidebar') ?? localStorage.getItem('rold-harness.sidebar')) === 'collapsed' || MODE === 'side') $('.app').classList.add('sidebar-collapsed');

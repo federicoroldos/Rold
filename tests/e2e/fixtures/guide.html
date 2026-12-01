@@ -1,0 +1,43 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Panel de administración</title>
+<style>
+body{font-family:Segoe UI,Arial;font-size:14px;margin:0;display:flex;min-height:100vh}
+nav{width:180px;background:#22303f;padding:12px 0}
+nav button{display:block;width:100%;text-align:left;background:none;border:0;color:#dfe6ee;padding:9px 16px;font:inherit;cursor:pointer}
+main{flex:1;padding:20px}
+section[hidden]{display:none}
+label{display:block;margin:10px 0}
+</style></head><body>
+<nav>
+  <button data-go="home">Inicio</button>
+  <button data-go="reports">Reportes</button>
+  <button data-go="config">Configuración</button>
+</nav>
+<main>
+  <section id="home"><h2>Inicio</h2><p>Bienvenido al panel. Elegí una opción del menú.</p></section>
+  <section id="reports" hidden><h2>Reportes</h2><p>No hay reportes nuevos.</p></section>
+  <section id="config" hidden><h2>Configuración</h2>
+    <ul><li><a href="#" data-go="company">Datos de la empresa</a></li><li><a href="#" data-go="users">Usuarios y permisos</a></li><li><a href="#" data-go="billing">Facturación</a></li></ul>
+  </section>
+  <section id="company" hidden><h2>Datos de la empresa</h2><p>Razón social: ACME SA</p></section>
+  <section id="billing" hidden><h2>Facturación</h2><p>Plan anual.</p></section>
+  <section id="users" hidden><h2>Usuarios y permisos</h2>
+    <table><tr><th>Usuario</th><th>Rol</th></tr><tr><td>ana@acme.test</td><td>Administrador</td></tr><tr><td>luis@acme.test</td><td>Vendedor</td></tr></table>
+    <p><button data-go="newuser">Agregar usuario</button></p>
+  </section>
+  <section id="newuser" hidden><h2>Nuevo usuario</h2>
+    <label>Email <input id="email" type="email"></label>
+    <label>Rol <select id="rol"><option>Vendedor</option><option>Administrador</option><option>Solo lectura</option></select></label>
+    <button id="save">Guardar usuario</button>
+  </section>
+</main>
+<script>
+// One page that swaps sections, like most web apps: the address doesn't change.
+document.addEventListener('click', (e) => {
+  const go = e.target.closest('[data-go]')?.dataset.go;
+  if (!go) return;
+  e.preventDefault();
+  document.querySelectorAll('main section').forEach((s) => { s.hidden = s.id !== go; });
+});
+document.getElementById('save').addEventListener('click', () => { document.getElementById('newuser').innerHTML = '<h2>Usuario creado</h2>'; });
+</script>
+</body></html>

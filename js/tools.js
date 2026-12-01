@@ -3,9 +3,10 @@
 
 import { getMemories, saveMemories, saveRoutine, getRoutines, deleteRoutine, getReads, addRead } from './storage.js';
 import { normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
-import { snapshotPage, describeEl, clickEl, typeEl, pressKeyEl, scrollEl, runInPage, drawMarks, armDialogs, takeDialogs } from './page.js';
+import { snapshotPage, describeEl, clickEl, typeEl, pressKeyEl, scrollEl, runInPage, drawMarks, armDialogs, takeDialogs, pointToEl, clearPoint, collectList } from './page.js';
 import { SKILLS, getSkill, skillText } from './skills.js';
 import { BROWSER, INTERNAL_URL, PANEL_NAME, browserName } from './compat.js';
+import { loadPdf, pdfReading, pdfFind, isPdfUrl, pdfPageImages } from './pdf.js';
 
 const MAX_TEXT = 15000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -198,7 +199,53 @@ function readPage(maxLen, docArg, selector) {
     .trim();
   const total = text.length;
   if (total > maxLen) text = text.slice(0, maxLen) + `\n\n[truncated, ${total} characters total]`;
-  return { title, url, text: missed + text };
+  if (!live) return { title, url, text: missed + text };
+  // For read_tab: the frame's size (to skip hidden frames), whether this is a PDF viewer, and
+  // PDFs shown inside the page (an invoice in an <embed>, a report in an <iframe>).
+  const embeds = [];
+  for (const el of doc.querySelectorAll('embed[src], object[data], iframe[src]')) {
+    const src = el.src || el.data || '';
+    const r = el.getBoundingClientRect();
+    if (r.width < 80 || r.height < 80) continue;
+    if (/pdf/i.test(el.type || '') || /\.pdf($|[?#])/i.test(src.split('#')[0])) embeds.push(src);
+  }
+  // Charts and drawings (canvas, big SVGs): their content isn't in the text.
+  let visuals = 0;
+  for (const el of doc.querySelectorAll('canvas, svg')) {
+    if (el.tagName.toLowerCase() === 'svg' && el.ownerSVGElement) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width >= 160 && r.height >= 110 && ++visuals >= 20) break;
+  }
+  // Tables and lists that keep only the rows on screen (virtual scrolling): the rest isn't in the text.
+  let lazy = '';
+  const grid = doc.querySelector('[aria-rowcount]');
+  if (grid) {
+    const total = Number(grid.getAttribute('aria-rowcount'));
+    const shown = grid.querySelectorAll('[role="row"], tr').length;
+    if (total > shown + 2) lazy = `${shown} of ${total} rows are loaded`;
+  }
+  if (!lazy) {
+    const checked = new Set();
+    const rows = doc.querySelectorAll('[role="row"], tr, [role="listitem"]');
+    for (let i = 0; i < rows.length && i < 400 && !lazy; i += 5) {
+      let p = rows[i].parentElement;
+      for (let d = 0; p && d < 6 && !lazy; d++, p = p.parentElement) {
+        if (checked.has(p)) break;
+        checked.add(p);
+        if (p.clientHeight < 150 || p.scrollHeight < p.clientHeight * 1.5 || !/(auto|scroll|overlay)/.test(getComputedStyle(p).overflowY)) continue;
+        const inner = p.querySelectorAll('[role="row"], tr, [role="listitem"]');
+        const rh = inner[0]?.getBoundingClientRect().height || 0;
+        if (inner.length >= 3 && rh > 0 && inner.length * rh < p.scrollHeight * 0.6) lazy = `a scrolling list shows ${inner.length} rows at a time`;
+      }
+    }
+  }
+  return {
+    title, url, text: missed + text,
+    w: innerWidth, h: innerHeight,
+    pdf: doc.contentType === 'application/pdf',
+    embeds: [...new Set(embeds)].slice(0, 3),
+    visuals, lazy,
+  };
 }
 
 // Passages of a page's text that mention a phrase (or, failing that, all of its words).
@@ -243,7 +290,7 @@ function findText(query, selector) {
     const all = root.querySelectorAll('*');
     for (let i = 0; i < all.length && i < 20000 && !shadow; i++) shadow = !!all[i].shadowRoot;
   }
-  return { title: document.title, url: location.href, hits: hits.slice(0, 25), total: hits.length, words: byWords && hits.length > 0, chars: text.length, loading, shadow };
+  return { title: document.title, url: location.href, hits: hits.slice(0, 25), total: hits.length, words: byWords && hits.length > 0, chars: text.length, loading, shadow, pdf: document.contentType === 'application/pdf' };
 }
 
 // ---------------------------------------------------------------------------
@@ -267,6 +314,7 @@ async function unfreeze(tabId) {
 }
 
 async function injectAt(tabId, frameId, func, args = []) {
+  await guardTab(tabId);
   try {
     const [res] = await withTimeout(chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId || 0] }, func, args }), 45000, FROZEN);
     return res ? res.result : undefined;
@@ -285,6 +333,7 @@ const fmtItems = (items, prefix) => items.map((i) => `${indentOf(i.d)}${i.id ? `
 // A structured view of a tab: headings, areas, dialogs and interactive elements with ids,
 // including open shadow roots and iframes. With diff, only what changed since the last view.
 async function pageView(tabId, opts = {}) {
+  await guardTab(tabId);
   let results;
   try {
     results = await chrome.scripting.executeScript({ target: { tabId, allFrames: !opts.selector }, func: snapshotPage, args: [opts] });
@@ -295,7 +344,7 @@ async function pageView(tabId, opts = {}) {
   if (!top) throw new Error('Could not read this page.');
   if (top.error) return { error: top.error, url: '', title: '' };
   const frames = results
-    .filter((r) => r.frameId !== 0 && r.result?.items?.length && !AD_FRAME.test(r.result.url || ''))
+    .filter((r) => r.frameId !== 0 && r.result?.items?.length && !AD_FRAME.test(r.result.url || '') && !isBlockedUrl(r.result.url))
     .slice(0, 6);
 
   const head = [];
@@ -382,7 +431,7 @@ function normalizeUrl(u) {
   if (!/^[a-z][a-z0-9+.-]*:/i.test(u)) u = 'https://' + u;
   const x = new URL(u);
   if (!['http:', 'https:'].includes(x.protocol)) throw new Error('Only http(s) URLs are allowed.');
-  return x.href;
+  return guardUrl(x.href);
 }
 
 function waitForTab(tabId, timeout = 20000) {
@@ -420,6 +469,11 @@ async function targetTab(tabId) {
   if (own && lastAgentTabId != null) {
     try { return await chrome.tabs.get(lastAgentTabId); } catch {}
   }
+  // Otherwise the web page the user looked at last, not Rold's own page.
+  if (own) {
+    const recent = (await chrome.tabs.query({})).filter((t) => isWebUrl(t.url)).sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
+    if (recent) return recent;
+  }
   if (active) return active;
   const tabs = (await chrome.tabs.query({})).filter((t) => isWebUrl(t.url));
   tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
@@ -428,6 +482,7 @@ async function targetTab(tabId) {
 }
 
 async function inject(tabId, func, args = []) {
+  await guardTab(tabId);
   try {
     const [res] = await withTimeout(chrome.scripting.executeScript({ target: { tabId }, func, args }), 45000, FROZEN);
     return res ? res.result : undefined;
@@ -452,6 +507,141 @@ async function readViaTab(url, ctx) {
 const host = (u) => {
   try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; }
 };
+
+// ---------------------------------------------------------------------------
+// Sites the user told Rold never to read or act on (Settings > Privacy): "bank.com" also
+// covers its subdomains. Every way into a page (scripts, frames, fetches) checks it.
+
+let blockedSites = [];
+export function setBlockedSites(list) {
+  blockedSites = (Array.isArray(list) ? list : String(list || '').split(/[\s,]+/))
+    .map((x) => String(x).trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^\*\./, '').replace(/^www\./, '').replace(/[/:].*$/, ''))
+    .filter(Boolean);
+}
+export function isBlockedUrl(u) {
+  if (!blockedSites.length || !u) return false;
+  let h;
+  try { h = new URL(u).hostname.toLowerCase(); } catch { return false; }
+  return blockedSites.some((x) => h === x || h.endsWith('.' + x));
+}
+const blockedText = (u) => `The user blocked Rold from reading or acting on ${host(u)} (Settings > Privacy). Don't try to reach it another way (no other tool, URL, cache or service); tell the user.`;
+async function guardTab(tabId) {
+  if (!blockedSites.length) return;
+  const t = await chrome.tabs.get(tabId).catch(() => null);
+  if (t && (isBlockedUrl(t.url) || isBlockedUrl(t.pendingUrl))) throw new Error(blockedText(t.url || t.pendingUrl));
+}
+function guardUrl(u) {
+  if (isBlockedUrl(u)) throw new Error(blockedText(u));
+  return u;
+}
+
+// ---------------------------------------------------------------------------
+// Frames and PDFs for read_tab. Many business apps (ticketing, ERPs, LMSs, old admin panels)
+// show their content inside iframes, which the top page's text leaves out.
+
+const NO_MATCH = '[Nothing matches the selector';
+
+// Runs `func` in every frame of a tab except the top one. Hidden, tiny and ad frames are left out.
+async function inFrames(tabId, func, args) {
+  await guardTab(tabId);
+  let results;
+  try {
+    results = await withTimeout(chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func, args }), 15000, 'frames');
+  } catch {
+    return [];
+  }
+  return results
+    .filter((r) => r.frameId !== 0 && r.result && !AD_FRAME.test(r.result.url || '') && !isBlockedUrl(r.result.url))
+    .map((r) => ({ frameId: r.frameId, ...r.result }));
+}
+
+async function frameTexts(tabId, selector) {
+  const frames = await inFrames(tabId, readPage, [MAX_TEXT, null, selector || '']);
+  return frames.filter((f) => (f.w || 0) >= 120 && (f.h || 0) >= 60 && (f.pdf || String(f.text || '').replace(/\s+/g, '').length >= 30)).slice(0, 8);
+}
+
+// A PDF (a PDF tab, or a PDF link) as a tool result: its text, or the passages that mention `find`.
+async function pdfResult(url, { find, pages, ctx, head = '', data, canFind = true } = {}) {
+  const pdf = await loadPdf(url, { data, signal: ctx?.signal });
+  head = `${head}Title: ${pdf.title}\nURL: ${url}\n\n`;
+  const sources = [{ title: pdf.title, url }];
+  if (pdf.scanned && ctx?.vision) {
+    // No text layer (a scan, a photo of a document): show the model the pages themselves.
+    try {
+      const imgs = await pdfPageImages(pdf, pages || '1', { max: 2 });
+      const list = imgs.map((i) => i.page).join(' and ');
+      return {
+        content: `${head}This PDF (${pdf.numPages} page${pdf.numPages === 1 ? '' : 's'}) is scanned: it has no text layer${find ? ', so it can\'t be searched' : ''}. Here ${imgs.length === 1 ? 'is page' : 'are pages'} ${list} as ${imgs.length === 1 ? 'an image' : 'images'}: read the text from them, and say your reading came from a scan. ${pdf.numPages > imgs[imgs.length - 1].page ? `Pass pages="${imgs[imgs.length - 1].page + 1}" (two pages at most per call) for more.` : ''}`,
+        images: imgs, sources, detail: `Scanned PDF, page ${list}`, url,
+      };
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+    }
+  }
+  if (find && !pdf.scanned) {
+    const { hits, byWords } = pdfFind(pdf, find);
+    if (!hits.length) return { content: `${head}“${find}” does not appear in this PDF (${pdf.read} pages searched).`, detail: 'No matches', url };
+    return {
+      content: `${head}${hits.length} passage${hits.length === 1 ? ' mentions' : 's mention'} “${find}”${byWords ? ' (matched by its words, not the exact phrase)' : ''}${hits.length > 25 ? ', first 25 shown' : ''}:\n\n${hits.slice(0, 25).join('\n---\n')}`,
+      sources, detail: `${hits.length} found`, url,
+    };
+  }
+  const text = pdfReading(pdf, MAX_TEXT, pages, canFind);
+  noteRead(ctx, { url, title: pdf.title, text });
+  return { content: head + text, sources, detail: `PDF, ${pdf.numPages} page${pdf.numPages === 1 ? '' : 's'}`, url };
+}
+
+// read_tab without find: the page's text plus the text of its frames and of PDFs shown in it.
+async function readTabText(tab, selector, ctx) {
+  const page = await inject(tab.id, readPage, [MAX_TEXT, null, selector || '']);
+  if (page.error || page.pdf) return page;
+  const missed = selector && page.text.startsWith(NO_MATCH);
+  // A selector that lands on an iframe (or an empty box around one) means its contents.
+  const emptyHit = selector && !missed && !page.text.trim();
+  if (selector && !missed && !emptyHit) return page;
+  const frames = await frameTexts(tab.id, emptyHit ? '' : selector);
+  let parts = [emptyHit ? `[${selector} has no text of its own, so this is the text of the page's frames.]` : page.text || '(no text)'];
+  let textFrames = frames.filter((f) => !f.pdf);
+  if (missed) {
+    // The selector may match inside a frame: then that part is the answer.
+    const hit = textFrames.filter((f) => !f.text.startsWith(NO_MATCH));
+    if (hit.length) { parts = []; textFrames = hit; }
+  }
+  const budget = MAX_TEXT * 1.5;
+  let used = parts[0].length;
+  for (let i = 0; i < textFrames.length; i++) {
+    const f = textFrames[i];
+    const left = budget - used;
+    if (left < 500) { parts.push(`[${textFrames.length - i} more frame(s) not read. Pass a selector to read one part.]`); break; }
+    const t = f.text.length > left ? f.text.slice(0, left) + '\n[frame text cut]' : f.text;
+    parts.push(`--- Frame f${f.frameId}: ${f.title || host(f.url)} (${String(f.url).slice(0, 120)}) ---\n${t}`);
+    used += t.length;
+  }
+  // PDFs inside the page (an invoice in an <embed>, a report in an iframe): read up to two.
+  const pdfs = [...new Set([...(page.embeds || []), ...frames.flatMap((f) => (f.pdf ? [f.url] : f.embeds || []))])]
+    .filter((u) => /^(https?|file):/i.test(u)).slice(0, 2);
+  for (const u of pdfs) {
+    try {
+      const pdf = await loadPdf(u, { signal: ctx?.signal });
+      parts.push(`--- PDF shown in the page: ${pdf.title} (${u}) ---\n${pdfReading(pdf, Math.max(3000, budget - used), '', false)}`);
+      used += 3000;
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      parts.push(`[The page shows a PDF (${u}) that couldn't be read: ${e.message}.]`);
+    }
+  }
+  return { ...page, text: parts.join('\n\n'), frames: textFrames.length, pdfs: pdfs.length };
+}
+
+// read_tab find=: passages in the page and in its frames.
+async function findInTab(tab, find, selector) {
+  const r = await inject(tab.id, findText, [String(find), selector || '']);
+  if (r.pdf || r.hits.length) return r;
+  const frames = (await inFrames(tab.id, findText, [String(find), selector || ''])).filter((f) => f.hits?.length);
+  if (!frames.length) return r;
+  const hits = frames.flatMap((f) => f.hits.map((h) => `(in frame f${f.frameId}) ${h}`));
+  return { ...r, hits: hits.slice(0, 25), total: frames.reduce((n, f) => n + f.total, 0), words: frames.every((f) => f.words), shadow: false };
+}
 
 // ---------------------------------------------------------------------------
 // Web search: DuckDuckGo HTML → Bing HTML → Bing in a background tab.
@@ -612,9 +802,9 @@ async function captureTab(tab) {
   }
 }
 
-async function resizeShot(b64, iw, ih) {
+async function resizeShot(b64, iw, ih, type = 'image/png') {
   const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-  const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+  const bmp = await createImageBitmap(new Blob([bytes], { type }));
   const canvas = new OffscreenCanvas(iw, ih);
   const g = canvas.getContext('2d');
   g.imageSmoothingQuality = 'high';
@@ -635,6 +825,47 @@ async function screenshotResult(tab, note = '') {
     content: `${note}Screenshot of tab id=${t.id} | ${t.title} | ${t.url}\nSize ${vp.iw}×${vp.ih}. Give x/y in this image's pixels.`,
     image: { mediaType: 'image/jpeg', data, width: vp.iw, height: vp.ih },
   };
+}
+
+// A PNG or JPEG (base64) scaled down to fit max sizes, as JPEG.
+async function shrinkImage(b64, type, maxW = SHOT_MAX_W, maxH = SHOT_MAX_H) {
+  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const bmp = await createImageBitmap(new Blob([bytes], { type }));
+  const s = Math.min(1, maxW / bmp.width, maxH / bmp.height);
+  const w = Math.round(bmp.width * s), h = Math.round(bmp.height * s);
+  bmp.close();
+  return { mediaType: 'image/jpeg', data: await resizeShot(b64, w, h, type), width: w, height: h };
+}
+
+// Without Computer use (Firefox, or turned off in Settings): the browser's own capture, which
+// only sees the tab in front of its window. Read only: no coordinates to click at.
+async function visibleShot(tab, labels) {
+  if (!isWebUrl(tab.url)) throw new Error(`Tab id=${tab.id} is not a web page, so it can't be captured.`);
+  await guardTab(tab.id);
+  if (!tab.active) throw new Error(`Tab id=${tab.id} isn't the one in front of its window. Without Computer use only that tab can be captured: ask the user to switch to it, or use read_tab.`);
+  let view = null, marked = [];
+  if (labels) {
+    try {
+      view = await pageView(tab.id, {});
+      marked = (await injectAt(tab.id, 0, drawMarks, [true])) || [];
+    } catch {}
+  }
+  let shot;
+  try {
+    shot = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+  } catch (e) {
+    throw new Error(`The browser didn't allow capturing this tab (${e.message}).`);
+  } finally {
+    if (labels) injectAt(tab.id, 0, drawMarks, [false]).catch(() => {});
+  }
+  const img = await shrinkImage(shot.slice(shot.indexOf(',') + 1), 'image/png');
+  let content = `Screenshot of tab id=${tab.id} | ${tab.title} | ${tab.url}\nSize ${img.width}×${img.height}. Visible area only; scroll_page (or ask the user to scroll) for more.`;
+  if (view && !view.error) {
+    const ids = new Set(marked);
+    const visible = view.text.split('\n').filter((l) => { const m = /^\s*\[(\d+)\]/.exec(l); return !m || ids.has(m[1]); }).join('\n');
+    content += `\n${marked.length} visible controls are boxed and numbered with their element ids.\n${visible}`;
+  }
+  return { content, image: img };
 }
 
 // Converts screenshot pixels to CSS pixels of the page.
@@ -849,20 +1080,28 @@ export const TOOLS = [
     parallel: true,
     kind: 'read',
     description:
-      'Fetch a web page or document by URL and return its readable text. Use it on search results and links to get full details before answering.',
-    parameters: obj({ url: str('Absolute http(s) URL.') }, ['url']),
+      'Fetch a web page or document (including PDFs) by URL and return its readable text. Use it on search results and links to get full details before answering.',
+    parameters: obj({
+      url: str('Absolute http(s) URL.'),
+      pages: str('For a PDF: the pages to read, e.g. "3" or "10-20" or "21-" (optional).'),
+    }, ['url']),
     label: (a) => `Reading ${host(a.url)}`,
-    async run({ url }, ctx) {
+    async run({ url, pages }, ctx) {
       url = normalizeUrl(url);
       let page = null;
       let scripted = true; // unknown until fetched: assume the page may need a real tab
       try {
         const res = await fetch(url, { credentials: 'omit', signal: ctx.signal, redirect: 'follow' });
+        guardUrl(res.url || url);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const type = res.headers.get('content-type') || '';
-        if (/pdf/i.test(type)) {
-          page = null; // fall through to tab: the browser's PDF viewer isn't scriptable; report instead
-          return { content: `The URL is a PDF (${url}). PDFs can't be read by this tool; try another source or an HTML version.` };
+        if (/pdf/i.test(type) || (isPdfUrl(res.url || url) && !/html/i.test(type))) {
+          try {
+            return await pdfResult(res.url || url, { pages, ctx, data: await res.arrayBuffer(), canFind: false });
+          } catch (e) {
+            if (e.name === 'AbortError') throw e;
+            return { content: `${url} is a PDF that couldn't be read: ${e.message}.`, isError: true };
+          }
         }
         const body = await res.text();
         // Built by JavaScript (an app shell, script bundles, a noscript notice)? Then a tab may show more.
@@ -875,7 +1114,7 @@ export const TOOLS = [
           page = { title: url, url: res.url || url, text: body.slice(0, MAX_TEXT) };
         }
       } catch (e) {
-        if (e.name === 'AbortError') throw e;
+        if (e.name === 'AbortError' || /blocked Rold/.test(e.message)) throw e;
       }
       // A short static page is complete as fetched; loading it again in a tab only costs time.
       if (!page || page.text.length < 80 || (page.text.length < 400 && scripted)) {
@@ -907,7 +1146,9 @@ export const TOOLS = [
     async run() {
       const tabs = (await chrome.tabs.query({})).filter((t) => !(t.url || '').startsWith(EXT_ORIGIN));
       return {
-        content: tabs.map((t) => `id=${t.id}${t.active ? ' (active)' : ''} | ${t.title} | ${t.url}`).join('\n') || 'No tabs.',
+        content: tabs.map((t) => (isBlockedUrl(t.url)
+          ? `id=${t.id}${t.active ? ' (active)' : ''} | (a site the user blocked Rold from: ${host(t.url)})`
+          : `id=${t.id}${t.active ? ' (active)' : ''} | ${t.title} | ${t.url}`)).join('\n') || 'No tabs.',
         detail: `${tabs.length} tabs`,
       };
     },
@@ -940,17 +1181,54 @@ export const TOOLS = [
     parallel: true,
     kind: 'read',
     description:
-      "Read the text of an open tab, including pages the user is logged into. For a browser-internal page (chrome://, edge://, about:…), captures its visible area instead. Defaults to the user's current tab. Use this when they say \"this page\". Pass selector (CSS) to read just one part of a long page, or find to get only the passages that mention something (searches all of the page's text, however long).",
+      "Read the text of an open tab, including pages the user is logged into. Includes the text of the page's iframes (many business apps put their content in one) and of PDFs: a PDF tab, or a PDF shown inside the page. That text is already in the result, under '--- Frame' and '--- PDF' lines: no need to script into frames or open the PDF. For a browser-internal page (chrome://, edge://, about:…), captures its visible area instead. Defaults to the user's current tab. Use this when they say \"this page\". Pass selector (CSS) to read just one part of a long page, or find to get only the passages that mention something (searches all of the page's text, however long).",
     parameters: obj({
       tab_id: TAB_ID,
       selector: str('CSS selector of the part to read (optional).'),
       find: str('Words or a name to look for, e.g. "quietfox" or "refund policy" (optional). Returns each passage that contains them.'),
+      pages: str('For a PDF: the pages to read, e.g. "3" or "10-20" or "21-" (optional; default from the start). A scanned PDF comes back as images of these pages.'),
+      all_rows: { type: 'boolean', description: 'For a long table or list that only keeps the rows on screen (ERPs, spreadsheets, admin grids, feeds): scroll through it (or the one in selector), collect every row, then scroll back. Use it when the result says rows are missing, or before counting or totaling rows.' },
     }),
-    label: (a) => (a.find ? `Looking for “${String(a.find).slice(0, 40)}”` : a.tab_id ? 'Reading a tab' : 'Reading your tab'),
-    async run({ tab_id, selector, find }, ctx) {
+    label: (a) => (a.all_rows ? 'Reading every row' : a.find ? `Looking for “${String(a.find).slice(0, 40)}”` : a.tab_id ? 'Reading a tab' : 'Reading your tab'),
+    async run({ tab_id, selector, find, pages, all_rows }, ctx) {
       const tab = await targetTab(tab_id);
+      if (isBlockedUrl(tab.url)) throw new Error(blockedText(tab.url));
+      if (all_rows && isWebUrl(tab.url) && !isPdfUrl(tab.url)) {
+        const r = await injectAt(tab.id, 0, collectList, [selector || '', 5000]);
+        if (r?.error) return { content: r.error, isError: true };
+        let body = '';
+        let shown = 0;
+        for (const row of r.rows) {
+          if (body.length + row.length > MAX_TEXT * 4) break;
+          body += row + '\n';
+          shown++;
+        }
+        const where = r.page ? 'the page' : 'the scrolling list';
+        const note = [
+          `Collected ${r.rows.length} rows by scrolling through ${where}${r.total ? ` (the table says it has ${r.total})` : ''}${r.ended ? '' : '; stopped before the end (time or size limit)'}. The user's scroll position was restored.`,
+          shown < r.rows.length ? `Only the first ${shown} fit here.` : '',
+          r.total && r.total > r.rows.length + 1 ? 'Some rows were not collected: the table may page its rows (look for page buttons) or load them slowly.' : '',
+        ].filter(Boolean).join(' ');
+        return {
+          content: `Tab id=${tab.id}\nTitle: ${r.title}\nURL: ${r.url}\n\n${note}\nEach line is one row; cells are separated by |.\n\n${body}`,
+          sources: [{ title: r.title || host(r.url), url: r.url }],
+          detail: `${r.rows.length} rows`,
+          url: r.url,
+        };
+      }
+      // The browser's PDF viewer can't be read by extensions, so Rold opens the file itself.
+      const asPdf = () => pdfResult(tab.url, { find, pages, ctx, head: `Tab id=${tab.id}\n` });
+      const pdfOr = async (err) => {
+        if (!isWebUrl(tab.url)) throw err;
+        try { return await asPdf(); } catch (e) { if (e.name === 'AbortError') throw e; throw err; }
+      };
+      if (isWebUrl(tab.url) && isPdfUrl(tab.url)) {
+        try { return await asPdf(); } catch (e) { if (e.name === 'AbortError') throw e; }
+      }
       if (find && isWebUrl(tab.url)) {
-        const r = await inject(tab.id, findText, [String(find), selector || '']);
+        let r;
+        try { r = await findInTab(tab, find, selector); } catch (e) { return pdfOr(e); }
+        if (r.pdf) return pdfOr(new Error('This PDF could not be read.'));
         const head = `Tab id=${tab.id}\nTitle: ${r.title}\nURL: ${r.url}\n\n`;
         if (!r.hits.length && r.shadow) {
           // The text may sit inside web components' shadow DOM, which findText can't walk:
@@ -1020,13 +1298,20 @@ export const TOOLS = [
           detail: `Captured ${tab.title}`,
         };
       }
-      const page = await inject(tab.id, readPage, [MAX_TEXT, null, selector || '']);
+      let page;
+      try { page = await readTabText(tab, selector, ctx); } catch (e) { return pdfOr(e); }
       if (page.error) return { content: page.error, isError: true, url: page.url };
+      if (page.pdf) return pdfOr(new Error('This PDF could not be read.'));
       if (!selector) noteRead(ctx, page);
+      const extra = [page.frames && `${page.frames} frame${page.frames === 1 ? '' : 's'}`, page.pdfs && `${page.pdfs} PDF${page.pdfs === 1 ? '' : 's'}`].filter(Boolean);
+      const notes = [
+        page.lazy && `[This page has a table or list that only keeps the rows on screen (${page.lazy}), so rows above and below are missing from this text. Call read_tab with all_rows=true to collect every row before counting, totaling or saying something isn't there.]`,
+        page.visuals && `[The page has ${page.visuals} chart${page.visuals === 1 ? '' : 's'} or drawing${page.visuals === 1 ? '' : 's'} (canvas/SVG) whose content isn't in this text.${ctx?.vision ? ' Use screenshot to see them when they matter.' : ''}]`,
+      ].filter(Boolean).join('\n');
       return {
-        content: `Tab id=${tab.id}\nTitle: ${page.title}\nURL: ${page.url}\n\n${page.text || '(no text)'}`,
+        content: `Tab id=${tab.id}\nTitle: ${page.title}\nURL: ${page.url}\n\n${page.text || '(no text)'}${notes ? '\n\n' + notes : ''}`,
         sources: [{ title: page.title || host(page.url), url: page.url }],
-        detail: page.title,
+        detail: extra.length ? `${page.title} (+ ${extra.join(', ')})` : page.title,
         url: page.url,
       };
     },
@@ -1066,8 +1351,7 @@ export const TOOLS = [
   {
     name: 'get_page_elements',
     kind: 'tab',
-    browserControl: true,
-    parallel: true,
+    parallel: true, // only looks, so it's on in Read only too (guiding the user needs the ids)
     description:
       'Get a structured view of a tab: headings, areas (navigation, forms, dialogs), and every interactive element with an id and its state (checked, expanded, current value, disabled). Covers shadow DOM and iframes (frame elements have ids like f3:7). Ids stay the same while the page lives. Call before click_element / type_text. Pass selector to focus on one part of a big page, include_text to also get the text around the controls.',
     parameters: obj({
@@ -1082,6 +1366,40 @@ export const TOOLS = [
       const v = await pageView(tab.id, { selector: selector || '', text: !!include_text, limit: include_text ? 250 : 300 });
       if (v.error) return { content: v.error, isError: true };
       return { content: `Tab id=${tab.id} | ${v.title} | ${v.url}\n${v.text}`, detail: `${v.count} elements`, url: v.url };
+    },
+  },
+  {
+    name: 'point_to',
+    kind: 'tab',
+    interactive: true,
+    description:
+      "Show the user where something is on their page while you guide them: scrolls the element into view and rings it with a highlighted outline and a short note next to it. It stays until they click anywhere or you point at something else. Changes nothing on the page. Get the id from get_page_elements first.",
+    parameters: obj(
+      {
+        element_id: EL_ID,
+        label: str('A short note shown next to it, e.g. "1. Click New ticket" (optional, under 100 characters).'),
+        follow: { type: 'boolean', description: 'Walk the user through it live: the highlight waits for them to do this step (click it, or fill in the field and move on), then you get a message and continue with the next step on the new screen. Use it when guiding step by step on their tab.' },
+        tab_id: TAB_ID,
+      },
+      ['element_id'],
+    ),
+    label: (a) => (a.label ? `Pointing: ${String(a.label).slice(0, 60)}` : 'Pointing at an element'),
+    async run({ element_id, label, tab_id, follow }, ctx) {
+      const tab = await targetTab(tab_id);
+      if (!isWebUrl(tab.url)) return { content: `Tab id=${tab.id} is not a web page, so nothing can be shown on it.`, isError: true };
+      const { frameId, local } = parseEl(element_id);
+      const token = follow && ctx?.run ? uid('g') : '';
+      const r = await injectAt(tab.id, frameId, pointToEl, [local, String(label || '').slice(0, 140), token]);
+      if (!r || r.error) return { content: r?.error || 'Could not point at that element. Call get_page_elements again.', isError: true };
+      const hidden = tab.active ? '' : " That tab isn't the one in front, so the user won't see it until they switch to it.";
+      if (token) {
+        ctx.run.guide = { token, tabId: tab.id, frameId, name: r.name, label: String(label || ''), field: !!r.field, url: tab.url };
+        return {
+          content: `Highlighted “${r.name}” on the page${label ? ` with the note “${label}”` : ''}. It waits for the user to ${r.field ? 'fill it in' : 'click it'}; when they do, you'll get a message and should continue with the next step.${hidden} Now end your turn with a short instruction for this step (no need to list every later step again).`,
+          detail: r.name,
+        };
+      }
+      return { content: `Highlighted “${r.name}” on the page${label ? ` with the note “${label}”` : ''}. It stays until the user clicks anywhere.${hidden}`, detail: r.name };
     },
   },
   {
@@ -1430,9 +1748,9 @@ export const TOOLS = [
   {
     name: 'screenshot',
     kind: 'screen',
-    needsComputer: true,
+    needsVision: true,
     description:
-      'See a tab: returns a screenshot of its visible area. Use it to understand visual layouts, canvas apps, maps, editors, charts and images, and to find x/y coordinates for click_at, scroll_at and drag. Works on background tabs. labels=true boxes every control with its element id (the same ids as get_page_elements) and lists them, so you can see the layout and then act by id with click_element / type_text: the best first look at an unfamiliar or visual page. Set show_user=true to also show the image under your answer, as proof that a browser task is done or when the user asked to see something.',
+      'See a tab: returns a screenshot of its visible area. Use it to understand visual layouts, canvas apps, maps, editors, charts, dashboards and images, and to find x/y coordinates for click_at, scroll_at and drag (with Computer use). Works on background tabs with Computer use; without it, only on the tab in front of its window. labels=true boxes every control with its element id (the same ids as get_page_elements) and lists them, so you can see the layout and then act by id with click_element / type_text: the best first look at an unfamiliar or visual page. Set show_user=true to also show the image under your answer, as proof that a browser task is done or when the user asked to see something.',
     parameters: obj({
       tab_id: TAB_ID,
       labels: { type: 'boolean', description: 'Box and number the controls with their element ids (default false).' },
@@ -1440,6 +1758,12 @@ export const TOOLS = [
     }),
     label: (a) => (a.show_user ? 'Taking a screenshot for you' : a.labels ? 'Looking at the page layout' : 'Looking at the screen'),
     async run({ tab_id, labels, show_user }, ctx) {
+      if (!ctx?.computer) {
+        const tab = await targetTab(tab_id);
+        const r = await visibleShot(tab, labels && !show_user);
+        if (!show_user) return { ...r, url: tab.url };
+        return { ...r, url: tab.url, showUser: true, content: r.content + '\nThis screenshot is shown to the user under your answer.' };
+      }
       const tab = await controlTab(tab_id, ctx);
       let r;
       if (labels && !show_user) {
@@ -1779,17 +2103,24 @@ export const TOOLS = [
     needsMemory: true,
     description:
       'Remember something for future chats (stored on this device; the user can see and edit it). kind "fact" = lasting info about the user (preferences, name, location, projects); kind "task" = a notable outcome of a task worth knowing later (not short-lived details like a 10-minute hold). Task memories are dated automatically. Never store secrets.',
-    parameters: obj({ text: str('One short, self-contained sentence, without a date.'), kind: { type: 'string', enum: ['fact', 'task'] } }, ['text']),
+    parameters: obj({
+      text: str('One short, self-contained sentence, without a date.'),
+      kind: { type: 'string', enum: ['fact', 'task'] },
+      site: str('For how one website or internal system works (what a code or status means, where something is, how a task is done there): its host, e.g. "erp.acme.com". The note then comes up whenever you work on that site (optional).'),
+    }, ['text']),
     label: (a) => `Remembering: ${String(a.text || '').slice(0, 60)}`,
-    async run({ text, kind }, ctx) {
+    async run({ text, kind, site }, ctx) {
       // The date is shown with each task memory, so drop one the model wrote in front.
       text = String(text || '').trim().replace(/^[([]?\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}[)\]]?[\s:,-]*/, '').slice(0, 500);
       if (!text) return { content: 'Nothing to save.', isError: true };
       const list = await getMemories(ctx.settings);
       if (list.some((m) => m.text.toLowerCase() === text.toLowerCase())) return { content: 'Already remembered.' };
-      const m = { id: uid('m'), text, kind: kind === 'task' ? 'episodic' : 'core', created: Date.now(), updated: Date.now() };
+      site = String(site || '').trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').replace(/[/:].*$/, '');
+      const m = { id: uid('m'), text, kind: site ? 'site' : kind === 'task' ? 'episodic' : 'core', ...(site ? { site } : {}), created: Date.now(), updated: Date.now() };
       await saveMemories([...list, m]);
-      return { content: `Saved memory ${m.id}.`, detail: 'Saved' };
+      ctx.memories?.push(m);
+      if (site) ctx.siteNotesSeen?.add(site);
+      return { content: `Saved memory ${m.id}${site ? ` for ${site}` : ''}.`, detail: 'Saved' };
     },
   },
   {
@@ -2135,12 +2466,13 @@ export const TOOLS = [
   },
 ];
 
-export function selectTools({ nativeSearch, permission, memory, history, headless, computer, sub = false, extras = {}, reads = true }) {
+export function selectTools({ nativeSearch, permission, memory, history, headless, computer, vision = computer, sub = false, extras = {}, reads = true }) {
   return TOOLS.filter((t) =>
     !(t.clientSearch && nativeSearch) &&
     !(t.available && !t.available()) &&
     !(t.noSub && sub) &&
     !(t.needsComputer && !computer) &&
+    !(t.needsVision && !vision) &&
     !(t.browserControl && permission === 'read') &&
     !(t.needsMemory && !memory) &&
     !(t.needsHistory && !history) &&
@@ -2149,10 +2481,23 @@ export function selectTools({ nativeSearch, permission, memory, history, headles
     !(t.interactive && headless));
 }
 
+// Reads the user's tab up front (side panel), so the model starts with it instead of spending a
+// turn on read_tab. Returns the tool result, or null when it takes too long or fails.
+export async function prefetchTab(name, args, ctx, ms = 7000) {
+  const tool = TOOLS.find((t) => t.name === name);
+  try {
+    return await withTimeout(tool.run(args, ctx), ms, 'slow');
+  } catch {
+    return null;
+  }
+}
+
+export { clearPoint };
+
 export async function currentPageInfo() {
   try {
     const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    if (t && isWebUrl(t.url)) return { id: t.id, title: t.title, url: t.url };
+    if (t && isWebUrl(t.url)) return { id: t.id, title: t.title, url: t.url, blocked: isBlockedUrl(t.url) };
   } catch {}
   return null;
 }

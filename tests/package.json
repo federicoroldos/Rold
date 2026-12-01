@@ -1,0 +1,13 @@
+{
+  "name": "rold-tests",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end regression tests for Rold: the real extension, a real model, local test pages.",
+  "scripts": {
+    "e2e": "node e2e/run.mjs",
+    "fixtures": "node e2e/server.mjs"
+  },
+  "dependencies": {
+    "puppeteer-core": "^24.0.0"
+  }
+}

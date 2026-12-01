@@ -1,0 +1,36 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Pedidos pendientes - Depósito</title>
+<style>
+body{font-family:Segoe UI,Arial;font-size:14px;margin:16px}
+#grid{height:400px;overflow:auto;border:1px solid #ccc;position:relative}
+.row{display:flex;height:32px;align-items:center;border-bottom:1px solid #eee;position:absolute;left:0;right:0}
+.row>div{flex:1;padding:0 8px;white-space:nowrap}
+.head{position:sticky;top:0;background:#f4f4f4;font-weight:600;z-index:1;display:flex;height:32px;align-items:center}
+.head>div{flex:1;padding:0 8px}
+</style></head><body>
+<h2>Pedidos pendientes</h2>
+<p>Todos los pedidos de la semana. La lista carga las filas a medida que se desplaza.</p>
+<div id="grid" role="grid" aria-rowcount="241" aria-label="Pedidos">
+  <div class="head" role="row" aria-rowindex="1"><div role="columnheader">Nº</div><div role="columnheader">Cliente</div><div role="columnheader">Estado</div><div role="columnheader">Importe</div></div>
+  <div id="spacer"></div>
+</div>
+<script type="module">
+import { ROWS } from './grid-data.js';
+const H = 32, grid = document.getElementById('grid'), spacer = document.getElementById('spacer');
+spacer.style.height = ROWS.length * H + 'px';
+const money = (n) => '$ ' + n.toLocaleString('es-AR') + ',00';
+function paint() {
+  grid.querySelectorAll('.row').forEach((r) => r.remove());
+  const first = Math.max(0, Math.floor(grid.scrollTop / H) - 2);
+  const last = Math.min(ROWS.length, first + Math.ceil(400 / H) + 4);
+  for (let i = first; i < last; i++) {
+    const r = ROWS[i], el = document.createElement('div');
+    el.className = 'row'; el.setAttribute('role', 'row'); el.setAttribute('aria-rowindex', i + 2);
+    el.style.top = (32 + i * H) + 'px';
+    el.innerHTML = `<div role="gridcell">${r.nro}</div><div role="gridcell">${r.cliente}</div><div role="gridcell">${r.estado}</div><div role="gridcell">${money(r.importe)}</div>`;
+    grid.appendChild(el);
+  }
+}
+grid.addEventListener('scroll', paint);
+paint();
+</script>
+</body></html>

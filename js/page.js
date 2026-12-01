@@ -565,3 +565,179 @@ export function drawMarks(on) {
   document.documentElement.append(layer);
   return shown;
 }
+// Guide mode: scrolls an element into view and rings it with a pulsing outline and a short
+// label, so the user can see where to click. It follows the element as the page scrolls.
+// Without `follow` it goes away when the user clicks anywhere, after two minutes, or at the next
+// pointToEl. With `follow` (a token) it waits for the user to do the step: click the element, or
+// fill the field and move on. Then it tells Rold (a runtime message carrying the token) and goes.
+// Returns what it pointed at, or { error }.
+export function pointToEl(id, label, follow) {
+  const prev = window.__roldPoint;
+  if (prev) prev.stop();
+  const ref = window.__rold?.els.get(String(id));
+  let el = ref && ref.deref();
+  if (!el || !el.isConnected) el = document.querySelector(`[data-rold-id="${id}"]`);
+  if (!el) return { error: `Element ${id} is gone. Call get_page_elements again.` };
+  el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
+
+  const host = document.createElement('div');
+  host.setAttribute('data-rold-point', '');
+  host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
+  const root = host.attachShadow({ mode: 'closed' });
+  const style = document.createElement('style');
+  style.textContent = `
+    .ring{position:fixed;border:3px solid #7c6cf0;border-radius:8px;box-shadow:0 0 0 4px rgba(124,108,240,.25);animation:p 1.4s ease-in-out infinite;transition:all .12s}
+    .tag{position:fixed;max-width:280px;background:#7c6cf0;color:#fff;font:600 13px/1.35 system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;padding:6px 10px;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.25);white-space:normal}
+    @keyframes p{0%,100%{box-shadow:0 0 0 4px rgba(124,108,240,.25)}50%{box-shadow:0 0 0 10px rgba(124,108,240,.08)}}
+    @media (prefers-reduced-motion:reduce){.ring{animation:none}}`;
+  const ring = document.createElement('div');
+  ring.className = 'ring';
+  root.append(style, ring);
+  let tag = null;
+  if (label) {
+    tag = document.createElement('div');
+    tag.className = 'tag';
+    tag.textContent = String(label).slice(0, 140);
+    root.append(tag);
+  }
+  document.documentElement.append(host);
+
+  // Never a field's value: it could be something the user typed (or a password).
+  const editable = el.isContentEditable;
+  const field = editable || el.matches('textarea, select, input:not([type=button]):not([type=submit]):not([type=reset]):not([type=image]):not([type=checkbox]):not([type=radio])');
+  let labelText = '';
+  if (el.labels?.length) {
+    const c = el.labels[0].cloneNode(true);
+    c.querySelectorAll('select, textarea, option, button, input').forEach((n) => n.remove());
+    labelText = c.textContent;
+  }
+  const name = (el.getAttribute('aria-label') || labelText || (field ? '' : el.innerText) || el.placeholder || el.title || el.value && !field && el.value || el.tagName.toLowerCase())
+    .replace(/\s+/g, ' ').trim().slice(0, 60);
+  const inside = (e) => e.composedPath().includes(el);
+
+  let raf = 0;
+  const place = () => {
+    if (!el.isConnected) return stop();
+    const r = el.getBoundingClientRect();
+    const pad = 4;
+    Object.assign(ring.style, { left: `${r.left - pad}px`, top: `${r.top - pad}px`, width: `${r.width + pad * 2}px`, height: `${r.height + pad * 2}px` });
+    if (tag) {
+      const below = r.bottom + 10 + tag.offsetHeight < innerHeight;
+      tag.style.left = `${Math.max(8, Math.min(r.left, innerWidth - tag.offsetWidth - 8))}px`;
+      tag.style.top = `${below ? r.bottom + 10 : Math.max(8, r.top - tag.offsetHeight - 10)}px`;
+    }
+    raf = requestAnimationFrame(place);
+  };
+  let dirty = false;
+  const done = (how) => {
+    stop();
+    try { chrome.runtime.sendMessage({ type: 'rold-guide', token: follow, how, name }); } catch {}
+  };
+  const onClick = (e) => { if (inside(e)) done('clicked'); };
+  const onChange = (e) => { if (inside(e)) done(el.tagName === 'SELECT' ? 'chose an option in' : 'filled in'); };
+  const onInput = (e) => { if (inside(e)) dirty = true; };
+  const onBlur = (e) => { if (dirty && inside(e)) done('filled in'); };
+  let timer = 0;
+  const stop = () => {
+    cancelAnimationFrame(raf);
+    clearTimeout(timer);
+    removeEventListener('pointerdown', stop, true);
+    removeEventListener('click', onClick, true);
+    removeEventListener('change', onChange, true);
+    removeEventListener('input', onInput, true);
+    removeEventListener('focusout', onBlur, true);
+    host.remove();
+    if (window.__roldPoint?.stop === stop) window.__roldPoint = null;
+  };
+  if (follow) {
+    timer = setTimeout(stop, 600000);
+    if (!field) addEventListener('click', onClick, true);
+    else if (editable) { addEventListener('input', onInput, true); addEventListener('focusout', onBlur, true); }
+    else addEventListener('change', onChange, true);
+  } else {
+    timer = setTimeout(stop, 120000);
+    addEventListener('pointerdown', stop, true);
+  }
+  window.__roldPoint = { stop };
+  place();
+  return { ok: true, name, field };
+}
+
+// Removes the highlight pointToEl drew, if any.
+export function clearPoint() {
+  window.__roldPoint?.stop();
+  return true;
+}
+
+// Reads a long list or table whose page keeps only the rows on screen (virtual scrolling, or
+// rows that load as you scroll): scrolls its box from top to bottom collecting rows as they
+// appear, then scrolls back to where the user was. Read only.
+export async function collectList(selector, maxRows) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const ROW = 'tr, [role="row"], [role="listitem"], [role="option"], [role="treeitem"], [role="article"], li, article';
+  const scrolls = (e) => {
+    if (!e || e.clientHeight < 80 || e.scrollHeight <= e.clientHeight + 40) return false;
+    return /(auto|scroll|overlay)/.test(getComputedStyle(e).overflowY);
+  };
+  let box = null;
+  if (selector) {
+    try { box = document.querySelector(selector); } catch {}
+    if (!box) return { error: `Nothing matches the selector ${selector}.` };
+  }
+  let scroller = null;
+  if (box) {
+    for (let p = box; p && !scroller; p = p.parentElement) if (scrolls(p)) scroller = p;
+  }
+  if (!scroller) {
+    // The scrolling box that holds the most rows, if any; else the page itself.
+    let best = 0;
+    const all = (box || document.body).querySelectorAll('*');
+    for (let i = 0; i < all.length && i < 30000; i++) {
+      const e = all[i];
+      if (!scrolls(e)) continue;
+      const n = e.querySelectorAll(ROW).length;
+      if (n > best) { best = n; scroller = e; }
+    }
+    if (best < 3) scroller = null;
+  }
+  const sc = scroller || document.scrollingElement || document.documentElement;
+  // Rows are collected inside the selector's box, else inside the scrolling box (or the whole page).
+  const from = box || (scroller ? sc : document.body);
+  const gridEl = from.closest('[aria-rowcount]') || from.querySelector('[aria-rowcount]');
+  const total = gridEl ? Number(gridEl.getAttribute('aria-rowcount')) || null : null;
+  const start = sc.scrollTop;
+  const seen = new Set();
+  const rows = [];
+  const grab = () => {
+    for (const r of from.querySelectorAll(ROW)) {
+      if (r.querySelector(ROW)) continue; // the innermost rows only
+      const t = (r.innerText || r.textContent || '').replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, ' | ').trim();
+      if (!t) continue;
+      const key = (r.getAttribute('aria-rowindex') || '') + '|' + t;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rows.push(t.slice(0, 600));
+    }
+  };
+  const atEnd = () => sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4;
+  sc.scrollTop = 0;
+  await sleep(300);
+  grab();
+  let ended = false;
+  const t0 = Date.now();
+  while (rows.length < maxRows && Date.now() - t0 < 30000) {
+    const before = sc.scrollTop;
+    sc.scrollTop = before + Math.max(150, Math.round(sc.clientHeight * 0.8));
+    await sleep(250);
+    grab();
+    if (sc.scrollTop <= before || atEnd()) {
+      // At the bottom: give rows that load on demand a moment to arrive.
+      const h = sc.scrollHeight;
+      await sleep(900);
+      grab();
+      if (sc.scrollHeight <= h && atEnd()) { ended = true; break; }
+    }
+  }
+  sc.scrollTop = start;
+  return { rows: rows.slice(0, maxRows), total, ended, page: !scroller, title: document.title, url: location.href };
+}
