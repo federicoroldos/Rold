@@ -210,7 +210,38 @@ async function writeFile(dir, path, data) {
   await w.close();
 }
 
+// The file now in the folder, or null if there is none.
+async function readFile(dir, path) {
+  try {
+    const segs = path.split('/');
+    let d = dir;
+    for (const s of segs.slice(0, -1)) d = await d.getDirectoryHandle(s);
+    return new Uint8Array(await (await (await d.getFileHandle(segs[segs.length - 1])).getFile()).arrayBuffer());
+  } catch { return null; }
+}
+
+// Same content, ignoring line endings in text files (a zip built on Windows has CRLF, git LF).
+const TEXT_FILE = /\.(js|mjs|json|html|css|md|txt)$/i;
+function sameFile(path, a, b) {
+  if (!a || !b) return false;
+  if (TEXT_FILE.test(path)) {
+    const dec = new TextDecoder();
+    return dec.decode(a).replace(/\r/g, '') === dec.decode(b).replace(/\r/g, '');
+  }
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+// Antivirus software can block or remove a file the browser writes (Microsoft Defender has
+// mistaken Rold's updater for a threat). The browser then reports a security policy error.
+const blockedByAntivirus = (e) => e?.name === 'SecurityError' || /security policy|virus/i.test(e?.message || '');
+export class UpdateBlocked extends Error {}
+
+const STAGING = '.rold-update';
+
 // Returns false if the user closed the folder picker.
+// Only files that changed are written. They're written to a staging folder first, so a file the
+// antivirus blocks never leaves Rold half updated; then they replace the old ones, and if one of
+// those writes fails, the files already replaced are put back.
 export async function installIntoFolder(info, onStep = () => {}) {
   const dir = await folderAccess();
   if (!dir) return false;
@@ -223,11 +254,38 @@ export async function installIntoFolder(info, onStep = () => {}) {
   try { manifest = JSON.parse(new TextDecoder().decode(files['manifest.json'])); } catch {}
   if (!manifest || manifest.version !== info.latest) throw new Error('The downloaded package is not the expected version.');
   onStep(`Installing ${info.latest}…`);
-  // The manifest goes last: if writing stops halfway, the folder still says the old version
-  // and the next check offers the update again.
-  const names = Object.keys(files).filter((n) => n !== 'manifest.json');
-  for (const n of names) await writeFile(dir, n, files[n]);
-  await writeFile(dir, 'manifest.json', files['manifest.json']);
+
+  const old = {};
+  const changed = [];
+  for (const n of Object.keys(files)) {
+    old[n] = await readFile(dir, n);
+    if (!sameFile(n, old[n], files[n])) changed.push(n);
+  }
+  // The manifest goes last: if writing stops halfway, the folder still says the old version.
+  changed.sort((a, b) => (a === 'manifest.json') - (b === 'manifest.json'));
+
+  await dir.removeEntry(STAGING, { recursive: true }).catch(() => {});
+  try {
+    const stage = await dir.getDirectoryHandle(STAGING, { create: true });
+    for (const n of changed) await writeFile(stage, n, files[n]);
+  } catch (e) {
+    await dir.removeEntry(STAGING, { recursive: true }).catch(() => {});
+    if (blockedByAntivirus(e)) throw new UpdateBlocked(`Your antivirus blocked a file of Rold ${info.latest} (a false alarm on Rold's own code). Nothing was changed: you're still on ${current()}.`);
+    throw e;
+  }
+  await dir.removeEntry(STAGING, { recursive: true }).catch(() => {});
+
+  const done = [];
+  try {
+    for (const n of changed) { await writeFile(dir, n, files[n]); done.push(n); }
+  } catch (e) {
+    for (const n of done.reverse()) {
+      if (old[n]) await writeFile(dir, n, old[n]).catch(() => {});
+      else await dir.removeEntry(n).catch(() => {});
+    }
+    if (blockedByAntivirus(e)) throw new UpdateBlocked(`Your antivirus blocked a file of Rold ${info.latest} (a false alarm on Rold's own code). Rold put its files back: you're still on ${current()}.`);
+    throw e;
+  }
   await removeStale(dir, new Set(Object.keys(files)));
   await chrome.storage.local.set({ justUpdated: { from: current(), to: info.latest } });
   chrome.runtime.reload();

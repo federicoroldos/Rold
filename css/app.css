@@ -17,6 +17,8 @@
   --accent-soft: rgba(39, 71, 214, 0.08);
   --on-ink: #ffffff;
   --bad: #c0362c;
+  --update: #1f9d55;
+  --on-update: #ffffff;
   --code-bg: #f4f4f2;
   --shadow-xs: 0 0 0 1px rgba(16, 16, 20, 0.05), 0 1px 2px rgba(16, 16, 20, 0.07);
   --shadow-sheet: 0 0 0 1px rgba(16, 16, 20, 0.05), 0 1px 2px rgba(16, 16, 20, 0.04), 0 10px 30px -12px rgba(16, 16, 20, 0.12);
@@ -44,6 +46,8 @@
     --accent-soft: rgba(143, 163, 255, 0.12);
     --on-ink: #141415;
     --bad: #ff7b72;
+    --update: #3ecf8e;
+    --on-update: #06210f;
     --code-bg: #111113;
     --shadow-xs: 0 0 0 1px rgba(255, 255, 255, 0.05), 0 1px 2px rgba(0, 0, 0, 0.5);
     --shadow-sheet: 0 0 0 1px rgba(255, 255, 255, 0.06), 0 10px 32px -8px rgba(0, 0, 0, 0.7);
@@ -71,6 +75,8 @@
   --accent-soft: rgba(143, 163, 255, 0.12);
   --on-ink: #141415;
   --bad: #ff7b72;
+  --update: #3ecf8e;
+  --on-update: #06210f;
   --code-bg: #111113;
   --shadow-xs: 0 0 0 1px rgba(255, 255, 255, 0.05), 0 1px 2px rgba(0, 0, 0, 0.5);
   --shadow-sheet: 0 0 0 1px rgba(255, 255, 255, 0.06), 0 10px 32px -8px rgba(0, 0, 0, 0.7);
@@ -599,3 +605,19 @@ select option { background: var(--raised); color: var(--text); }
 .guide-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; animation: guide-pulse 1.6s ease-in-out infinite; }
 @keyframes guide-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .guide-dot { animation: none; } }
+
+/* Updates: a green dot on Settings while an update waits, and a green button to get it */
+#openSettings { position: relative; }
+#openSettings.has-update::after {
+  content: ''; position: absolute; left: 21px; top: 5px; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--update); box-shadow: 0 0 0 2px var(--canvas-hover);
+}
+#openSettings.has-update:hover::after { box-shadow: 0 0 0 2px var(--canvas-press); }
+.btn.up-cta {
+  background: var(--update); color: var(--on-update); font-weight: 600;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--update) 22%, transparent), var(--shadow-btn);
+  transition: filter 0.15s, transform 0.1s;
+}
+.btn.up-cta:hover { background: var(--update); color: var(--on-update); filter: brightness(1.08); }
+.btn.up-cta:active { transform: translateY(1px); }
+.btn.up-cta:disabled { filter: saturate(0.6); opacity: 0.75; cursor: default; }

@@ -9,7 +9,7 @@ import { connectChatGPT } from './oauth.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
 import { SHARE_DEFAULTS, shareInventory, shareFileName, buildShareHTML, orderSources } from './share.js';
 import { BROWSER, CAN_RUN_VISUALS, HAS_FAVICONS, HAS_DEBUGGER } from './compat.js';
-import { checkForUpdate, installIntoFolder, downloadUpdate, afterUpdate } from './update.js';
+import { checkForUpdate, installIntoFolder, downloadUpdate, afterUpdate, installMode, UpdateBlocked } from './update.js';
 
 const MODE = document.body.dataset.mode; // 'newtab'
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -1348,13 +1348,15 @@ function openSettings(tab = settings.provider) {
       <h3>${ICONS.retry}Updates</h3>
       <section class="set-card">
       <div class="field row"><span>Rold ${esc(chrome.runtime.getManifest().version)}</span>
-        <button type="button" class="btn small" data-update>${esc(updateLabel())}</button></div>
+        <button type="button" class="btn small${updateWaiting() ? ' up-cta' : ''}" data-update>${esc(updateLabel())}</button></div>
       <div class="status up-status" data-upstatus hidden></div>
       </section>
     </div>
   </div>`;
   m.hidden = false;
   showPane(tab);
+  if (update?.state === 'available') updateStatus(`Rold ${update.latest} is available.`, 'good');
+  else if (update?.state === 'ready') updateStatus('An update is downloaded. Restart Rold to finish it.', 'good');
   renderMemories();
   renderBlocked();
   // Fill in model lists for connected accounts that have no list yet.
@@ -1382,12 +1384,45 @@ function updateStatus(text, kind = '') {
   el.textContent = text || '';
 }
 
+const updateWaiting = () => update?.state === 'available' || update?.state === 'ready';
+
 function updateButton(busy) {
   const b = $('#settingsModal [data-update]');
   if (!b) return;
   b.disabled = !!busy;
   b.textContent = busy || updateLabel();
+  b.classList.toggle('up-cta', updateWaiting());
 }
+
+// A green dot on Settings while an update waits.
+function showUpdateDot() {
+  const btn = $('#openSettings');
+  if (!btn) return;
+  btn.classList.toggle('has-update', updateWaiting());
+  btn.title = !updateWaiting() ? '' : update.latest ? `Rold ${update.latest} is available` : 'An update is available';
+}
+
+// When a Rold tab opens, check for an update in the background. One check every half hour is
+// shared by all tabs (GitHub limits how often it can be asked). Store installs update themselves.
+const UPDATE_CHECK_EVERY = 30 * 60000;
+async function autoCheckUpdate() {
+  const mode = await installMode().catch(() => 'download');
+  if (mode === 'store' || mode === 'managed') return;
+  const version = chrome.runtime.getManifest().version;
+  const { updateCheck } = await chrome.storage.local.get('updateCheck');
+  let result = updateCheck?.version === version && Date.now() - updateCheck.at < UPDATE_CHECK_EVERY ? updateCheck.result : null;
+  if (!result) {
+    try { result = await checkForUpdate(); } catch { return; }
+    await chrome.storage.local.set({ updateCheck: { at: Date.now(), version, result } });
+  }
+  if (antivirusBlocked && result.state === 'available') result = { ...result, mode: 'download' };
+  if (!update || update.state === 'current') update = result; // never undo a check made in Settings
+  showUpdateDot();
+  updateButton();
+}
+
+// After the antivirus blocked an install into the folder, offer the zip instead.
+let antivirusBlocked = false;
 
 // Whether Rold is answering in any of its pages or running a routine: restarting now would cut it off.
 async function roldBusy() {
@@ -1414,8 +1449,16 @@ async function updateClick() {
     if (state === 'ready') return chrome.runtime.reload();
     if (state === 'available' && update.mode === 'folder') {
       updateStatus('');
-      const done = await installIntoFolder(update, (step) => updateButton(step));
-      if (!done) updateButton();
+      try {
+        const done = await installIntoFolder(update, (step) => updateButton(step));
+        if (!done) updateButton();
+      } catch (err) {
+        if (!(err instanceof UpdateBlocked)) throw err;
+        antivirusBlocked = true;
+        update = { ...update, mode: 'download' };
+        updateButton();
+        updateStatus(`${err.message} Download the zip and unzip it over Rold's folder instead.`, 'bad');
+      }
       return;
     }
     if (state === 'available') {
@@ -1426,7 +1469,10 @@ async function updateClick() {
     updateButton('Checking…');
     updateStatus('');
     update = await checkForUpdate();
+    if (antivirusBlocked && update.state === 'available') update.mode = 'download';
+    chrome.storage.local.set({ updateCheck: { at: Date.now(), version: chrome.runtime.getManifest().version, result: update } }).catch(() => {});
     updateButton();
+    showUpdateDot();
     if (update.state === 'current') updateStatus(`Rold is up to date.`, 'good');
     else if (update.state === 'throttled') updateStatus('The browser checked a moment ago. Try again later.');
     else if (update.state === 'managed') updateStatus('Your organization manages updates for Rold.');
@@ -2247,6 +2293,13 @@ function bind() {
       getSettings().then((s) => { settings = s; applyTheme(); renderModelPill(); });
     }
     if (changes.chats) mergeChats(changes.chats.newValue || {});
+    if (changes.updateCheck?.newValue?.result && (!update || update.state === 'current')) {
+      // Another Rold tab checked for updates.
+      const r = changes.updateCheck.newValue.result;
+      update = antivirusBlocked && r.state === 'available' ? { ...r, mode: 'download' } : r;
+      showUpdateDot();
+      updateButton();
+    }
     if (changes.routines && !$('#settingsModal').hidden) renderRoutines();
     if (changes.memories && !$('#settingsModal').hidden && !document.activeElement?.matches('.mem-text')) renderMemories();
   });
@@ -2354,6 +2407,7 @@ async function init() {
   $('#input').focus();
   // After an update: delete leftover update zips, and say once that it worked.
   afterUpdate().then((u) => u && toast(`Rold updated to ${u.to}.`)).catch(() => {});
+  autoCheckUpdate().catch(() => {});
 }
 
 init();
