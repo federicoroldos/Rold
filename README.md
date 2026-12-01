@@ -2,7 +2,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.png">
-  <img src=".github/assets/banner-light.png" alt="Rold: your new tab is an AI agent" width="100%">
+  <img src=".github/assets/banner-light.png" alt="Rold: an AI agent in your browser" width="100%">
 </picture>
 
 <br>
@@ -79,7 +79,7 @@ The same chat next to whatever page you're on: the toolbar button or **Ctrl+Shif
 <table>
   <tr>
     <td width="32%" valign="top"><img src=".github/assets/sidepanel.png" alt="The side panel summarizing the page next to it."></td>
-    <td width="68%" valign="top"><img src=".github/assets/settings.png" alt="Settings: the memories the agent saved about you, which you can edit or delete."></td>
+    <td width="68%" valign="top"><img src=".github/assets/settings.png" alt="Settings: your instructions for every chat and the facts Rold knows about you, which you can edit or delete."></td>
   </tr>
 </table>
 
