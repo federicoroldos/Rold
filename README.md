@@ -23,64 +23,48 @@ An AI chat on every new tab that is also a browsing agent, for Chrome, Edge, Bra
 ## Features
 
 ### 🧭 An agent that uses your browser
-Ask for something and it does the steps: searches, reads pages, opens tabs, clicks buttons, fills in forms, moves sliders and presses keys. It answers a page's pop-up questions (*"Are you sure?"*, a prompt for a name) and follows links that open in a new tab. You see every step as it happens. The tabs it opens go into their own purple **Rold** tab group, so they never get mixed up with yours.
-
-It keeps going until the job is done (up to 100 steps): it plans longer tasks as a checklist you can follow, does several steps at once on a page, splits research between helpers working in parallel, and checks its own work before it answers. Long tasks don't run out of room: old page reads are cleared as it goes, and it remembers what it did in earlier turns of the chat.
-
-It's quick about it: it reads several pages at once, moves on from a site that doesn't answer within 12 seconds, reuses a page it already read in the chat, and shows how long each step took.
+Ask for something and it does the steps: searches, reads pages, opens tabs, clicks, types and fills in forms, and you see each step as it happens. Longer tasks get a checklist, and it reads several pages at once. The tabs it opens go into their own **Rold** tab group.
 
 ### 🛒 Prices from where you are
-It works out your country from your time zone, so searches, stores and prices match where you live. It reads store results pages instead of guessing from search snippets, opens Mercado Libre straight in a tab, and keeps prices in the currency the store shows unless you ask for a conversion.
+It works out your country from your time zone, so stores, prices and currencies match where you live.
 
 ### 🗺️ Knows popular sites
-Built-in guides for Gmail, Outlook, Google Calendar, Docs, Drive and Maps, GitHub, Slack, Notion, Jira, Linear, Trello, Amazon, YouTube, LinkedIn, X, Reddit, WhatsApp Web and Discord tell it the fastest way to get things done there, like direct links that skip menus.
+Built-in guides for Gmail, Outlook, Google Calendar, Docs, Drive, Maps, GitHub, Slack, Notion, Jira, Linear, Trello, Amazon, YouTube, LinkedIn, X, Reddit, WhatsApp Web and Discord.
 
 ### ✉️ Drafts, visuals and files
-- Emails, messages, posts and calendar events come back as cards you can copy, or open straight in Gmail, Outlook, X or Google Calendar.
-- It can draw charts, diagrams and small interactive widgets right in the answer. They run in a locked-down frame with no internet access. (In Firefox they're drawn without scripts, so they can't be interactive.)
-- Attach files and images to a message (📎, paste or drag and drop). It can also save what it makes as a file, or download one for you.
+Emails, posts and events come back as cards you can copy or open in Gmail, Outlook, X or Google Calendar. It draws charts and diagrams in the answer, reads the files you attach, and saves what it makes as a file.
 
 ### 🖱️ Sees and uses any page
-With **Computer use** on (Settings → Agent), it takes screenshots of tabs and uses a real mouse and keyboard, so it works with anything on screen: canvas apps, maps, editors, drag and drop. On an unfamiliar page it starts with a labeled screenshot that boxes and numbers every control, including icon-only buttons and color swatches, so it knows what it's looking at and what each thing does. It works in background tabs without switching away from what you're doing. While it does, the browser shows a *"started debugging this browser"* bar, which goes away when the task ends; clicking **Cancel** on it stops screen control. With models that can't see images, it falls back to reading the page.
-
-Computer use needs a Chromium browser. Firefox doesn't give extensions a way to do it, so there Rold uses the page's elements instead (clicking, typing and reading still work).
-
-Even without Computer use (and in Firefox), a model that sees images can look at the tab in front, so it reads charts, dashboards and scanned PDFs too. Long tables that load rows as you scroll are read to the end, and content inside frames and PDFs shown in a page is read with the rest.
+With **Computer use** on (Settings → Agent, Chromium only), it takes screenshots and uses a real mouse and keyboard, so canvas apps, maps and drag and drop work too. Models that see images also read charts, dashboards and scanned PDFs, and it reads long tables, frames and PDFs inside pages.
 
 ### 🧑‍🏫 Shows you how
-Ask *"how do I…?"* or *"guide me"* and it doesn't do it for you: it rings the button or field on your own page with a short note and waits. When you click it (or fill it in), it looks at the new screen and points at the next step, until you're done. **Stop guiding** ends it, and so does sending any message.
+Ask *"how do I…?"* and it points at each button or field on your page, one step at a time, instead of doing it for you.
 
 ### 🛡️ You decide how much it can do
-The pill under the chat box sets the permission mode:
 
 | Mode | What the agent can do |
 | :-- | :-- |
 | **Read only** | Search and read pages and tabs. No clicking or typing. |
-| **Guard** *(default)* | Everything, but it stops and asks before anything important: sending, buying, deleting, publishing, booking. |
+| **Guard** *(default)* | Everything, but it asks before sending, buying, deleting, publishing or booking. |
 | **Full access** | Everything, without asking. |
 
 Password and card fields are always off-limits.
 
 ### 💬 Talk to it while it works
-- **Steer:** type while it's working and the message reaches it right away, so you can correct it mid-task.
-- **Queue:** or have your messages wait and run as soon as it finishes.
-- **⏸ Pause** to take over the browser yourself, then **Resume**.
-- If it really needs a choice from you, it asks a quick question in the chat with buttons to answer.
-- If a site wants you to sign in or solve a CAPTCHA, it does everything else and tells you what's left for you.
-- Tasks keep running when you switch tabs or open another chat. If one needs your approval, the chat gets a badge and you get a notification.
+Type while it works to correct it, or queue messages for when it finishes. **⏸ Pause** lets you take over the browser. Tasks keep running in the background and notify you when they need your approval.
 
 ### 🧠 Instructions and facts
-**Settings → Instructions and Facts** is where you tell Rold how to answer and work (*"be brief, answer in Spanish, sort options from best to worst"*); it follows them in every chat. It also learns facts about you (where you live, how you like answers, who's who) and uses them in every chat. The same section lists every fact so you can add, edit or delete them. Turn off *Let Rold learn facts on its own* and it saves only what you ask it to remember. It can also look through your browsing history, your bookmarks and recently closed tabs if you turn those on, and remember the pages it read so it can find them again later. Tell it what something means on a site or an internal system (*"BLQ-CRED here means a credit hold; Accounts releases it"*) and it keeps that as a note for that site, which comes up whenever you're there.
+Tell it how to answer in **Settings → Instructions and Facts**, and it follows that in every chat. It remembers facts about you and notes about the sites you use, and you can edit or delete each one.
 
 <p align="center">
   <img src=".github/assets/settings.png" alt="Settings: your instructions for every chat and the facts Rold knows about you, which you can edit or delete." width="100%">
 </p>
 
 ### ⏰ Routines
-Tasks that run on their own: every few minutes, daily, on weekdays, weekly, or once at a set time (*"remind me in 20 minutes"*). They run in the background and send a notification with the result. A routine can start a new chat each time or keep adding to an existing one, and you can ask the agent to set one up for you. **Routines** in the sidebar lists them, with their recent runs, and lets you add, run, pause, edit or delete one.
+Tasks that run on their own, once or on a schedule, and notify you with the result. You can ask it to set one up.
 
 ### 🔗 Share a chat
-**Share** (top right of a chat) saves the chat as one web page that opens in any browser, on a phone or a computer, so you can send it to someone who doesn't use Rold. A preview shows exactly what's in it. Screenshots, your attachments and the agent's individual steps are left out unless you add them back. It names the models that answered and marks where you switched models. The page has no tracking and can't load anything from the internet.
+**Share** saves a chat as one web page anyone can open, with no tracking.
 
 <a id="installation"></a>
 
@@ -106,7 +90,15 @@ To update, open **Settings → Updates** and click **Check for updates**, then *
 
 To update, **Settings → Updates** downloads the new zip; load it the same way.
 
-A temporary add-on stays until Firefox restarts. To keep Rold installed for good, install it from Firefox Add-ons once it's listed there, or, in Firefox Developer Edition or Nightly, set `xpinstall.signatures.required` to `false` in `about:config` and install the zip from `about:addons` (⚙ → **Install Add-on From File…**).
+A temporary add-on stays until Firefox restarts.
+
+<details>
+<summary>Keep it installed</summary>
+<br>
+
+In Firefox Developer Edition or Nightly, set `xpinstall.signatures.required` to `false` in `about:config`, then install the zip from `about:addons` (⚙ → **Install Add-on From File…**). Or wait until Rold is listed on Firefox Add-ons.
+
+</details>
 
 To build both zips from the source, run `store/build.ps1` (they land in `dist/`).
 
@@ -118,9 +110,7 @@ To build both zips from the source, run `store/build.ps1` (they land in `dist/`)
 | **OpenCode Go** | Subscription | Key from your [OpenCode Go](https://opencode.ai/console/go) subscription | Everything in Go, including its free models |
 | **ChatGPT** | Subscription | Sign in with a paid ChatGPT account (Plus, Pro, Business…). No API key | The GPT models your plan offers in Codex |
 
-Zen's free models (the ones ending in `-free`, and `big-pickle`) only work inside OpenCode's own app, so Rold doesn't list them. ChatGPT sign-in uses the same login as OpenAI's Codex CLI, so usage counts toward your plan's Codex limits. Web search goes through DuckDuckGo, falling back to Bing, with every account.
-
-Models load as soon as you paste a key or sign in. Under the chat box you can switch provider and model, and set the thinking effort for models that have it. **Auto** (the default) picks a level for each message: less for quick questions and guide steps, more for ones that need reasoning.
+ChatGPT usage counts toward your plan's Codex limits. Under the chat box you switch provider, model and thinking effort.
 
 > [!NOTE]
 > Claude models are used through OpenCode Zen or OpenCode Go. Anthropic accounts and OpenAI API keys aren't supported.
