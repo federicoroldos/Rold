@@ -9,6 +9,9 @@ Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $root = Split-Path -Parent $PSScriptRoot
 $manifestText = Get-Content (Join-Path $root 'manifest.json') -Raw -Encoding UTF8
 $version = ($manifestText | ConvertFrom-Json).version
+# The Chrome Web Store refuses a manifest description over 132 characters.
+$description = ($manifestText | ConvertFrom-Json).description
+if ($description.Length -gt 132) { throw "manifest.json description is $($description.Length) characters; the Chrome Web Store allows 132." }
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
 
