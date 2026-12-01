@@ -2477,7 +2477,7 @@ export const TOOLS = [
     kind: 'todo',
     silent: true,
     description:
-      'Show the user a checklist for a multi-step task (3 or more steps) and keep it current. Send the whole list every time, with each item\'s status. Mark an item in_progress when you start it and done when it is verified; use blocked (with the reason in the text) for anything you could not finish. Skip it for quick questions.',
+      'Show the user a checklist for a multi-step task (3 or more steps) and keep it current. Send the whole list every time, with each item\'s status. Mark an item in_progress when you start it and done when it is verified; use blocked (with the reason in the text) for anything you could not finish. Skip it for quick questions and for follow-ups in a chat already under way.',
     parameters: obj(
       {
         todos: {
