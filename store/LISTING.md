@@ -44,8 +44,8 @@ The Chrome Web Store and Edge ask for one per permission. Firefox doesn't ask, a
 
 | Permission | Justification |
 | :-- | :-- |
-| `storage` | Saves the user's settings, API keys, chats, memories and routines locally in the browser profile. |
-| `unlimitedStorage` | Chat history and memories can exceed the default 10 MB local storage quota over time. |
+| `storage` | Saves the user's settings, API keys, chats, instructions, facts and routines locally in the browser profile. |
+| `unlimitedStorage` | Chat history and saved facts can exceed the default 10 MB local storage quota over time. |
 | `tabs` | Lists the open tabs and reads their titles and URLs, so the assistant can tell which page the user means. Also opens, switches and closes the tabs the agent works in, and opens OpenAI's sign-in page when the user signs in with ChatGPT, reading the sign-in result from that tab's address. |
 | `activeTab` | Captures the visible area of a browser-internal page (for example the extensions page) after the user invokes Rold on that tab, because the browser blocks direct access to those pages. |
 | `scripting` | Reads the text of a page, and clicks or types on it, when the user asks the assistant to read that page or act on it. When the user asks how to do something, it highlights the next button or field on their page and notices when they use it, to show the following step. |
@@ -58,8 +58,8 @@ The Chrome Web Store and Edge ask for one per permission. Firefox doesn't ask, a
 | `notifications` | Tells the user when a routine finishes, or when a running task needs their approval. |
 | `debugger` (Chromium only) | Computer use, which the user can turn off in Settings. While a task runs, the debugger takes screenshots of the agent's tab and sends real mouse and keyboard input, so the agent can use interfaces the DOM can't reach: canvas apps, maps, editors, drag and drop. It attaches only during a task the user started, the browser shows its debugging bar the whole time, and it detaches when the task ends. |
 | `downloads` | Saves files the user asks the assistant to make (for example a table as a CSV) into a "Rold" folder in Downloads, and downloads a file from a link when the user asks for it. |
-| `bookmarks` (optional) | Requested only when the user turns on "Bookmarks" in Settings, so the assistant can find and add bookmarks when asked. |
-| `sessions` (optional) | Requested only when the user turns on "Recently closed tabs" in Settings, so the assistant can find and reopen a tab the user closed. |
+| `bookmarks` (optional) | Requested only when the user turns on "Search on bookmarks" in Settings, so the assistant can find and add bookmarks when asked. |
+| `sessions` (optional) | Requested only when the user turns on "Find and reopen closed tabs" in Settings, so the assistant can find and reopen a tab the user closed. |
 | `history` (optional) | Requested only when the user turns on "Use browsing history" in Settings, so the assistant can find pages the user visited before. |
 | Host permission `<all_urls>` | The user can ask the agent to read or act on any website they choose. Pages are read only for tasks the user starts, or for routines they created. It also captures the visible area of the tab in front when a page shows something that isn't text (a chart, a scanned PDF) that the assistant needs to see. The user can list sites Rold must never read in Settings > Privacy. |
 
@@ -71,7 +71,7 @@ No. All code ships in the package. The extension calls the AI provider's API ove
 
 Chrome and Edge ask which kinds of data the extension handles. Check these:
 
-- **Personally identifiable information:** the user's messages and memories can contain it.
+- **Personally identifiable information:** the user's messages, instructions and facts can contain it.
 - **Authentication information:** the user's own API key, which is sent only to OpenCode, or their ChatGPT sign-in token, which is sent only to OpenAI.
 - **Personal communications:** pages the user asks the agent to read, such as email, can contain them.
 - **Web history:** only when "Use browsing history" is on.
@@ -107,12 +107,13 @@ Ask a question and it searches the web, reads the best sources and answers with 
 • You choose the permission level: Read only, Guard (it asks before sending, buying, deleting or publishing), or Full access. It never types passwords or card numbers.
 • Talk to it while it works: steer it mid-task, queue follow-ups, or pause and take over.
 • Tasks keep running when you switch tabs or chats, and you get a notification when one needs your approval.
-• Memory: it remembers what matters about you, and you can see, edit and delete every memory.
+• Instructions and facts: tell it once how to answer and work, and it follows that in every chat. It learns facts about you as it goes, and you can see, edit and delete every one.
 • Routines: scheduled tasks, like a morning news summary or a price check, that run in the background and notify you. Manage them from Routines in the sidebar.
 • Side panel (Ctrl+Shift+Y) next to any page, so "summarize this" just works. Or right-click → Ask Rold.
 • Share a chat as a single web page that anyone can open in a browser, even without Rold. You see a preview first, and screenshots and attachments stay out unless you add them.
+• Excluded sites: list the sites it must never read or act on, like your bank.
 
-Private by design: your keys, chats and memories stay in your browser. Requests go directly to OpenCode or OpenAI, and there are no analytics or tracking.
+Private by design: your keys, chats and facts stay in your browser. Requests go directly to OpenCode or OpenAI, and there are no analytics or tracking.
 
 Open source (MIT): https://github.com/federicoroldos/Rold
 ```
@@ -130,12 +131,13 @@ Ask a question and it searches the web, reads the best sources and answers with 
 • You choose the permission level: Read only, Guard (it asks before sending, buying, deleting or publishing), or Full access. It never types passwords or card numbers.
 • Talk to it while it works: steer it mid-task, queue follow-ups, or pause and take over.
 • Tasks keep running when you switch tabs or chats, and you get a notification when one needs your approval.
-• Memory: it remembers what matters about you, and you can see, edit and delete every memory.
+• Instructions and facts: tell it once how to answer and work, and it follows that in every chat. It learns facts about you as it goes, and you can see, edit and delete every one.
 • Routines: scheduled tasks, like a morning news summary or a price check, that run in the background and notify you. Manage them from Routines in the sidebar.
 • Sidebar (Alt+Shift+Y) next to any page, so "summarize this" just works. Or right-click → Ask Rold.
 • Share a chat as a single web page that anyone can open in a browser, even without Rold. You see a preview first, and screenshots and attachments stay out unless you add them.
+• Excluded sites: list the sites it must never read or act on, like your bank.
 
-Private by design: your keys, chats and memories stay in your browser. Requests go directly to OpenCode or OpenAI, and there are no analytics or tracking.
+Private by design: your keys, chats and facts stay in your browser. Requests go directly to OpenCode or OpenAI, and there are no analytics or tracking.
 
 Open source (MIT): https://github.com/federicoroldos/Rold
 ```
@@ -144,7 +146,7 @@ Open source (MIT): https://github.com/federicoroldos/Rold
 
 | Field | File |
 | :-- | :-- |
-| Store icon (Chrome: 128 × 128) | `icons/icon128.png` |
+| Store icon (Chrome: 128 × 128) | `store/images/icon-128.png` (a copy of `icons/icon128.png`) |
 | Extension logo (Edge: 300 × 300) | `store/images/logo-300.png` |
 | Small promotional tile (440 × 280) | `store/images/tile-small-440x280.png` |
 | Large promotional tile / marquee (1400 × 560) | `store/images/tile-large-1400x560.png` |
