@@ -27,6 +27,11 @@ Ask for something and it does the steps: searches, reads pages, opens tabs, clic
 
 It keeps going until the job is done (up to 100 steps): it plans longer tasks as a checklist you can follow, does several steps at once on a page, splits research between helpers working in parallel, and checks its own work before it answers. Long tasks don't run out of room: old page reads are cleared as it goes, and it remembers what it did in earlier turns of the chat.
 
+It's quick about it: it reads several pages at once, moves on from a site that doesn't answer within 12 seconds, reuses a page it already read in the chat, and shows how long each step took.
+
+### 🛒 Prices from where you are
+It works out your country from your time zone, so searches, stores and prices match where you live. It reads store results pages instead of guessing from search snippets, opens Mercado Libre straight in a tab, and keeps prices in the currency the store shows unless you ask for a conversion.
+
 ### 🗺️ Knows popular sites
 Built-in guides for Gmail, Outlook, Google Calendar, Docs, Drive and Maps, GitHub, Slack, Notion, Jira, Linear, Trello, Amazon, YouTube, LinkedIn, X, Reddit, WhatsApp Web and Discord tell it the fastest way to get things done there, like direct links that skip menus.
 
@@ -73,9 +78,6 @@ Tasks that run on their own: every few minutes, daily, on weekdays, weekly, or o
 ### 🔗 Share a chat
 **Share** (top right of a chat) saves the chat as one web page that opens in any browser, on a phone or a computer, so you can send it to someone who doesn't use Rold. A preview shows exactly what's in it. Screenshots, your attachments and the agent's individual steps are left out unless you add them back. It names the models that answered and marks where you switched models. The page has no tracking and can't load anything from the internet.
 
-### 🪟 Side panel
-The same chat next to whatever page you're on: the toolbar button or **Ctrl+Shift+Y** opens it (in Firefox it's the sidebar, **Alt+Shift+Y**). It knows which page you're looking at and reads it as soon as you send, so *"summarize this"* or *"why can't I invoice this order?"* gets answered fast. You can also right-click any page or selection → **Ask Rold**.
-
 <table>
   <tr>
     <td width="32%" valign="top"><img src=".github/assets/sidepanel.png" alt="The side panel summarizing the page next to it."></td>
@@ -97,13 +99,15 @@ Download the zip for your browser from the [latest release](../../releases/lates
 4. Open a new tab. If the browser asks about the changed new tab page, choose **Keep changes** (or **Keep it**).
 5. Settings opens by itself: paste an OpenCode key or sign in with ChatGPT, then pick a model.
 
-To update, extract the new version over the old folder and click **↻** on Rold in the extensions page.
+To update, open **Settings → Updates** and click **Check for updates**, then **Install**: Rold downloads the new version, writes it into its folder (you pick the folder once) and reloads. Or extract the new version over the old folder and click **↻** on Rold in the extensions page. If you cloned the repo, use `git pull` instead.
 
 ### Firefox (142 or later)
 
 1. Open `about:debugging#/runtime/this-firefox` and click **Load Temporary Add-on…**.
 2. Pick `Rold-<version>-firefox.zip` (or the `manifest.json` inside it, once extracted).
 3. Open a new tab, then follow step 5 above.
+
+To update, **Settings → Updates** downloads the new zip; load it the same way.
 
 A temporary add-on stays until Firefox restarts. To keep Rold installed for good, install it from Firefox Add-ons once it's listed there, or, in Firefox Developer Edition or Nightly, set `xpinstall.signatures.required` to `false` in `about:config` and install the zip from `about:addons` (⚙ → **Install Add-on From File…**).
 
@@ -183,6 +187,10 @@ js/runner.js          runs a routine and saves its chat
 js/routines.js        schedule math
 js/storage.js         settings, chats, memories, routines
 js/share.js           turns a chat into one shareable web page
+js/place.js           the user's country from the time zone
+js/skills.js          built-in guides for popular sites
+js/update.js          Settings → Updates: checks GitHub and installs new versions
+js/oauth.js           ChatGPT sign-in
 js/compat.js          what differs between Chromium browsers and Firefox
 js/markdown.js        safe markdown renderer
 js/page.js            scripts run inside web pages: element snapshot, clicks, typing, highlights
@@ -202,7 +210,7 @@ npm install
 OPENCODE_API_KEY=... node e2e/run.mjs
 ```
 
-`MODELS=a,b` compares models, `BROWSER=firefox` runs them in Firefox, and a test list (`node e2e/run.mjs guide-follow,grid-all-rows`) runs only those. See the top of `tests/e2e/run.mjs` for the rest.
+`MODELS=a,b` compares models, `BROWSER=firefox` runs them in Firefox, `WEB=1` adds everyday tasks on real websites, and a test list (`node e2e/run.mjs guide-follow,grid-all-rows`) runs only those. See the top of `tests/e2e/run.mjs` for the rest.
 
 </details>
 
