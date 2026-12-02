@@ -1,0 +1,110 @@
+// Real chats with the user's own Rold setup (provider, sign-in, model, effort), copied from their
+// browser profile into a test profile that loads this folder's Rold. Nothing is sent to the user's
+// running browser. The copied sign-in isn't refreshed here (OpenAI rotates refresh tokens, which
+// would sign the real browser out): if the access token is near expiry the run stops.
+//
+//   SRC="%LOCALAPPDATA%/Microsoft/Edge/User Data/Default/Local Extension Settings/<id>" \
+//   PROFILE=<test profile dir> node e2e/live.mjs "question" ["question 2" ...]
+// Env: BROWSER (msedge.exe), EFFORT (high), MODEL (keep the user's), OUT (json file),
+// HEADFUL=1, TZ_EMU, TIMING=1, READ_ONLY=1.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const puppeteer = (await import('puppeteer-core')).default;
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const EXT = path.resolve(HERE, '../..');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const exe = process.env.BROWSER || [process.env['PROGRAMFILES(X86)'], process.env.PROGRAMFILES].map((p) => `${p}/Microsoft/Edge/Application/msedge.exe`).find((p) => fs.existsSync(p));
+const PROFILE = process.env.PROFILE;
+const SRC = process.env.SRC;
+const EFFORT = process.env.EFFORT || 'high';
+const TIMEOUT = 8 * 60 * 1000;
+if (!PROFILE) { console.error('Set PROFILE'); process.exit(2); }
+
+const launch = () => puppeteer.launch({
+  executablePath: exe, headless: process.env.HEADFUL ? false : 'new', userDataDir: PROFILE,
+  ignoreDefaultArgs: ['--disable-extensions', '--enable-automation', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding'],
+  args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, '--no-first-run', '--window-size=1280,900',
+    ...(process.env.HEADFUL ? [] : ['--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0'])],
+  defaultViewport: null,
+});
+const swOf = (b) => b.waitForTarget((t) => t.type() === 'service_worker' && /background\.js$/.test(t.url()), { timeout: 20000 });
+
+let browser = await launch();
+let swT = await swOf(browser);
+const id = new URL(swT.url()).host;
+const dest = path.join(PROFILE, 'Default', 'Local Extension Settings', id);
+if (SRC && !fs.existsSync(path.join(PROFILE, '.copied'))) {
+  await browser.close();
+  fs.rmSync(dest, { recursive: true, force: true });
+  fs.mkdirSync(dest, { recursive: true });
+  for (const f of fs.readdirSync(SRC)) if (f !== 'LOCK') fs.copyFileSync(path.join(SRC, f), path.join(dest, f));
+  fs.writeFileSync(path.join(PROFILE, '.copied'), new Date().toISOString());
+  browser = await launch();
+  swT = await swOf(browser);
+}
+const sw = await swT.worker();
+const run = (fn, ...a) => sw.evaluate(fn, ...a);
+const base = `chrome-extension://${id}`;
+const results = [];
+let previousPermission;
+try {
+  const info = await run(async (effort, model, readOnly) => {
+    const { settings: s } = await chrome.storage.local.get('settings');
+    const p = s.providers?.[s.provider] || {};
+    if (model) p.model = model;
+    // This copy never refreshes the sign-in: OpenAI rotates refresh tokens, so a refresh here would
+    // sign the user's real browser out. Without it, an expired token just fails the run.
+    if (p.oauth) p.oauth.refresh = '';
+    const previousPermission = s.permission;
+    if (readOnly) s.permission = 'read';
+    s.effortByModel = { ...(s.effortByModel || {}), [`${s.provider}:${p.model}`]: effort };
+    await chrome.storage.local.set({ settings: s });
+    return { provider: s.provider, model: p.model, effort, hoursLeft: p.oauth?.expires ? Math.round((p.oauth.expires - Date.now()) / 36e5) : null, permission: s.permission, previousPermission };
+  }, EFFORT, process.env.MODEL || '', !!process.env.READ_ONLY);
+  ({ previousPermission } = info);
+  console.log('setup', JSON.stringify(info));
+  if (info.hoursLeft != null && info.hoursLeft < 1) throw new Error('The copied ChatGPT sign-in is about to expire; not refreshing it here.');
+  for (const q of process.argv.slice(2)) {
+    const chat = await browser.newPage();
+    const timeline = [];
+    if (process.env.TIMING) chat.on('console', (msg) => {
+      const prefix = 'rold:timing ';
+      if (msg.text().startsWith(prefix)) timeline.push(JSON.parse(msg.text().slice(prefix.length)));
+    });
+    if (process.env.TZ_EMU) await chat.emulateTimezone(process.env.TZ_EMU);
+    await chat.goto(`${base}/newtab.html${process.env.TIMING ? '#timing' : ''}`, { waitUntil: 'load' });
+    await chat.waitForSelector('#input');
+    await run(() => chrome.storage.local.set({ chats: {} }));
+    await chat.reload({ waitUntil: 'load' });
+    await chat.waitForSelector('#input');
+    await sleep(800);
+    const started = Date.now();
+    await chat.click('#input');
+    await chat.type('#input', q);
+    await chat.keyboard.press('Enter');
+    let msg = null;
+    while (Date.now() - started < TIMEOUT) {
+      await sleep(3000);
+      const { chats = {} } = await run(() => chrome.storage.local.get('chats'));
+      const c = Object.values(chats).sort((a, b) => b.updated - a.updated)[0];
+      const done = (c?.messages || []).filter((m) => m.role === 'assistant' && m.status === 'done' && (m.text || m.error));
+      if (done.length && !c.messages.at(-1).status?.startsWith('run')) { msg = done[0]; break; }
+    }
+    const seconds = Math.round((msg?.doneAt && msg.ts ? msg.doneAt - msg.ts : Date.now() - started) / 100) / 10;
+    const log = msg?.log || [];
+    const r = { q, seconds, answer: msg ? msg.error ? 'ERROR: ' + msg.error : msg.text : '(timeout)', tools: log.map((e) => `${e.error ? '✗' : ''}${e.name}(${String(typeof e.args === 'string' ? e.args : JSON.stringify(e.args || {})).slice(0, 160)}) → ${String(e.detail || '').slice(0, 60)}`), log, ...(process.env.TIMING ? { timeline, sources: msg?.sources, steps: msg?.steps } : {}) };
+    results.push(r);
+    console.log(`\n===== ${seconds}s Q: ${q}\n${r.tools.join('\n')}\n---\n${r.answer}`);
+    if (process.env.TIMING) console.log('timeline', JSON.stringify(timeline));
+    if (/sign.in.+expir|sign in to ChatGPT again|^401:/.test(msg?.error || '')) break;
+    await chat.close().catch(() => {});
+  }
+} finally {
+  if (process.env.OUT) fs.writeFileSync(process.env.OUT, JSON.stringify(results, null, 2));
+  if (process.env.READ_ONLY && previousPermission) await run(async (permission) => {
+    const { settings } = await chrome.storage.local.get('settings');
+    await chrome.storage.local.set({ settings: { ...settings, permission } });
+  }, previousPermission);
+  await browser.close().catch(() => {});
+}

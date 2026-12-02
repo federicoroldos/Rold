@@ -183,13 +183,20 @@ export async function getReads() {
   return Array.isArray(reads) ? reads : [];
 }
 
+// Parallel page reads share the same log, including reads from different extension tabs.
+const withReadsLock = (write) => globalThis.navigator?.locks
+  ? navigator.locks.request('rold-past-reads', write)
+  : write();
+
 export async function addRead({ url, title, text }) {
   if (!url || !/^https?:/.test(url)) return;
-  const list = (await getReads()).filter((r) => r.url !== url);
-  list.push({ url, title: String(title || '').slice(0, 200), excerpt: String(text || '').replace(/\s+/g, ' ').slice(0, 600), ts: Date.now() });
-  await chrome.storage.local.set({ reads: list.slice(-MAX_READS) });
+  await withReadsLock(async () => {
+    const list = (await getReads()).filter((r) => r.url !== url);
+    list.push({ url, title: String(title || '').slice(0, 200), excerpt: String(text || '').replace(/\s+/g, ' ').slice(0, 600), ts: Date.now() });
+    await chrome.storage.local.set({ reads: list.slice(-MAX_READS) });
+  });
 }
 
 export async function clearReads() {
-  await chrome.storage.local.set({ reads: [] });
+  await withReadsLock(() => chrome.storage.local.set({ reads: [] }));
 }

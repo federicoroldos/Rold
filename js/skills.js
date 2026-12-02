@@ -184,8 +184,18 @@ export const SKILLS = [
     keywords: /\bamazon\b/i,
     body: `- Use the user's regional store (amazon.com, amazon.es, amazon.co.uk…). Search: /s?k=<query>. A product: /dp/<ASIN>. Orders: /gp/css/order-history. Cart: /gp/cart/view.html.
 - Listing pages show price, rating and review count. Check the product page for the seller, delivery date and "Other sellers" before recommending.
+- Pages are read from the user's country: outside the US, amazon.com shows a price (in local currency, e.g. "UYU 7,340") only for items that ship there; the rest say "See options" or "No featured offers". That isn't "no price" or "unavailable". In Latin America, read the same search on Tiendamia (tiendamia.com.uy/search/amazon/<words+joined+by+plus>, .com.ar, .com.pe…), which lists the same Amazon products with USD prices for buyers there, and say which source each price came from.
 - "Buy Now" places an order in one click. Never click it, and never place an order, unless the user explicitly asked you to buy that exact item at that price.
 - Adding to cart is fine when asked; checkout and payment steps are always consequential.`,
+  },
+  {
+    name: 'tiendamia',
+    title: 'Tiendamia',
+    description: 'Amazon, eBay and China products with prices for buyers in Latin America (Uruguay, Argentina, Peru…).',
+    hosts: /(^|\.)tiendamia\.(com|com\.[a-z]{2})$/,
+    keywords: /\btienda ?mia\b/i,
+    body: `- Search: https://tiendamia.com.uy/search/amazon/<words+joined+by+plus> (also /search/ebay/ and /search/china/; use the user's country site). read_url of it lists about 30 products with their price in "U$S" (US dollars). Work from that list.
+- A product page that says out of stock or unavailable is only that one listing: the same product usually has other listings (other sellers, bundles, renewed) in the search with prices. Read the search before saying something has no price, and say which listing (new, renewed, bundle) each price is for.`,
   },
   {
     name: 'mercadolibre',
@@ -194,11 +204,15 @@ export const SKILLS = [
     hosts: /(^|\.)mercado(libre|livre)\.(com|cl|com\.[a-z]{2})$/,
     keywords: /\bmercado ?li[bv]re\b|\bmeli\b/i,
     body: `- Use the user's country site: mercadolibre.com.uy, .com.ar, .com.mx, .cl, .com.co, .com.pe, mercadolivre.com.br and so on.
-- Search: https://listado.mercadolibre.com.<country>/<words-joined-by-hyphens>, e.g. listado.mercadolibre.com.uy/iphone-14-128gb. One read_url of it gives about 50 results with title, price and shipping: compare prices from that page instead of opening listings one by one. Go straight to this URL rather than web searching for listings first; for several angles (14 inch, ultralight) read a few search URLs together.
-- If a search page comes back nearly empty (a "Continuar" page), read_url it once more. Don't switch to opening individual listings.
-- Sort by lowest price by adding _OrderId_PRICE_NoIndex_True to the end of the search URL, e.g. listado.mercadolibre.com.uy/iphone-14-128gb_OrderId_PRICE_NoIndex_True.
-- Prices show "US$" for dollars or "$" for the local currency; keep each as shown. Results mix new, used and refurbished items, and accessories (cases, screen protectors) for the same product: skip those when comparing.
-- A /p/ product page compares sellers of the same product; open one only when the user needs the seller, stock or warranty.`,
+- Search: https://listado.mercadolibre.com.<country>/<words-joined-by-hyphens>, e.g. listado.mercadolibre.com.uy/iphone-14-128gb. read_url of it returns the results as a list (about 50 per page): title, price with its currency, condition, seller, shipping and the listing's link, then the page's filters with their links. Compare and recommend from that list instead of opening listings one by one. Go straight to these URLs rather than web searching for listings first; for several angles read a few search URLs together in one turn (for thin and light laptops, say: the general search plus model lines known for it, like zenbook, yoga slim, thinkpad x1 / t14s, latitude 7, swift go, macbook air, xps).
+- Search words match loosely: "notebook-32gb" also lists 16 GB machines and 4 GB Chromebooks with 32 GB of storage. Check every listing's title against the user's requirements before recommending it, and to narrow exactly, read_url the filter links the read gives (RAM capacity, condition, screen size, brand, processor line).
+- The site also adds filters by itself from the search words (a plain "macbook-air" search gets "Core i5" and shows only old Intel models). When the read says it did, and the user didn't ask for that filter, read the link it gives without it before answering.
+- Price caps: the site's price filter works in the local currency only (_PriceRange_0UYU-48000UYU); dollars in that filter are read as local currency, so never put USD there. To cap a budget, use the price links the read lists, or compare the prices yourself.
+- Prices: the list says USD (US dollars, "US$" on the site) or the local currency (UYU, ARS…, "$" on the site). Both appear on the same page, and a local price also shows "≈ USD", converted at Mercado Libre's own rate (given once at the top). Compare and check budgets with those figures rather than the raw numbers (UYU 16.938 is about USD 400, more than a USD 399 listing), and don't look up an exchange rate elsewhere.
+- Keep the site's default order (most relevant) to find good options; sort by lowest price (_OrderId_PRICE_NoIndex_True at the end of the URL) only when the user wants the cheapest, since it brings accessories and parts first.
+- Results mix new, used, refurbished (Reacondicionado) and open-box (Caja abierta) items, sponsored listings and accessories or parts for the same product: say which condition each pick is, and skip accessories and parts.
+- If a read says the page came back without listings, read_url it once more (it loads again). If it says Mercado Libre showed a security check, don't retry the site: tell the user, and use other sources.
+- A /p/ product page compares sellers of the same product; open one only when the user needs the seller, stock, warranty or a spec the title doesn't give (weight, say), at most two or three.`,
   },
   {
     name: 'outlook',

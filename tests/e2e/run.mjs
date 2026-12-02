@@ -153,7 +153,9 @@ async function launchChromium(profile) {
     executablePath: findBrowser(),
     headless: process.env.HEADFUL ? false : 'new',
     userDataDir: profile,
-    ignoreDefaultArgs: ['--disable-extensions', '--enable-automation'],
+    // Puppeteer turns off background-tab throttling by default; a real browser doesn't, and Rold
+    // reads pages in background tabs, so keep it on (it hid Mercado Libre reads coming back empty).
+    ignoreDefaultArgs: ['--disable-extensions', '--enable-automation', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding'],
     args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, '--no-first-run', '--window-size=1280,900',
       // Many sites turn away a browser that calls itself HeadlessChrome.
       ...(process.env.HEADFUL ? [] : ['--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36'])],

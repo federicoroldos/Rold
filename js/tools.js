@@ -3,7 +3,7 @@
 
 import { getMemories, saveMemories, saveRoutine, getRoutines, deleteRoutine, getReads, addRead } from './storage.js';
 import { normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
-import { snapshotPage, describeEl, clickEl, typeEl, pressKeyEl, scrollEl, runInPage, drawMarks, armDialogs, takeDialogs, pointToEl, clearPoint, collectList } from './page.js';
+import { snapshotPage, describeEl, clickEl, typeEl, pressKeyEl, scrollEl, runInPage, drawMarks, armDialogs, takeDialogs, pointToEl, clearPoint, collectList, settleDom } from './page.js';
 import { SKILLS, getSkill, skillText } from './skills.js';
 import { BROWSER, INTERNAL_URL, browserName } from './compat.js';
 import { loadPdf, pdfReading, pdfFind, isPdfUrl, pdfPageImages } from './pdf.js';
@@ -45,6 +45,12 @@ export async function addToAgentGroup(tabId, ctx) {
 }
 
 let lastAgentTabId = null; // the tab the agent opened most recently (see targetTab)
+// Tabs the agent opened in the background that nobody has looked at yet. A new background tab
+// counts as accessed when it's created, so without this "the page the user looked at last" could
+// be a search or read_url tab running at the same moment instead of the user's page.
+const unseenAgentTabs = new Set();
+chrome.tabs?.onActivated?.addListener(({ tabId }) => unseenAgentTabs.delete(tabId));
+chrome.tabs?.onRemoved?.addListener((tabId) => unseenAgentTabs.delete(tabId));
 
 // Tabs that stay open after the task: ones opened for the user, and ones with text typed into
 // them (a draft, a form for the user to review), which must never be lost to the cleanup.
@@ -73,6 +79,7 @@ export async function closeAgentTabs(run) {
 async function openAgentTab(url, ctx, active = false, remember = true) {
   if (active && ctx?.run) ctx.run.lastAgentFocus = Date.now();
   const tab = await chrome.tabs.create({ url, active });
+  if (!active) unseenAgentTabs.add(tab.id);
   if (remember) lastAgentTabId = tab.id;
   await addToAgentGroup(tab.id, ctx);
   return tab;
@@ -123,7 +130,11 @@ const CRUCIAL = /\b(send|submit|post|publish|tweet|reply|comment|pay|buy|purchas
 
 // Clicks that only stage something (a cart, a wishlist) never need approval on their own.
 const HARMLESS = /^\s*(add to (cart|bag|basket|trolley|wishlist|wish list|favorites|favourites)|añadir al carrito|agregar al carrito|añadir a la cesta|añadir a favoritos)(?![a-z])/i;
-const crucialClick = (d) => !d.search && !HARMLESS.test(d.label || '') && (d.submit || CRUCIAL.test(d.label));
+const crucialClick = (d) => !HARMLESS.test(d.label || '') && (CRUCIAL.test(d.label) || (d.submit && !d.search));
+
+// Enter clicks buttons too, including a button whose label sounds like both a search and a save.
+const crucialEnter = (d) => (!d.search && (d.multiline || d.submit || d.tag === 'input')) ||
+  ((d.submit || d.tag === 'button') && crucialClick(d));
 
 // The same action approved a moment ago (a "Delete" and then the page's own "Delete" confirm
 // dialog) is one decision: the second identical request passes once without asking again.
@@ -158,18 +169,77 @@ const CONSEQUENTIAL = {
 // Injected / shared page functions (must be self-contained: they are serialized
 // by chrome.scripting.executeScript).
 
-function readPage(maxLen, docArg, selector) {
+function readPage(maxLen, docArg, selector, start, part) {
   const doc = docArg || document;
   const live = !docArg;
+  const CONSENT = '#onetrust-consent-sdk, #CybotCookiebannerDialog, #didomi-host, #usercentrics-root, #cmpbox, #qc-cmp2-container, .fc-consent-root, [id^="sp_message_container"], [id*="cookie-banner" i], [class*="cookie-banner" i], [id*="cookie-consent" i], [class*="cookie-consent" i], [id*="cookiebanner" i], [class*="cookiebanner" i], [role="dialog"][aria-label*="cookie" i], [role="dialog"][aria-label*="consent" i]';
   const title = (doc.title || '').trim();
   const url = live ? location.href : '';
+  // A long page is cut. For read_url (part given, or a fetched page) it's read in parts: pages "2"
+  // gives the next one, cut at a line break. On the user's tab (read_tab) the cut says where to read
+  // on with start=, and lists the sections further down with their positions: the answer to "what
+  // does this say about the economy?" is usually in a section past the cut, which find= only shows
+  // in snippets.
+  const from = Math.max(0, Math.floor(Number(start) || 0));
+  const cut = (t, limit, box) => {
+    const total = t.length;
+    if (part || !live) {
+      if (total <= limit) return t;
+      const next = (a) => {
+        const end = a + limit;
+        const nl = t.lastIndexOf('\n', end);
+        return end >= total ? total : nl > a + limit * 0.8 ? nl : end;
+      };
+      let a = 0;
+      for (let i = 1; i < (part || 1) && a < total; i++) a = next(a);
+      const b = next(a);
+      const range = `characters ${a + 1}-${b} of ${total}`;
+      return (a ? `[Part ${part}: ${range}.]\n\n` : '') + t.slice(a, b).trim()
+        + (b < total ? `\n\n[Truncated: ${range}.${part ? ` Read the rest with read_url pages "${part + 1}".` : ''}]` : '');
+    }
+    if (!from && total <= limit) return t;
+    let end = Math.min(total, from + limit);
+    const nl = t.lastIndexOf('\n', end);
+    if (end < total && nl > from + limit * 0.8) end = nl;
+    let out = (from ? `[Characters ${from.toLocaleString('en-US')}-${end.toLocaleString('en-US')} of ${total.toLocaleString('en-US')}.]\n\n` : '') + t.slice(from, end);
+    if (end >= total) return out;
+    const later = [];
+    let at = 0;
+    let size = 0;
+    for (const h of box.querySelectorAll('h1, h2, h3')) {
+      const name = (h.innerText || '').replace(/\s+/g, ' ').trim();
+      const i = name ? t.indexOf(name, at) : -1;
+      if (i < 0) continue;
+      at = i + name.length;
+      if (i < end || later.length >= 60 || (size += name.length + 20) > 2500) continue;
+      later.push(`${name.replace(/[¶#]$/, '')} (start=${i})`);
+    }
+    // A long table past the cut is easier to get whole with all_rows.
+    let table = '';
+    const big = [...box.querySelectorAll('table')].filter((x) => !x.matches('.infobox, .navbox, .sidebar, .vertical-navbox') && !x.closest('nav, aside')).sort((a, b) => b.rows.length - a.rows.length)[0];
+    if (big && big.rows.length >= 40) {
+      let sel = big.id ? `#${CSS.escape(big.id)}` : [...big.classList].map((c) => `table.${CSS.escape(c)}`).find((s) => doc.querySelectorAll(s).length === 1);
+      if (!sel) {
+        const marked = (value) => `table[data-rold-table="${CSS.escape(value)}"]`;
+        let value = big.getAttribute('data-rold-table');
+        // Keep the hint valid when another read needs to mark a different table on the same page.
+        if (!value || doc.querySelectorAll(marked(value)).length !== 1) {
+          value = crypto.getRandomValues(new Uint32Array(4)).join('-');
+          big.setAttribute('data-rold-table', value);
+        }
+        sel = marked(value);
+      }
+      table = ` For its table of ${big.rows.length} rows, read_tab all_rows=true selector="${sel}" gives every row, one per line.`;
+    }
+    return out + `\n\n[Cut at character ${end.toLocaleString('en-US')} of ${total.toLocaleString('en-US')}. To read on, call read_tab with start=${end}${later.length ? ', or at a section further down: ' + later.join(' · ') : ''}. Several starts can be read in one turn. For one detail, find= is quicker.${table}]`;
+  };
   let missed = '';
   if (selector) {
     let el = null;
     try { el = doc.querySelector(selector); } catch {}
     if (el) {
       const t = (el.innerText || el.textContent || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
-      return { title, url, text: t.length > maxLen ? t.slice(0, maxLen) + '\n\n[truncated, ' + t.length + ' characters total]' : t };
+      return { title, url, text: cut(t, maxLen, el) };
     }
     // A guessed selector that misses shouldn't cost another call: read the whole page instead.
     missed = '[Nothing matches the selector ' + selector + ', so this is the whole page.]\n\n';
@@ -177,9 +247,167 @@ function readPage(maxLen, docArg, selector) {
   const main = doc.querySelector('article, main, [role="main"]');
   const root = main && (main.textContent || '').trim().length > 400 ? main : doc.body;
   if (!root) return { title, url, text: '' };
+  // Prices with the cents in a superscript (U$S 1.135<sup>83</sup>) flatten to "1.13583", a
+  // hundred times the price. Put a decimal mark before such cents while the text is read.
+  const markCents = (el) => {
+    const added = [];
+    const en = /^en/i.test(doc.documentElement?.lang || '');
+    const sups = el.querySelectorAll('sup, [class*="cents" i]');
+    for (let i = 0; i < sups.length && i < 500; i++) {
+      const s = sups[i];
+      if (s.firstElementChild || !/^\d{2}$/.test((s.textContent || '').trim())) continue;
+      let p = s;
+      while (p && p !== el && !p.previousSibling) p = p.parentNode;
+      const before = (p && p !== el ? p.previousSibling.textContent || '' : '').trimEnd();
+      if (!/\d$/.test(before)) continue;
+      const mark = /\d,\d{3}$/.test(before) ? '.' : /\d\.\d{3}$/.test(before) ? ',' : en ? '.' : ',';
+      const t = doc.createTextNode(mark);
+      s.insertBefore(t, s.firstChild);
+      added.push(t);
+    }
+    return added;
+  };
+  // Tables and definition lists come out one row per line: "Weight | 162 g | 190 g", "Weight: 190 g".
+  // Read cell by cell they lose which value belongs to which column (two phones side by side, a
+  // spec sheet's models) and glue labels to values ("Release dateJanuary 30", a benchmark name
+  // into its score). Spanned cells are repeated so every row keeps its columns lined up.
+  const TABLE_SEL = 'table, [role="table"], [role="grid"], [role="treegrid"]';
+  const oneLine = (s) => s.split('\n').map((l) => l.replace(/[ \t ]+/g, ' ').replace(/^(#+|-) /, '').trim()).filter(Boolean)
+    .reduce((a, l) => (a ? a + (/^[,.;)]/.test(l) ? '' : /[:;,(]$/.test(a) ? ' ' : '; ') + l : l), '');
+  const flat = (el, cellText) => {
+    if (el.tagName === 'DL') {
+      const out = [];
+      const items = el.querySelectorAll(':scope > dt, :scope > dd, :scope > div > dt, :scope > div > dd');
+      if (!items.length) return '';
+      for (const c of items) {
+        const t = oneLine(cellText(c));
+        if (c.tagName === 'DT' || !out.length) out.push({ k: c.tagName === 'DT' ? t : '', v: c.tagName === 'DT' ? [] : [t] });
+        else out[out.length - 1].v.push(t);
+      }
+      const lines = out.map(({ k, v }) => [k.replace(/:$/, ''), v.filter(Boolean).join('; ')].filter(Boolean).join(': '));
+      return lines.some((l) => l.length > 800) ? '' : lines.filter(Boolean).join('\n');
+    }
+    const aria = el.tagName !== 'TABLE';
+    if (!aria && /^(presentation|none)$/.test(el.getAttribute('role') || '')) return '';
+    const own = (e) => e.closest(TABLE_SEL) === el;
+    const rows = aria ? [...el.querySelectorAll('[role="row"]')].filter(own) : [...el.rows];
+    if (!rows.length || rows.length > 1500) return '';
+    const grid = [];
+    for (let r = 0; r < rows.length; r++) {
+      const cells = aria
+        ? [...rows[r].querySelectorAll('[role="cell"], [role="gridcell"], [role="columnheader"], [role="rowheader"]')].filter((c) => c.closest('[role="row"]') === rows[r])
+        : [...rows[r].cells];
+      grid[r] = grid[r] || [];
+      let col = 0;
+      for (const c of cells) {
+        while (grid[r][col] !== undefined) col++;
+        const t = oneLine(cellText(c));
+        if (t.length > 1500 && !aria) return ''; // a layout table holding the page: read it as blocks
+        const rs = Math.min(Number(aria ? c.getAttribute('aria-rowspan') : c.rowSpan) || 1, rows.length - r, 100);
+        const cs = Math.min(Number(aria ? c.getAttribute('aria-colspan') : c.colSpan) || 1, 30);
+        // A long value spread over several columns (one spec shared by every model) is said once,
+        // and so is a row label spread over the first columns ("Weight | Weight | 2.8 lb").
+        const label = c.tagName === 'TH' || /^(row|column)header$/.test(c.getAttribute('role') || '');
+        for (let i = 0; i < rs; i++) for (let j = 0; j < cs; j++) (grid[r + i] = grid[r + i] || [])[col + j] = j && (t.length > 40 || (label && col + j < 3)) ? null : t;
+        col += cs;
+      }
+    }
+    if (grid.every((row) => row.length < 2)) return '';
+    return grid.map((row) => {
+      const cells = Array.from(row, (t) => t ?? '').filter((t, i) => row[i] !== null);
+      while (cells.length && !cells[cells.length - 1]) cells.pop();
+      // A full-width row (a section title spanning every column) once, not once per column.
+      return cells.every((t) => t === cells[0]) ? cells[0] || '' : cells.join(' | ');
+    }).filter(Boolean).join('\n');
+  };
+  // Tab panels and collapsed sections (a spec sheet's 13-inch / 15-inch tabs, "All specs" folded
+  // away): which tab a panel belongs to, so two models' specs don't read as one list.
+  const controlled = new Set();
+  doc.querySelectorAll('[role="tab"][aria-controls], [aria-expanded][aria-controls]').forEach((t) => {
+    for (const id of (t.getAttribute('aria-controls') || '').split(/\s+/)) if (id) controlled.add(id);
+  });
+  // A panel with content, not a menu folded away (those are mostly links).
+  const isPanel = (p) => {
+    if (p.getAttribute('role') !== 'tabpanel' && !(p.id && controlled.has(p.id))) return false;
+    if (p.matches('[role="menu"], [role="listbox"], [role="dialog"], [role="navigation"]') || p.closest('nav, header, footer, [role="navigation"], [role="banner"]')) return false;
+    // Carousel slides are marked as tab panels too: with no tab, no name and no tab list near, it's a slide.
+    if (p.matches('.swiper-slide, .slick-slide, [aria-roledescription="slide"]')) return false;
+    if (!controlled.has(p.id) && !p.getAttribute('aria-labelledby') && !p.getAttribute('aria-label')) {
+      let near = false;
+      for (let a = p.parentElement, n = 0; a && n < 3 && !near; a = a.parentElement, n++) near = !!a.querySelector(':scope > [role="tablist"], :scope > * > [role="tablist"]');
+      if (!near) return false;
+    }
+    const all = (p.textContent || '').replace(/\s+/g, '').length;
+    let links = 0;
+    for (const a of p.querySelectorAll('a')) links += (a.textContent || '').replace(/\s+/g, '').length;
+    return all >= 40 && links < all * 0.5;
+  };
+  const panelName = (p) => {
+    const by = (p.getAttribute('aria-labelledby') || '').trim();
+    const named = by.split(/\s+/).map((id) => doc.getElementById(id)?.textContent.trim()).filter(Boolean).join(' ');
+    let tab = null;
+    try { tab = p.id && doc.querySelector(`[aria-controls~="${CSS.escape(p.id)}"]`); } catch {}
+    return (named || (/\s/.test(by) ? by : '') || p.getAttribute('aria-label') || tab?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  };
+  // Text of a detached element (a fetched page, a hidden panel): headings, list items, blocks.
+  const BLOCK = /^(P|DIV|SECTION|ARTICLE|LI|UL|OL|TR|TABLE|PRE|BLOCKQUOTE|BR|HR|DT|DD|DL|FIGCAPTION|FIGURE|HEADER|MAIN|H[1-6])$/;
+  // Line breaks in the HTML source are just spaces (except in <pre>): kept, they put every cell and
+  // link of a pretty-printed page on a line of its own. Code keeps its indentation (Python depends
+  // on it): leading spaces are held as \u0001 until the whitespace clean-up has run.
+  const staticText = (node, tables = true) => {
+    const parts = [];
+    (function walk(n) {
+      for (const c of n.childNodes) {
+        if (c.nodeType === 3) parts.push(c.nodeValue.replace(/\s+/g, ' '));
+        else if (c.nodeType === 1) {
+          const tag = c.tagName;
+          if (tag === 'PRE') {
+            parts.push('\n' + c.textContent.replace(/\t/g, '  ').replace(/^ +/gm, (m) => '\u0001'.repeat(m.length)).replace(/ +$/gm, '') + '\n');
+            continue;
+          }
+          if (tables && (tag === 'DL' || c.matches(TABLE_SEL)) && !c.querySelector(TABLE_SEL)) {
+            const t = flat(c, (x) => staticText(x, false));
+            if (t) { parts.push('\n' + t + '\n'); continue; }
+          }
+          if (tables && c.getAttribute('role') === 'tabpanel' && isPanel(c)) {
+            const name = panelName(c);
+            if (name) parts.push(`\n\n[Tab: ${name}]\n`);
+          }
+          if (/^H[1-6]$/.test(tag)) parts.push('\n\n' + '#'.repeat(+tag[1]) + ' ');
+          else if (tag === 'LI') parts.push('\n- ');
+          else if (BLOCK.test(tag)) parts.push('\n');
+          walk(c);
+          if (BLOCK.test(tag)) parts.push('\n');
+        }
+      }
+    })(node);
+    return parts.join('');
+  };
   let text;
+  let hiddenText = '';
   if (live && root.innerText) {
+    // The marks are taken out again in the same task, so the page never shows them.
+    let marks = [];
+    try { marks = markCents(root); } catch {}
+    // Folded <details> sections (a support site's "Power Specifications", an FAQ) hold their text
+    // but innerText skips it. Show them for this one read, without opening them (no toggle events).
+    try {
+      if (root.querySelector('details:not([open])')) {
+        const st = doc.createElement('style');
+        st.textContent = 'details:not([open])::details-content{content-visibility:visible !important;display:block !important;height:auto !important}';
+        (doc.head || doc.documentElement).appendChild(st);
+        marks.push(st);
+      }
+    } catch {}
     text = root.innerText;
+    // A cookie/consent banner (OneTrust, Didomi, Cookiebot, a site's own) is read ahead of the
+    // article when it sits in the body: take its text out.
+    try {
+      for (const b of doc.querySelectorAll(CONSENT)) {
+        const t = (b.innerText || '').trim();
+        if (t.length > 40 && t.length < 4000) text = text.replace(t, '');
+      }
+    } catch {}
     // innerText skips shadow DOM (web components: Reddit, YouTube, many design systems). If the
     // page has shadow roots, walk them too and keep whichever reading has more.
     let hosts = 0;
@@ -209,40 +437,109 @@ function readPage(maxLen, docArg, selector) {
       const deep = out.join('');
       if (deep.replace(/\s+/g, '').length > text.replace(/\s+/g, '').length * 1.1 + 100) text = deep;
     }
+    // Tables and definition lists as rows (see flat): each one's on-screen text is swapped for its
+    // rows. Only the innermost ones: a layout table around the page stays as it reads.
+    try {
+      const lists = root.querySelectorAll(`${TABLE_SEL}, dl`);
+      let cells = 0;
+      for (let i = 0; i < lists.length && i < 150 && cells < 6000; i++) {
+        const el = lists[i];
+        if (el.querySelector(TABLE_SEL)) continue;
+        const raw = (el.innerText || '').trim();
+        const at = raw ? text.indexOf(raw) : -1;
+        if (at < 0) continue;
+        cells += el.querySelectorAll('td, th, [role="cell"], [role="gridcell"], dd').length;
+        const t = flat(el, (c) => c.innerText || '');
+        if (t) text = text.slice(0, at) + t + text.slice(at + raw.length);
+      }
+      // Tabs not selected and sections folded away aren't on screen, so innerText leaves them
+      // out: add their text after the page's (see below), named, so a spec sheet's other model
+      // or its folded "All specs" isn't lost.
+      const added = [];
+      const seen = new Set();
+      for (const p of root.querySelectorAll('[role="tabpanel"], [id]')) {
+        if (hiddenText.length > 6000) break;
+        if (!isPanel(p) || !p.checkVisibility || p.checkVisibility() || added.some((a) => a.contains(p))) continue;
+        const copy = p.cloneNode(true);
+        copy.querySelectorAll('script,style,noscript,svg,canvas,iframe,template').forEach((e) => e.remove());
+        const t = staticText(copy).replace(/[ \t ]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+        if (t.length < 40 || seen.has(t)) continue;
+        seen.add(t);
+        added.push(p);
+        const name = panelName(p);
+        hiddenText += `\n\n[Not on screen: ${name ? `the “${name}” tab or section` : 'a hidden tab or folded section'}, as the page holds it]\n${t.slice(0, 6000 - hiddenText.length)}`;
+      }
+    } catch {}
+    marks.forEach((t) => t.remove());
   } else {
     const clone = root.cloneNode(true);
+    // Blogger sites (*.googleblog.com: Chrome Releases, the Google blogs) keep a post's body in a
+    // <script type="text/template"> that their scripts draw: as fetched, the post would be empty.
+    clone.querySelectorAll('.post-content > script[type="text/template"], [itemprop="articleBody"] > script[type="text/template"]').forEach((s) => {
+      const div = doc.createElement('div');
+      div.innerHTML = s.textContent;
+      s.replaceWith(div);
+    });
     clone
-      .querySelectorAll('script,style,noscript,svg,canvas,iframe,template,nav,footer,aside,form,[aria-hidden="true"],[hidden]')
+      .querySelectorAll('script,style,noscript,svg,canvas,iframe,template,nav,footer,aside,form,sup.reference,.navbox,.vertical-navbox,.sidebar,' + CONSENT)
       .forEach((e) => e.remove());
-    const BLOCK = /^(P|DIV|SECTION|ARTICLE|LI|UL|OL|TR|TABLE|PRE|BLOCKQUOTE|BR|HR|DT|DD|DL|FIGCAPTION|FIGURE|HEADER|MAIN|H[1-6])$/;
-    const parts = [];
-    (function walk(n) {
-      for (const c of n.childNodes) {
-        if (c.nodeType === 3) parts.push(c.nodeValue);
-        else if (c.nodeType === 1) {
-          const tag = c.tagName;
-          if (/^H[1-6]$/.test(tag)) parts.push('\n\n' + '#'.repeat(+tag[1]) + ' ');
-          else if (tag === 'LI') parts.push('\n- ');
-          else if (BLOCK.test(tag)) parts.push('\n');
-          walk(c);
-          if (BLOCK.test(tag)) parts.push('\n');
-        }
-      }
-    })(clone);
-    text = parts.join('');
+    // Language pickers (Wikipedia's ~200 "other languages" links, a site's country editions) are a
+    // long list that says nothing and pushes the article out of the reading.
+    const langs = new Map();
+    clone.querySelectorAll('a[hreflang]').forEach((a) => { const l = a.closest('ul, ol'); if (l) langs.set(l, (langs.get(l) || 0) + 1); });
+    for (const [l, n] of langs) if (n >= 5 && n * 2 >= l.querySelectorAll('a').length) l.remove();
+    // A site header that is mostly links (a mega menu of every product line) is navigation, not content.
+    clone.querySelectorAll('header, [role="banner"]').forEach((h) => {
+      const all = (h.textContent || '').replace(/\s+/g, '').length;
+      if (all < 200 || h.querySelector('h1')) return;
+      let links = 0;
+      for (const a of h.querySelectorAll('a')) links += (a.textContent || '').replace(/\s+/g, '').length;
+      if (links > all * 0.6) h.remove();
+    });
+    // Hidden bits go too (sort keys, tooltips, duplicates for small screens), except the panels of
+    // tabs and folded sections: a spec sheet's other tabs are content, only not selected yet.
+    // A big block hidden only by an inline style may be the page waiting for its scripts: kept.
+    clone.querySelectorAll('[aria-hidden="true"], [hidden], [style*="display:none" i], [style*="display: none" i]').forEach((e) => {
+      if (isPanel(e)) return;
+      if (!e.matches('[hidden], [aria-hidden="true"]') && (e.textContent || '').length > 300) return;
+      e.remove();
+    });
+    try { markCents(clone); } catch {}
+    text = staticText(clone);
   }
   text = text
+    .replace(/(\S)\t+(?=\S)/g, '$1 | ') // innerText puts a tab between table cells
+    // A rolling number (like an odometer widget) is one digit per line, 0-9 over and over.
+    .replace(/(?:^|\n)(?:[0-9.,]\n){10,}[0-9.,]?(?=\n|$)/g, (run) => (new Set(run.split('\n')).size < run.split('\n').length * 0.6 ? '\n' : run))
     .replace(/[ \t ]+/g, ' ')
+    // Keep empty cells between values so the values stay under their own headings.
+    .replace(/( \| ?)+(?=\n|$)/g, '')
     .replace(/ *\n */g, '\n')
+    .replace(/^[-–•·|]+$/gm, '') // lone dashes where a page's icons and separators were
     .replace(/\n{3,}/g, '\n\n')
-    .trim();
+    // A list item whose text sits in its own block ("-" alone, then the line) is one line.
+    .replace(/^- ?\n+(?=[^\s-])/gm, '- ')
+    // The same for a heading whose text sits in its own block.
+    .replace(/^(#{1,6}) ?\n+(?=[^\s#])/gm, '$1 ')
+    .replace(/\n\n(?=- )/g, '\n') // a list is one line per item, not one per two
+    .trim()
+    .replace(/\u0001/g, ' ');
   const total = text.length;
   // Store and marketplace results (dozens of prices) get twice the room, so one read covers the
   // whole results page instead of cutting it halfway and sending the agent into each listing.
-  const prices = (text.slice(0, maxLen * 2).match(/(?:\$U|[$€£]|\b(?:USD|UYU|ARS|MXN|CLP|COP|PEN|BRL|EUR|GBP)\b)\s?\d/g) || []).length;
+  const prices = (text.slice(from, from + maxLen * 2).match(/(?:\$U|[$€£]|\b(?:USD|UYU|ARS|MXN|CLP|COP|PEN|BRL|EUR|GBP)\b)\s?\d/g) || []).length;
   const limit = prices >= 20 ? maxLen * 2 : maxLen;
-  if (total > limit) text = text.slice(0, limit) + `\n\n[truncated, ${total} characters total]`;
-  if (!live) return { title, url, text: missed + text };
+  text = cut(text, limit, root);
+  if (!from && (part || 1) <= 1) text += hiddenText;
+  const normalized = (value) => value.replace(/\s+/g, ' ').trim().toLowerCase();
+  const plain = normalized(text);
+  const priceLabel = /[$€£¥]\s*\d|\b(?:price|precio|cash only|card only|only with|solo con|installments?|cuotas?|discount|descuento|label|etiqueta)\b/i;
+  const imageLabels = !from && !missed && Array.from(root.querySelectorAll('img[alt], img[title], [role="img"][aria-label]')).some((img) => {
+    if (img.closest('[hidden], [aria-hidden="true"], nav, footer') || (live && img.checkVisibility && !img.checkVisibility())) return false;
+    const label = normalized(img.getAttribute('alt') || img.getAttribute('aria-label') || img.getAttribute('title') || '');
+    return priceLabel.test(label) && !plain.includes(label);
+  });
+  if (!live) return { title, url, text: missed + text, imageLabels };
   // For read_tab: the frame's size (to skip hidden frames), whether this is a PDF viewer, and
   // PDFs shown inside the page (an invoice in an <embed>, a report in an <iframe>).
   const embeds = [];
@@ -283,7 +580,7 @@ function readPage(maxLen, docArg, selector) {
     }
   }
   return {
-    title, url, text: missed + text,
+    title, url, text: missed + text, imageLabels,
     w: innerWidth, h: innerHeight,
     pdf: doc.contentType === 'application/pdf',
     embeds: [...new Set(embeds)].slice(0, 3),
@@ -313,14 +610,20 @@ function findText(query, selector) {
       let el = n.parentElement;
       if (!el || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(el.tagName)) continue;
       const unit = (e) => /^(TR|LI|ARTICLE|DT|DD|P|H[1-6])$/.test(e.tagName) || /^(row|listitem|article)$/.test(e.getAttribute('role') || '');
+      // A link or bold word inside a long paragraph climbs to its paragraph: stopping at the link
+      // gave bare "national football team" hits and hid the paragraph from later matches.
+      const inline = (e) => /^inline/.test(getComputedStyle(e).display);
       while (el && el !== root && el.parentElement && !(fits(norm(inner(el))) && (unit(el) || inner(el).trim().length >= 60))) {
-        if (fits(norm(inner(el))) && inner(el.parentElement).length > 1500) break; // don't swallow a whole list
+        if (fits(norm(inner(el))) && !inline(el) && inner(el.parentElement).length > 1500) break; // don't swallow a whole list
         el = el.parentElement;
       }
       if (!el || !fits(norm(inner(el))) || seen.has(el)) continue;
       if ([...seen].some((s) => s.contains(el) || el.contains(s))) continue;
       seen.add(el);
-      out.push(inner(el).replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim().slice(0, 700));
+      // A long paragraph is cut around the match, not at its start, so the match is in the passage.
+      const t = inner(el).replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
+      const at = Math.max(0, norm(t).indexOf(first) - 250);
+      out.push(t.length <= 700 ? t : (at ? '…' : '') + t.slice(at, at + 700) + (at + 700 < t.length ? '…' : ''));
     }
     return out;
   };
@@ -371,6 +674,12 @@ async function injectAt(tabId, frameId, func, args = []) {
 const AD_FRAME = /doubleclick|googlesyndication|adservice|amazon-adsystem|adnxs|criteo|taboola|outbrain|recaptcha|hcaptcha|challenges\.cloudflare/i;
 const MAX_VIEW = 16000;
 const indentOf = (d) => '  '.repeat(Math.min(d, 8));
+// What a page that changed a lot shows: the items in view, with no area header left holding nothing.
+function inView(items) {
+  let keep = items.filter((i) => !/ \(offscreen\)$/.test(i.t));
+  for (let pass = 0; pass < 3; pass++) keep = keep.filter((i, j) => i.id || !/:$/.test(i.t) || (keep[j + 1] && keep[j + 1].d > i.d));
+  return keep;
+}
 const fmtItems = (items, prefix) => items.map((i) => `${indentOf(i.d)}${i.id ? `[${prefix}${i.id}] ` : ''}${i.t}`).join('\n');
 
 // A structured view of a tab: headings, areas, dialogs and interactive elements with ids,
@@ -386,6 +695,9 @@ async function pageView(tabId, opts = {}) {
   const top = results.find((r) => r.frameId === 0)?.result || results[0]?.result;
   if (!top) throw new Error('Could not read this page.');
   if (top.error) return { error: top.error, url: '', title: '' };
+  // A look at one part of the page doesn't update what actions are compared with: take that
+  // whole-page baseline now, so the next click reports only what it changed.
+  if (opts.selector && !opts.diff) await chrome.scripting.executeScript({ target: { tabId }, func: snapshotPage, args: [{}] }).catch(() => {});
   const frames = results
     .filter((r) => r.frameId !== 0 && r.result?.items?.length && !AD_FRAME.test(r.result.url || '') && !isBlockedUrl(r.result.url))
     .slice(0, 6);
@@ -402,7 +714,12 @@ async function pageView(tabId, opts = {}) {
     if (!added.length && !removed && !frameAdds.length) {
       body = 'No visible change on the page. If you expected one, the action may not have worked: check with get_page_elements or a screenshot.';
     } else if (added.length > 80) {
-      body = `The page changed a lot (${added.length} new or changed items, ${removed} gone). Current view:\n${fmtItems(top.items, '')}`;
+      // A dialog the action just opened is what matters: its lines alone, the page behind it by count.
+      const dlg = top.dlgN && top.changes.dlgNew ? top.dlgN : 0;
+      body = `The page changed a lot (${added.length} new or changed items, ${removed} gone). ${dlg ? 'The dialog:' : 'Current view:'}\n${fmtItems(dlg ? top.items.slice(0, dlg) : inView(top.items), '')}`;
+      const hidden = dlg ? 0 : top.items.length - inView(top.items).length;
+      if (hidden > 0) body += `\n[${hidden} more items offscreen: call get_page_elements.]`;
+      if (dlg) body += `\n[${top.items.length - dlg} elements behind it not listed: call get_page_elements.]`;
     } else {
       body = `Page changes: ${added.length} new or changed, ${removed} gone.${added.length ? '\n' + fmtItems(added, '') : ''}`;
       for (const f of frameAdds) body += `\nIn frame f${f.frameId}:\n${fmtItems(f.result.changes.added, `f${f.frameId}:`)}`;
@@ -422,14 +739,45 @@ async function pageView(tabId, opts = {}) {
   return { text, url: top.url, title: top.title, count, changed };
 }
 
-// Waits for the page to settle after an action, then reports what changed.
+// Waits until a tab has loaded and its content has stopped changing (see settleDom), up to max ms.
+// A navigation that starts meanwhile replaces the page under the script: then it waits for the new
+// one. Returns true if the page went quiet in time.
+async function settle(tabId, quiet, max) {
+  const end = Date.now() + max;
+  for (let i = 0; i < 3 && Date.now() < end; i++) {
+    const t = await chrome.tabs.get(tabId).catch(() => null);
+    if (!t) return true;
+    if (t.status === 'loading') await waitForTab(tabId, Math.max(500, end - Date.now()));
+    const left = end - Date.now();
+    if (left < 100) return false;
+    try {
+      const [r] = await withTimeout(chrome.scripting.executeScript({ target: { tabId }, func: settleDom, args: [quiet, left] }), left + 1500, 'settle');
+      if (r?.result) return !!r.result.quiet;
+    } catch {}
+    await sleep(150);
+  }
+  return false;
+}
+
+// Waits for the page to settle after an action, then reports what changed. ms is the longest a
+// page that just navigated or keeps loading results gets before the report.
 async function afterPageAction(tabId, ms = 900) {
-  await sleep(ms);
-  await waitForTab(tabId, 10000);
+  await sleep(Math.min(ms, 300));
+  const calm = await settle(tabId, 450, ms + 3000);
   const t = await chrome.tabs.get(tabId);
   let view = null;
   try { view = await pageView(tabId, { diff: true }); } catch {}
-  return { tab: t, text: `Tab id=${t.id} is now: ${t.title} (${t.url})${view?.text ? '\n' + view.text : ''}` };
+  // A tab in the background draws a menu or dialog late (its animations wait for a frame): when
+  // nothing changed yet, look again a few times before saying "no visible change".
+  const url0 = t.url;
+  for (let i = 0; i < 3 && view && view.text.includes("No visible change on the page"); i++) {
+    await sleep(700);
+    const now = await chrome.tabs.get(tabId).catch(() => null);
+    if (!now || now.url !== url0) break;
+    try { view = await pageView(tabId, { diff: true }); } catch { break; }
+  }
+  const busy = calm ? '' : '\n(The page was still changing when this was taken: results may still be loading. If something is missing, wait and call get_page_elements.)';
+  return { tab: t, text: `Tab id=${t.id} is now: ${t.title} (${t.url})${busy}${view?.text ? '\n' + view.text : ''}` };
 }
 
 function bingResultsInPage(limit) {
@@ -497,7 +845,8 @@ function waitForTab(tabId, timeout = 20000) {
 }
 
 async function targetTab(tabId) {
-  if (tabId != null && tabId !== '') {
+  // Models that fill in every parameter send 0 (or -1) for "no tab": that's the current tab too.
+  if (tabId != null && tabId !== '' && Number(tabId) > 0) {
     try {
       return await chrome.tabs.get(Number(tabId));
     } catch {
@@ -514,11 +863,11 @@ async function targetTab(tabId) {
   }
   // Otherwise the web page the user looked at last, not Rold's own page.
   if (own) {
-    const recent = (await chrome.tabs.query({})).filter((t) => isWebUrl(t.url)).sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
+    const recent = (await chrome.tabs.query({})).filter((t) => isWebUrl(t.url) && !unseenAgentTabs.has(t.id)).sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
     if (recent) return recent;
   }
   if (active) return active;
-  const tabs = (await chrome.tabs.query({})).filter((t) => isWebUrl(t.url));
+  const tabs = (await chrome.tabs.query({})).filter((t) => isWebUrl(t.url) && !unseenAgentTabs.has(t.id));
   tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
   if (!tabs.length) throw new Error('There is no open web page tab.');
   return tabs[0];
@@ -538,10 +887,16 @@ async function inject(tabId, func, args = []) {
 // Waits until the page's text is there and has stopped growing. Shops and news sites keep
 // loading images, ads and trackers long after the text is on screen, so waiting for the
 // tab to finish loading can take many seconds longer than reading needs.
-async function waitForText(tabId, ctx, timeout = 20000) {
+// On a store that answers in a tab (Mercado Libre), a few hundred steady characters aren't
+// enough: a first visit shows a shell (the header, "Enviar a …") or a stop page that reloads by
+// itself into the results a few seconds later. There the page counts as loaded once prices or
+// result cards are on it, the site says nothing matched, or it shows a security check.
+async function waitForText(tabId, ctx, timeout = 20000, needPrices = false) {
   const start = Date.now();
   let last = -1;
   let steady = 0;
+  let botSince = 0;
+  let lastCount = 0;
   while (Date.now() - start < timeout) {
     await sleep(300);
     if (ctx?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -549,22 +904,54 @@ async function waitForText(tabId, ctx, timeout = 20000) {
     if (!t) return;
     if (isBlockedUrl(t.url)) return; // reading it reports the block
     if (!isWebUrl(t.url)) continue;
-    let n = -1;
+    if (wallUrl(t.url)) return; // a security check: reading it reports it
+    const store = needPrices && !wantsTab(t.url);
+    let p = null;
     try {
       const [r] = await withTimeout(chrome.scripting.executeScript({
         target: { tabId },
-        func: () => (document.readyState === 'loading' ? -1 : (document.body?.innerText || '').length),
+        func: pageProgress,
+        args: [store ? { empty: STORE_EMPTY.source, price: STORE_PRICE.source } : null],
       }), 2000, 'probe');
-      n = r?.result ?? -1;
+      p = r?.result || null;
     } catch {}
+    // A captcha frame that is all the page shows for several seconds (Datadome on Reuters, El Pais)
+    // won't pass by itself: don't wait out the whole timeout.
+    if (p?.bot) { botSince ||= Date.now(); if (Date.now() - botSince > 5000) return 'bot'; } else botSince = 0;
+    const n = p ? p.n : -1;
     const done = t.status === 'complete';
     if (n >= 0 && Math.abs(n - last) <= n * 0.02) steady++;
     else steady = 0;
     last = n;
+    if (store && p && n >= 0) {
+      // Checkout totals and tracking scripts need not settle before a store search is readable.
+      // Give scripts a chance to draw results, or finish as soon as an empty search is explicit.
+      if (p.empty || (p.prices > 0 && p.prices === lastCount)) return;
+      lastCount = p.prices;
+      if (Date.now() - start < Math.min(timeout, 7000)) continue;
+    }
+    if (wantsTab(t.url) && p && !(p.prices || p.cards || p.empty) && Date.now() - start < Math.min(timeout, 15000)) continue;
     // Plenty of text: one steady look once loaded, about a second while still loading.
+    // Some text: two steady looks once loaded (a shell often fills in right after "complete").
     // Little text (an app still drawing, an error page): about a second after it has loaded.
-    if (steady >= (n >= 300 ? (done ? 1 : 3) : done ? 3 : Infinity)) return;
+    if (steady >= (n >= 3000 ? (done ? 1 : 3) : n >= 300 ? (done ? 2 : 4) : done ? 3 : Infinity)) return;
   }
+}
+
+// What waitForText looks at in the page. Self-contained: injected with chrome.scripting.
+function pageProgress(store) {
+  if (document.readyState === 'loading') return { n: -1 };
+  const text = document.body?.innerText || '';
+  const storeText = store && (document.querySelector('main,[role="main"]')?.innerText || text).slice(0, 40000);
+  return {
+    n: text.length,
+    bot: text.length < 300 && !!document.querySelector('iframe[title*="captcha" i], iframe[title*="security check" i]'),
+    prices: store ? (storeText.match(new RegExp(store.price, 'g')) || []).length
+      : (text.slice(0, 40000).match(/(?:US\$|U\$S|\$U|R\$|[$€£])\s?\d|\b(?:USD|UYU|ARS|MXN|CLP|COP|PEN|BRL|EUR|GBP)\s?\d/g) || []).length,
+    cards: document.querySelectorAll('.poly-card, .ui-search-result__wrapper, .ui-pdp-price, .ui-pdp-container').length,
+    empty: store ? new RegExp(store.empty, 'i').test(storeText)
+      : /no hay publicaciones que coincidan|no encontramos (publicaciones|resultados)|não há anúncios que correspondam/i.test(text.slice(0, 20000)),
+  };
 }
 
 // Sites that answer a plain fetch (no cookies) with a bot check or a sign-in redirect instead of
@@ -577,9 +964,90 @@ const hostOf = (u) => { try { return new URL(u).hostname.toLowerCase().replace(/
 const wantsTab = (u) => { const h = hostOf(u); return !!h && (TAB_FIRST.test(h) || learnedTabFirst.has(h)); };
 const learnWantsTab = (u) => { const h = hostOf(u); if (h) learnedTabFirst.add(h); };
 const WALL = /\/(gz\/)?(account-verification|captcha|challenge|security-check|robot-check|validate-captcha)|\/cdn-cgi\/challenge|\/sorry\/index/i;
+// A security check a tab landed on instead of the page (Mercado Libre's /captcha/wall, its
+// /gz/account-verification, Cloudflare, Google's /sorry).
+const WALL_PAGE = /\/(gz\/)?(account-verification|captcha|challenge|security-check|robot-check|validate-captcha)(\/|$)|\/cdn-cgi\/challenge|\/sorry\/index/i;
+const wallUrl = (u) => { try { return WALL_PAGE.test(new URL(u).pathname); } catch { return false; } };
 function botWall(asked, res) {
   if ([401, 403, 429].includes(res.status) || (res.status === 503 && /cloudflare/i.test(res.headers.get('server') || ''))) return true;
   try { return WALL.test(new URL(res.url).pathname) && !WALL.test(new URL(asked).pathname); } catch { return false; }
+}
+
+const PRICE_RE = /(?:US\$|U\$S|\$U|R\$|[$€£])\s?\d|\b(?:USD|UYU|ARS|MXN|CLP|COP|PEN|BRL|EUR|GBP)\s?\d/;
+const STORE_PRICE = /(?:US\$|U\$S|\$U|R\$|[$€£]|\b(?:USD|UYU|ARS|MXN|CLP|COP|PEN|BRL|EUR|GBP))\s*(?!0+(?:[.,]0+)?(?![\d.,]))\d/;
+const STORE_EMPTY = /\b(?:no (?:se encontraron|encontramos|hay) (?:productos|resultados)|sin resultados|no (?:matching products|(?:products|results) found))\b|(?<![\d.,])\b0 (?:productos|resultados|results)\b/i;
+
+// The same check runs against a fetched DOM and a real tab. Look at page headings and
+// controls so links in menus and footers do not turn a usable page into a wall.
+function readPageType(docArg, pageUrl) {
+  const doc = docArg || document;
+  const live = !docArg;
+  const path = new URL(pageUrl || location.href).pathname;
+  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const shown = (el) => !el.closest('[hidden], [aria-hidden="true"]')
+    && (live ? el.checkVisibility({ visibilityProperty: true }) : el.style?.display !== 'none' && el.style?.visibility !== 'hidden');
+  const headings = (doc.title || '').split(/\s+[|–—-]\s+/).map(clean);
+  for (const h of doc.querySelectorAll('h1, [role="heading"][aria-level="1"]')) {
+    if (!h.closest('nav, footer, aside') && shown(h)) headings.push(clean(h.innerText || h.textContent));
+  }
+  const hasHeading = (pattern) => headings.some((h) => pattern.test(h));
+  if (hasHeading(/^(?:access denied|forbidden|security check|verify (?:you are|you're) (?:a )?human|just a moment|acceso denegado|verificaci[oó]n de seguridad)[.!…:]*$/i)) return 'security';
+  const picker = /^(?:(?:choose|select|change|pick) (?:your |a )?(?:country\s*(?:or|\/)\s*region|country|region|language)(?: and (?:your )?language)?|(?:country|region|language) (?:picker|selector)|(?:elige|selecciona|escolha|selecione) (?:tu |su |seu |uma? )?(?:pa[ií]s|regi[oóã]n|idioma)(?: o regi[oó]n)?)[.!:]?$/i;
+  if (hasHeading(picker) || /\/(?:region[-_]?picker|(?:country|region|language)[-_]selector)\/?$/i.test(path)) return 'region';
+
+  const login = /^(?:sign[ -]?in|log[ -]?in|iniciar sesi[oó]n|entrar|connexion|anmelden)(?: to .+)?[.!:]?$/i;
+  const requiresLogin = /^(?:(?:please )?(?:sign|log) in to continue|sign[ -]?in required|authentication required|inicia sesi[oó]n para continuar)[.!:]?$/i;
+  const loginPath = /\/(?:login|sign[-_]?in|log[-_]?in|iniciar[-_]sesi[oó]n)\/?$/i.test(path);
+  const credentials = 'form input[type="password" i], form input[type="email" i], form input[autocomplete="username" i]';
+  if (hasHeading(requiresLogin) || (hasHeading(login) && (loginPath || [...doc.querySelectorAll(credentials)].some(shown)))) return 'login';
+
+  const consent = /\b(?:cookie[s]?|privacy|consent|privacidad|privacidade|consentimiento)\b/i;
+  const choice = /\b(?:accept(?: all)?|reject(?: all)?|agree|decline|allow all|manage (?:cookies|preferences)|aceptar|rechazar|aceitar|recusar)\b/i;
+  const hasChoice = (el) => [...el.querySelectorAll('button, [role="button"], input[type="submit"]')].some((b) => shown(b) && choice.test(b.innerText || b.textContent || b.value || b.getAttribute('aria-label')));
+  const consentHeading = /^(?:before you continue(?: to .+)?|antes de continuar(?: a .+)?|cookie (?:consent|preferences|settings)|privacy (?:choices|preferences)|consent required)[.!:]?$/i;
+  if (hasHeading(consentHeading) && consent.test((doc.body?.textContent || '').slice(0, 6000)) && hasChoice(doc)) return 'consent';
+  // A fetched page cannot tell whether a CSS-controlled modal is open behind an article.
+  const modalSelector = live || !doc.querySelector('main, article, [role="main"]') ? 'dialog[open], [aria-modal="true"]' : 'dialog[open]';
+  for (const modal of doc.querySelectorAll(modalSelector)) {
+    if (shown(modal) && consent.test(modal.innerText || modal.textContent) && hasChoice(modal)) return 'consent';
+  }
+
+  // A script mount with no content yet can fill in a real tab. Report it as an empty
+  // shell only if the rendered page still has no content.
+  const mount = doc.querySelector('#app, #root, #__next, #__nuxt, main[aria-busy="true"], [role="main"][aria-busy="true"]');
+  const loading = /^(?:(?:loading|please wait|cargando|carregando|chargement)(?:\s*[.…]*)?)?$/i;
+  if (mount && doc.body && doc.scripts.length && !mount.querySelector('table, iframe, img, canvas, svg, video, object, embed')) {
+    const body = doc.body.cloneNode(true);
+    body.querySelectorAll('script, style, template, noscript, nav, header, footer, aside, [hidden], [aria-hidden="true"]').forEach((el) => el.remove());
+    if (!body.querySelector('iframe, img, canvas, svg, video, object, embed') && loading.test(clean(body.textContent))) return 'shell';
+  }
+  return '';
+}
+
+const READ_BARRIER = {
+  region: ['a country, region or language selector', 'Region or language selector'],
+  login: ['a sign-in wall', 'Sign-in wall'],
+  consent: ['a consent wall', 'Consent wall'],
+  shell: ['an empty app shell', 'Empty app shell'],
+  empty: ['no readable content', 'No readable content'],
+  security: ['a security check', 'Security check'],
+};
+
+function needsScreenshot(page) {
+  return !page.error && !page.pdf && (page.imageLabels || page.visuals ||
+    (!page.listings && !page.frames && !page.pdfs && page.text.trim().length < 80));
+}
+
+const canScreenshot = (ctx, tab) => ctx?.vision && !ctx.quick && (ctx.computer || tab?.active);
+const screenshotNote = (tabId) => `\nScreenshot available with screenshot (tab_id=${tabId}).`;
+
+function readBarrierResult(url, type, tabId) {
+  const [what, detail] = READ_BARRIER[type];
+  return {
+    content: `${host(url)} returned ${what}.${tabId == null ? ' Use another source for this question.' : screenshotNote(tabId)}`,
+    isError: true,
+    detail,
+  };
 }
 
 // read_url results kept for a few minutes per chat.
@@ -587,7 +1055,7 @@ const READ_CACHE = new Map();
 const READ_TTL = 10 * 60 * 1000;
 function keepRead(key, r) {
   // A near-empty read is usually an error page or a sign-in wall: next time, try again.
-  if (!r || r.isError || r.content.length < 500) return r;
+  if (!r || r.isError || r.thin || r.content.length < 500) return r;
   READ_CACHE.delete(key);
   READ_CACHE.set(key, { at: Date.now(), r });
   while (READ_CACHE.size > 40) READ_CACHE.delete(READ_CACHE.keys().next().value);
@@ -604,16 +1072,729 @@ function cachedRead(key) {
   };
 }
 
-async function readViaTab(url, ctx) {
+async function readViaTab(url, ctx, needPrices = false, part = 0) {
   const tab = await openAgentTab(url, ctx, false, false);
+  let retain = false;
   try {
-    await waitForText(tab.id, ctx);
-    await passStopPage(tab.id, ctx);
-    if (ctx?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    return await inject(tab.id, readPage, [MAX_TEXT]);
+    if ((await waitForText(tab.id, ctx, ctx.quick ? 3500 : 20000, needPrices)) === 'bot') return { barrier: 'security' };
+    const now = await chrome.tabs.get(tab.id);
+    if (wallUrl(now.url)) return { barrier: 'security' };
+    const type = await inject(tab.id, readPageType);
+    if (type) {
+      retain = type === 'shell' && canScreenshot(ctx, now);
+      return { barrier: type, tabId: retain ? tab.id : undefined };
+    }
+    const page = await withListings(tab.id, await inject(tab.id, readPage, [MAX_TEXT, null, '', 0, part]));
+    retain = canScreenshot(ctx, now) && needsScreenshot(page);
+    return retain ? { ...page, tabId: tab.id } : page;
   } finally {
-    chrome.tabs.remove(tab.id).catch(() => {});
+    if (!retain) await chrome.tabs.remove(tab.id).catch(() => {});
   }
+}
+
+// A store's results page as a list: one line per product with its price in an explicit currency
+// (Mercado Libre shows "$" for the local currency and "US$" for dollars, which the page's flat
+// text easily mixes up), condition, seller, shipping and a clean link, plus the page's own filter
+// links (RAM, price range, condition…) to narrow the search exactly. Mercado Libre only for now.
+async function withListings(tabId, page) {
+  if (!page || page.error || page.pdf) return page;
+  if (!TAB_FIRST.test(hostOf(page.url || ''))) {
+    if (!page.imageLabels && !PRICE_RE.test(page.text || '')) return page;
+    let found = null;
+    try { found = await inject(tabId, shopListings, []); } catch {}
+    return withShop(page, found);
+  }
+  let data = null;
+  try { data = await inject(tabId, storeListings, []); } catch {}
+  if (!data) return page;
+  if (data.kind === 'product') return { ...page, text: `${data.text}\n\n${page.text}` };
+  if (!data.items?.length) return page;
+  return { ...page, text: listingsText(data, page.url), listings: data.items.length };
+}
+
+// What shopListings found, put into a page's text. A results page becomes the product list (the
+// rest of it is menus, filters and ads); a product page keeps its text under a short summary; a
+// page where products are only part of it (a home page with a few offers) keeps its text too.
+function withShop(page, data) {
+  if (!data) return page;
+  if (data.kind === 'product') return { ...page, text: `${data.text}\n\n${page.text}` };
+  if (!data.items?.length) return page;
+  const text = shopText(data, page.url);
+  if (data.items.length < 6 && data.share < 0.4 && !data.results) return { ...page, text: `${text}\n\n--- The rest of the page ---\n${page.text}` };
+  return { ...page, text, listings: data.items.length };
+}
+
+// One product per line, with currency as shown or identified from the page and payment terms.
+function shopText(d, url) {
+  const items = d.items;
+  const curs = new Set(items.flatMap((it) => [it.price, ...it.also].map((p) => (p.match(/^[A-Za-z ]+?(?= \d)/) || [''])[0]).filter(Boolean)));
+  const lines = items.map((it, i) => {
+    const bits = [it.price || (it.also.length ? 'no total price shown' : 'no price shown (open it for the price)')];
+    if (it.was) bits.push(`was ${it.was}`);
+    for (const a of it.also) bits.push(`also ${a}`);
+    if (it.ship) bits.push(`shipping ${it.ship}`);
+    if (it.ad) bits.push('sponsored');
+    bits.push(...it.notes);
+    return `${i + 1}. ${it.title} | ${bits.join(' | ')}\n   ${it.url}`;
+  });
+  return [
+    `${host(url)} results${d.total ? `: ${d.total}` : ''}. ${items.length} product${items.length === 1 ? '' : 's'} on this page, in the store's order${items.some((it) => it.ad) ? ' ("sponsored" ones are ads)' : ''}.`,
+    `Prices are as the store shows them, each with its currency${curs.size > 1 ? ` (${[...curs].join(' and ')} are mixed: convert before comparing)` : ''}.${items.some((it) => it.paymentTerms) ? ' Keep payment conditions with their prices. Compare full prices and show restricted offers separately.' : ''} Check the seller’s title against the requested model, specs and condition.`,
+    '',
+    ...lines,
+    ...(d.next ? ['', `Next page of results: ${d.next}`] : []),
+  ].join('\n');
+}
+
+
+// The last dollar rate a Mercado Libre results page gave, per currency: small result pages
+// (no price filter) leave it out.
+const STORE_RATE = {};
+const LOCAL_CURRENCY = { uy: 'UYU', ar: 'ARS', mx: 'MXN', cl: 'CLP', co: 'COP', pe: 'PEN', br: 'BRL', ve: 'VES', ec: 'USD', bo: 'BOB', py: 'PYG', cr: 'CRC', do: 'DOP', gt: 'GTQ', pa: 'USD', hn: 'HNL', ni: 'NIO', sv: 'USD' };
+
+function listingsText(d, url) {
+  const local = LOCAL_CURRENCY[hostOf(url).split('.').pop()] || 'local currency';
+  // The site's own dollar rate (it sorts by price with it): each local price also shows about
+  // what it is in dollars, so prices in both currencies compare at a glance.
+  if (d.rate > 0) STORE_RATE[local] = d.rate;
+  const rate = local !== 'USD' ? STORE_RATE[local] || 0 : 0;
+  const inUsd = (m) => {
+    const n = Number(String(m.amount).replace(/\./g, '').replace(',', '.'));
+    return rate && n ? ` (≈ USD ${String(Math.round(n / rate)).replace(/\B(?=(\d{3})+(?!\d))/g, '.')})` : '';
+  };
+  const money = (m) => (m ? `${m.usd ? 'USD' : local} ${m.amount}${m.usd ? '' : inUsd(m)}` : '?');
+  const lines = d.items.map((it, i) => {
+    const bits = [money(it.price)];
+    if (it.before) bits.push(`was ${money(it.before)}${it.off ? `, ${it.off}` : ''}`);
+    if (it.condition) bits.push(it.condition);
+    if (it.seller) bits.push(`seller: ${it.seller}`);
+    if (it.other) bits.push(`also offered${it.other.seller ? ` by ${it.other.seller}` : ''} at ${money(it.other.price)}`);
+    if (it.shipping) bits.push(it.shipping);
+    if (it.rating) bits.push(`rated ${it.rating}`);
+    if (it.ad) bits.push('sponsored');
+    return `${i + 1}. ${it.title} | ${bits.join(' | ')}${it.attrs ? ` | ${it.attrs}` : ''}\n   ${it.url}`;
+  });
+  const filters = (d.filters || []).map((g) => `- ${g.name}: ${g.options.map((o) => `${o.label}${o.count ? ` (${o.count})` : ''} → ${o.url}`).join(' ; ')}`);
+  return [
+    `Mercado Libre results${d.total ? `: ${d.total}` : ''}${d.applied?.length ? ` (filters on: ${d.applied.join(', ')})` : ''}. ${d.items.length} listings on this page, in the site's order (${d.sort || 'most relevant first'}).`,
+    ...(d.query ? [`Searched for: "${d.query}". When the user asks about "these" results, the search words and the filters on are part of what they want.`] : []),
+    `Prices: USD = US dollars (shown "US$" on the site), ${local} = the local currency (shown "$"). Both appear; keep each listing's own currency, and don't leave listings out of a comparison or a budget for being in the other one.${rate ? ` Mercado Libre's own rate today is 1 USD = ${rate} ${local}; the "≈ USD" after a ${local} price is that price converted with it: use it to compare listings in different currencies and to check a budget (say the rate once if you convert).` : ''} Condition: Nuevo (new), Usado (used), Reacondicionado (refurbished) or Caja abierta (open box); the site labels only the last three, so Nuevo means no label, and an older model (a laptop from a few generations ago) listed that way is often refurbished stock: say so when recommending it. Titles are written by sellers and carry the specs: check each against what the user asked (RAM, screen, processor, condition) before recommending, since a search also matches listings that merely mention a term.`,
+    ...(d.auto?.length ? [`Mercado Libre added ${d.auto.length === 1 ? 'this filter' : 'these filters'} by itself, from the search words: ${d.auto.map((a) => a.name).join(', ')}. That can leave out most of what the user is after (a plain "macbook-air" search gets "Core i5" and lists only old Intel models). Unless the user asked for it, read_url the search without it: ${d.auto.map((a) => `without ${a.name} → ${a.url}`).join(' ; ')}`] : []),
+    '',
+    ...lines,
+    ...(d.next ? ['', `Next page of results: ${d.next}`] : []),
+    ...(filters.length ? ['', 'Filters on this page (read_url a link to narrow the results exactly; the number is how many listings match):', ...filters] : []),
+  ].join('\n');
+}
+
+// Self-contained (injected): the result cards and filters of a Mercado Libre search page, or the
+// key facts of a product page.
+function storeListings() {
+  const txt = (el) => {
+    const t = el ? (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    const half = t.slice(0, (t.length - 1) / 2);
+    return half && t === `${half} ${half}` ? half : t; // labels repeated for screen readers
+  };
+  const clean = (href) => {
+    try {
+      const u = new URL(href, location.href);
+      u.hash = '';
+      const keep = u.searchParams.get('pdp_filters');
+      u.search = '';
+      if (keep) u.searchParams.set('pdp_filters', keep);
+      return u.toString();
+    } catch { return href; }
+  };
+  const amount = (el) => {
+    if (!el) return null;
+    const label = el.getAttribute('aria-label') || '';
+    const sym = txt(el.querySelector('.andes-money-amount__currency-symbol'));
+    const frac = txt(el.querySelector('.andes-money-amount__fraction'));
+    const cents = txt(el.querySelector('.andes-money-amount__cents'));
+    if (!frac) return null;
+    const usd = /US\$|U\$S|USD/.test(sym) || /d[oó]lar/i.test(label);
+    return { usd, amount: frac + (cents ? `,${cents}` : '') };
+  };
+  const local = { uy: 'UYU', ar: 'ARS', mx: 'MXN', cl: 'CLP', co: 'COP', pe: 'PEN', br: 'BRL' }[location.hostname.split('.').pop()] || 'local currency';
+  const money = (x) => (x ? `${x.usd ? 'USD' : local} ${x.amount}` : '');
+  if (document.querySelector('.ui-pdp-container, .ui-pdp-price')) {
+    const title = txt(document.querySelector('.ui-pdp-title, h1'));
+    const p = amount(document.querySelector('.ui-pdp-price__second-line .andes-money-amount, .ui-pdp-price .andes-money-amount:not(.andes-money-amount--previous)'));
+    const before = amount(document.querySelector('.ui-pdp-price .andes-money-amount--previous'));
+    const sub = txt(document.querySelector('.ui-pdp-header__subtitle'));
+    return { kind: 'product', text: `[Product page: ${title}${p ? ` | price ${money(p)}` : ''}${before ? ` (was ${money(before)})` : ''}${sub ? ` | ${sub}` : ''}. Prices: USD = US dollars ("US$" on the site), ${local} = local currency ("$").]` };
+  }
+  // The page's own state (a script holding JSON): the site's dollar rate.
+  const state = [...document.scripts].map((s) => s.textContent || '').filter((t) => t.includes('"conversions"') || t.includes('"next_page"')).join('\n');
+  const rate = Number((new RegExp(`"conversions":\\{"usd_${local.toLowerCase()}":([\\d.]+)`).exec(state) || [])[1]) || 0;
+  const cards = [...document.querySelectorAll('.poly-card')];
+  const list = cards.length ? cards : [...document.querySelectorAll('.ui-search-result__wrapper')];
+  const items = [];
+  for (const c of list) {
+    // A card can carry a second offer ("Otra opción de compra": another seller, often in the
+    // other currency) in a buy box: keep its prices and seller apart from the listing's own.
+    const box = c.querySelector('.poly-component__buy-box');
+    const own = (sel) => [...c.querySelectorAll(sel)].find((el) => !box?.contains(el)) || null;
+    const a = c.querySelector('a.poly-component__title, .poly-component__title a, .ui-search-item__group__element.ui-search-link, h2 a, h3 a, a[href]');
+    const title = txt(c.querySelector('.poly-component__title, .ui-search-item__title, h2, h3')) || txt(a);
+    if (!a || !title) continue;
+    const price = amount(own('.poly-price__current .andes-money-amount, .ui-search-price__second-line .andes-money-amount, .andes-money-amount:not(.andes-money-amount--previous)'));
+    const alt = box && amount(box.querySelector('.poly-price__current .andes-money-amount'));
+    if (!price) continue;
+    const all = txt(c);
+    items.push({
+      title,
+      url: clean(a.href),
+      price,
+      before: amount(own('.andes-money-amount--previous')),
+      off: txt(own('.poly-price__discount-polylabel, .andes-money-amount__discount, .ui-search-price__discount')),
+      other: alt ? { price: alt, seller: txt(box.querySelector('.poly-component__seller')).replace(/^Por\s+/i, '') } : null,
+      // The site labels only used, refurbished and open-box items; an unlabeled one is new.
+      condition: txt(c.querySelector('.poly-component__item-condition, .ui-search-item__group__element--condition'))
+        || ({ r: 'Reacondicionado', u: 'Usado', c: 'Caja abierta' }[((/\b(reacondicionad|usad|caja abierta)/i.exec(title) || [])[1] || '').charAt(0).toLowerCase()])
+        || 'Nuevo',
+      seller: txt(own('.poly-component__seller')).replace(/^Por\s+/i, ''),
+      shipping: txt(c.querySelector('.poly-component__shipping, .poly-component__shipping-v2, .ui-search-item__shipping')),
+      rating: txt(c.querySelector('.poly-reviews__rating')),
+      attrs: [...c.querySelectorAll('.poly-attributes_list li, .poly-attributes-list li')].map(txt).filter(Boolean).join(', '),
+      ad: /\bPublicidad\b|\bPromocionado\b/.test(all) || /click1\.mercadoli/.test(a.href),
+    });
+    if (items.length >= 60) break;
+  }
+  const filters = [];
+  for (const g of document.querySelectorAll('.ui-search-filter-dl')) {
+    const name = txt(g.querySelector('.ui-search-filter-dt-title'));
+    if (!name) continue;
+    const options = [...g.querySelectorAll('a.ui-search-link')].slice(0, 8).map((o) => ({
+      label: txt(o.querySelector('.ui-search-filter-name')) || o.getAttribute('aria-label') || txt(o),
+      count: txt(o.querySelector('.ui-search-filter-results-qty')).replace(/[()]/g, ''),
+      url: clean(o.href),
+    })).filter((o) => o.label && o.url);
+    if (options.length) filters.push({ name, options });
+    if (filters.length >= 14) break;
+  }
+  const applied = [...document.querySelectorAll('.ui-search-applied-filters .andes-tag__label, .ui-search-applied-filters .andes-tag')].map(txt).filter((x, i, all) => x && all.indexOf(x) === i).slice(0, 8);
+  // The "Siguiente" link is drawn with href="" (it would read as this same page); the page's
+  // state has the real next page (…_Desde_49…).
+  const unjson = (s) => { try { return JSON.parse(`"${s}"`); } catch { return ''; } };
+  const nextState = /"next_page":\{[^{}]*?"url":"([^"]+)"[^{}]*?"show":true/.exec(state);
+  const nextLink = document.querySelector('.andes-pagination__button--next a[href]:not([href=""]), li.andes-pagination__button--next a[href]:not([href=""])');
+  const nextUrl = nextState ? clean(unjson(nextState[1])) : nextLink ? clean(nextLink.href) : '';
+  // Filters the site picked by itself from the words (a plain "macbook-air" search gets "Core i5"
+  // and shows only old Intel models), each with the link that takes it off.
+  const auto = [];
+  for (const m of state.matchAll(/"name":"([^"]{1,80})","url":"([^"]+)","unapply_filter_text":"/g)) {
+    const u = unjson(m[2]);
+    if (!/unapplied_autoselect(%3D|=)true/.test(u) || auto.some((a) => a.name === unjson(m[1]))) continue;
+    auto.push({ name: unjson(m[1]), url: clean(u) });
+    if (auto.length >= 5) break;
+  }
+  return {
+    kind: 'list',
+    query: (document.querySelector('input[name="as_word"]')?.value || '').trim(),
+    total: txt(document.querySelector('.ui-search-search-result__quantity-results')),
+    sort: txt(document.querySelector('.ui-search-sort-filter .andes-dropdown__display-values')),
+    applied,
+    items,
+    filters,
+    next: nextUrl && nextUrl !== clean(location.href) ? nextUrl : '',
+    rate,
+    auto,
+  };
+}
+
+// Self-contained (injected into a tab, or given a fetched document): the products of any store's
+// results page, or the key facts of a product page, read from the page's structured data
+// (schema.org JSON-LD), its embedded state (Next.js and the like) or its repeated product cards
+// (sibling boxes that each hold a link and a price). Null when the page isn't a store page.
+function shopListings(docArg, pageUrl) {
+  const doc = docArg || document;
+  const live = !docArg;
+  const here = pageUrl || location.href;
+  let host = '';
+  try { host = new URL(here).hostname.toLowerCase(); } catch { return null; }
+  const body = doc.body;
+  if (!body) return null;
+  const sq = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+  const SKIPTAG = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SELECT|OPTION|TEXTAREA|svg)$/i;
+  // The visible words of an element; a fetched page has no layout, so its text is gathered by hand.
+  const lines = (el) => {
+    if (!el) return [];
+    if (live) return String(el.innerText || el.textContent || '').split(/\n+/).map(sq).filter(Boolean);
+    const out = [];
+    const w = doc.createTreeWalker(el, 4);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      if (n.parentElement && n.parentElement.closest('script,style,noscript,template,select,option')) continue;
+      const t = sq(n.nodeValue);
+      if (t) out.push(t);
+    }
+    return out;
+  };
+  const words = (el) => (live ? sq(el ? el.innerText || el.textContent : '') : lines(el).join(' '));
+  const pageText = words(body).slice(0, 30000);
+
+  // Look up currencies in product data and locale hints. Leave an ambiguous "$" as printed.
+  const LOCAL = { uy: 'UYU', ar: 'ARS', mx: 'MXN', cl: 'CLP', co: 'COP', pe: 'PEN', br: 'BRL', py: 'PYG', bo: 'BOB', ve: 'VES', cr: 'CRC', do: 'DOP', gt: 'GTQ', hn: 'HNL', ni: 'NIO', ca: 'CAD', au: 'AUD', nz: 'NZD', uk: 'GBP', es: 'EUR', de: 'EUR', fr: 'EUR', it: 'EUR', pt: 'EUR', nl: 'EUR', ie: 'EUR' };
+  const CUR = 'US\\$|U\\$S|U\\$D|\\$U|R\\$|AR\\$|MX\\$|CA\\$|AU\\$|C\\$|A\\$|USD|UYU|ARS|MXN|CLP|COP|PEN|BRL|EUR|GBP|CAD|AUD|€|£|\\$';
+  const NUM = '(\\d{1,3}(?:[.,\\u00a0\\u202f ]\\d{3})+(?:[.,]\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?)';
+  // A price always has a currency, before the number ("U$S 195", "UYU $52,088") or after it ("195 USD").
+  const PRICE = new RegExp(`(?<![A-Za-z0-9])(?:(${CUR})\\s?(?:(${CUR})\\s?)?${NUM}(?![\\d%])(?:\\s?(${CUR})(?![A-Za-z]))?|${NUM}(?![\\d%])\\s?(${CUR})(?![A-Za-z]))`);
+  const region = ((doc.documentElement.getAttribute('lang') || '').split('-')[1] || '').toLowerCase();
+  const tld = LOCAL[host.split('.').pop()] || LOCAL[region] || '';
+  const ld = [];
+  for (const s of doc.querySelectorAll('script[type="application/ld+json"]')) {
+    try { ld.push(JSON.parse(s.textContent)); } catch {}
+  }
+  const nodes = [];
+  const collect = (x, d) => {
+    if (!x || typeof x !== 'object' || d > 6 || nodes.length > 500) return;
+    if (Array.isArray(x)) { x.forEach((y) => collect(y, d + 1)); return; }
+    nodes.push(x);
+    for (const k of ['@graph', 'mainEntity', 'itemListElement', 'item', 'hasVariant', 'offers']) if (x[k]) collect(x[k], d + 1);
+  };
+  ld.forEach((x) => collect(x, 0));
+  const isType = (x, t) => [].concat(x['@type'] || []).some((y) => String(y).toLowerCase() === t);
+  const ldCurs = nodes.map((x) => x.priceCurrency || (x.priceSpecification && x.priceSpecification.priceCurrency)).filter((c) => typeof c === 'string' && /^[A-Z]{3}$/.test(c.toUpperCase())).map((c) => c.toUpperCase());
+  const ldCur = ldCurs.sort((a, b) => ldCurs.filter((c) => c === b).length - ldCurs.filter((c) => c === a).length)[0] || '';
+  const metaCur = (doc.querySelector('meta[property="product:price:currency"], meta[property="og:price:currency"]') || { getAttribute: () => '' }).getAttribute('content') || '';
+  const dollar = ldCur || (/^[A-Za-z]{3}$/.test(metaCur) ? metaCur.toUpperCase() : '') || tld || '$';
+  const CODE = { 'US$': 'USD', 'U$S': 'USD', 'U$D': 'USD', '$U': 'UYU', 'R$': 'BRL', 'AR$': 'ARS', 'MX$': 'MXN', 'CA$': 'CAD', 'C$': 'CAD', 'AU$': 'AUD', 'A$': 'AUD', '€': 'EUR', '£': 'GBP', '$': dollar };
+  const codeOf = (s) => CODE[s] || s;
+  // 1,625.00 / 1.005 / 29,16 / 1 234,5 all become plain digits: 1625, 1005, 29.16, 1234.5.
+  const parseNum = (s) => {
+    s = String(s).replace(/[   ]/g, '');
+    const lastDot = s.lastIndexOf('.');
+    const lastCom = s.lastIndexOf(',');
+    let dec = '';
+    if (lastDot >= 0 && lastCom >= 0) dec = lastDot > lastCom ? '.' : ',';
+    else {
+      const sep = lastDot >= 0 ? '.' : lastCom >= 0 ? ',' : '';
+      if (sep) {
+        const parts = s.split(sep);
+        if (parts.length === 2 && parts[1].length !== 3) dec = sep;
+        else if (parts.length === 2 && parts[0].length > 3) dec = sep;
+      }
+    }
+    const parts = dec ? s.split(dec) : [s];
+    const n = Number(`${parts.slice(0, -1).join('').replace(/[.,]/g, '')}${parts.length > 1 ? '.' : ''}${parts[parts.length - 1].replace(/[.,]/g, '')}`);
+    return Number.isFinite(n) ? n : NaN;
+  };
+  const fmt = (n) => String(Math.round(n * 100) / 100);
+  const money = (s) => {
+    const m = PRICE.exec(s || '');
+    if (!m) return null;
+    const cur = [m[1], m[2], m[4], m[6]].filter(Boolean);
+    const iso = cur.find((c) => /^[A-Z]{3}$/.test(c));
+    const n = parseNum(m[3] || m[5]);
+    if (!(n > 0)) return null;
+    return { cur: codeOf(iso || cur[0]), n, amount: fmt(n), at: m.index, len: m[0].length };
+  };
+  // Every price in a text, with the few words before and after it ("Antes $499", "$12 shipping").
+  const moneyAll = (text) => {
+    const out = [];
+    const re = new RegExp(PRICE.source, 'g');
+    let prev = 0;
+    for (let m; out.length < 6 && (m = re.exec(text)); prev = m.index + m[0].length) {
+      const p = money(m[0]);
+      if (p) out.push({ ...p, at: m.index, before: text.slice(Math.max(prev, m.index - 45), m.index), after: text.slice(m.index + m[0].length, m.index + m[0].length + 55) });
+    }
+    return out;
+  };
+  // The text of a price element. Cents drawn in their own small box ("29" and a raised "16")
+  // join the units with a point instead of running into them ("2916").
+  const CENTS = 'sup,sub,[class*="cent" i],[class*="decimal" i],[class*="fraction" i]';
+  const ptext = (el) => {
+    const parts = [];
+    const w = doc.createTreeWalker(el, 4);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      const p = n.parentElement;
+      const t = n.nodeValue.trim();
+      if (!t || !p || p.closest('script,style,noscript,template')) continue;
+      const box = p.closest(CENTS);
+      const last = parts[parts.length - 1];
+      if (last && /\d$/.test(last) && /^[.,]\d{1,2}$/.test(t)) parts[parts.length - 1] += t;
+      else if (last && /\d$/.test(last) && /^\d{1,2}$/.test(t) && box && el.contains(box)) parts[parts.length - 1] = `${last}.${t}`;
+      else parts.push(t);
+    }
+    return sq(parts.join(' '));
+  };
+  const show = (p) => (p ? `${p.cur} ${p.amount}` : '');
+  const sameMoney = (a, b) => a.cur === b.cur && a.amount === b.amount;
+
+  const clean = (href) => {
+    try {
+      const u = new URL(href, here);
+      for (const k of [...u.searchParams.keys()]) {
+        if (/^(utm_\w+|gclid|fbclid|msclkid|srsltid|tracking)$/i.test(k)) u.searchParams.delete(k);
+      }
+      return u.toString();
+    } catch { return ''; }
+  };
+
+  // --- Structured data.
+  const offerOf = (p) => {
+    const offers = [].concat(p.offers || []);
+    const o = offers.find((x) => x && (x.price != null || x.lowPrice != null || x.priceSpecification)) || offers[0];
+    if (!o) return null;
+    const spec = [].concat(o.priceSpecification || [])[0] || {};
+    const amount = o.price ?? o.lowPrice ?? spec.price;
+    if (amount == null || amount === '') return null;
+    const n = typeof amount === 'number' ? amount : parseNum(String(amount).replace(/[^\d.,]/g, ''));
+    if (!(n > 0)) return null;
+    const cur = String(o.priceCurrency || spec.priceCurrency || dollar).toUpperCase();
+    return {
+      price: { cur: codeOf(cur), n, amount: fmt(n) },
+      high: o.highPrice != null && Number(o.highPrice) > n ? fmt(Number(o.highPrice)) : '',
+      avail: sq(String(o.availability || '').replace(/^.*\//, '').replace(/([a-z])([A-Z])/g, '$1 $2')).toLowerCase(),
+      seller: sq((o.seller && o.seller.name) || (typeof o.seller === 'string' ? o.seller : '')),
+      cond: sq(String(o.itemCondition || '').replace(/^.*\//, '').replace(/Condition$/, '')),
+      count: offers.length > 1 ? offers.length : Number(o.offerCount) || 0,
+    };
+  };
+  const ldItems = [];
+  for (const p of nodes) {
+    if (!(isType(p, 'product') || isType(p, 'productgroup') || isType(p, 'vehicle')) || !p.name) continue;
+    const o = offerOf(p) || (p.hasVariant && [].concat(p.hasVariant).map(offerOf).find(Boolean));
+    if (!o) continue;
+    const link = typeof p.url === 'string' ? p.url : (p.offers && [].concat(p.offers)[0] && [].concat(p.offers)[0].url) || '';
+    ldItems.push({ title: sq(p.name).slice(0, 160), url: clean(link), price: o.price, notes: [o.high && `up to ${o.price.cur} ${o.high}`, o.avail, o.cond && o.cond !== 'New' && o.cond, o.seller && `seller: ${o.seller}`].filter(Boolean), p, o });
+  }
+
+  // --- The page's own state as JSON (Next.js and similar): arrays of products.
+  const fromState = () => {
+    let best = [];
+    const NAME = ['name', 'title', 'productName', 'displayName'];
+    const LINK = ['canonicalUrl', 'url', 'productUrl', 'link', 'href', 'seoUrl', 'permalink', 'slug', 'path'];
+    const PRICEK = ['priceInfo', 'price', 'prices', 'currentPrice', 'salePrice', 'finalPrice', 'sellingPrice', 'offerPrice', 'priceRange'];
+    const priceIn = (v, d) => {
+      if (v == null || d > 3) return null;
+      if (typeof v === 'string') return money(v) || (/^\d+(\.\d+)?$/.test(v) && Number(v) > 0 ? { cur: '', n: Number(v), amount: fmt(Number(v)) } : null);
+      if (typeof v === 'number') return v > 0 ? { cur: '', n: v, amount: fmt(v) } : null;
+      if (typeof v !== 'object') return null;
+      const cur = v.currencyUnit || v.currency || v.currencyCode || v.priceCurrency || '';
+      for (const k of ['currentPrice', 'linePrice', 'priceString', 'displayPrice', 'formattedPrice', 'price', 'salePrice', 'finalPrice', 'sellingPrice', 'amount', 'value', 'min', 'minPrice', 'lowPrice']) {
+        const r = priceIn(v[k], d + 1);
+        if (r) return { ...r, cur: r.cur || cur };
+      }
+      return null;
+    };
+    const visit = (x, d) => {
+      if (!x || typeof x !== 'object' || d > 12) return;
+      if (Array.isArray(x)) {
+        if (x.length >= 3) {
+          const got = [];
+          for (const y of x.slice(0, 80)) {
+            if (!y || typeof y !== 'object') continue;
+            const name = NAME.map((k) => y[k]).find((v) => typeof v === 'string' && v.length > 3);
+            const link = LINK.map((k) => y[k]).find((v) => typeof v === 'string' && v.length > 1);
+            const pk = PRICEK.find((k) => y[k] != null);
+            const price = pk && priceIn(y[pk], 0);
+            if (name && link && price) got.push({ title: sq(name).slice(0, 160), url: clean(/^https?:|^\//.test(link) ? link : `/${link}`), price: { cur: codeOf(price.cur) || dollar, n: price.n, amount: price.amount }, notes: [] });
+          }
+          if (got.length > best.length) best = got;
+        }
+        x.forEach((y) => visit(y, d + 1));
+        return;
+      }
+      for (const k in x) if (x[k] && typeof x[k] === 'object') visit(x[k], d + 1);
+    };
+    for (const s of doc.querySelectorAll('script#__NEXT_DATA__, script[type="application/json"]')) {
+      const t = s.textContent || '';
+      if (t.length < 2000 || t.length > 4e6) continue;
+      try { visit(JSON.parse(t), 0); } catch {}
+    }
+    return best;
+  };
+
+  // --- Repeated product cards: the small elements that hold a price, grouped by the container
+  // whose children (the cards) each hold a link and a price.
+  const priceEls = new Set();
+  const walker = doc.createTreeWalker(body, 4);
+  let seen = 0;
+  for (let n = walker.nextNode(); n && seen < 8000; n = walker.nextNode()) {
+    if (!/\d/.test(n.nodeValue)) continue;
+    let el = n.parentElement;
+    if (!el || SKIPTAG.test(el.tagName) || el.closest('script,style,noscript,template,header,nav,footer')) continue;
+    seen++;
+    for (let d = 0; el && d < 4; d++, el = el.parentElement) {
+      if (el.textContent.length > 120) break;
+      const t = ptext(el);
+      if (t.length > 70) break;
+      if (money(t)) { priceEls.add(el); break; }
+    }
+  }
+  const linkIn = (el) => (el.matches('a[href]') ? el : el.querySelector('a[href]:not([href^="#"]):not([href^="javascript"])') || el.closest('a[href]'));
+  const resultsUrl = /[?&](q|s|query|search|buscar|keywords?|term|text|searchterm)=|\/(search|busca|buscar|b[uú]squeda|cat[aá]log[oa]?|categor[a-z]*|collections?|listado|wholesale)(\/|$|\?)/i.test(here);
+  const minCards = resultsUrl ? 2 : 3;
+  const groups = new Map();
+  for (const p of priceEls) {
+    let c = p;
+    for (let d = 0; d < 24 && c.parentElement && c.parentElement !== body; d++) {
+      const par = c.parentElement;
+      if (!groups.has(par)) groups.set(par, new Set());
+      groups.get(par).add(c);
+      c = par;
+    }
+  }
+  let grid = null;
+  let cards = [];
+  for (const [par, kids] of groups) {
+    if (kids.size < minCards || /^(TABLE|THEAD|TR|SELECT)$/.test(par.tagName)) continue;
+    if (par.closest('aside,[class*="sidebar" i],[id*="sidebar" i],[class*="related" i],[class*="carousel" i],[class*="slider" i],[class*="swiper" i]') && !par.closest('main,[role="main"]')) continue;
+    const ok = [...kids].filter((k) => linkIn(k));
+    // A grid is mostly cards (or has many of them); an article with a few product boxes is not one.
+    if (ok.length < minCards || ok.length < par.children.length * (ok.length >= 6 ? 0.15 : 0.4)) continue;
+    if (ok.length > cards.length) { grid = par; cards = ok; }
+  }
+  const struckBy = (el) => {
+    for (let e = el, d = 0; e && d < 3; e = e.parentElement, d++) {
+      if (/^(DEL|S|STRIKE)$/.test(e.tagName)) return true;
+      if (/(^|[\s_-])(old|was|before|compare|antes|anterior|tachad\w*|strike\w*|crossed|original|list-?price|listprice|regular-?price|price--regular|precio-?lista|typical)([\s_-]|$)/i.test(e.getAttribute('class') || '')) return true;
+      if (live && /line-through/.test(getComputedStyle(e).textDecorationLine || '')) return true;
+    }
+    return false;
+  };
+  const WAS = /\b(was|antes|before|typical|list price|\blist\b|precio (de )?lista|precio anterior|regular|compare at|rrp|msrp)\b/i;
+  const SHIP = /\b(shipping|delivery|env[ií]o|flete|postage|import|tasas|fees)\b/i;
+  const SAVE = /(ahorr|\bsave\b|you save|\boff\b|\bdto\b|descuento|discount)/i;
+  const INST = /(\/\s?(mo|mes|month)|per month|al mes|por mes|cuotas?|installments?|monthly|financ|\bx\s?\d+\b)/i;
+  const PAYMENT = /\b(?:contado|efectivo|transferencia|cash(?: only)?|bank transfer|con (?:[\p{L}\d ]{0,28} )?(?:tarjetas?|cr[eé]dito|d[eé]bito)|tarjeta de (?:cr[eé]dito|d[eé]bito)|with (?:an? |the )?[\p{L}\d ]{0,30}(?:credit |debit )?card|card only)\b/iu;
+  const FIN_TOTAL = /precio total financiado|total financed|\bP\.T\.F\./i;
+  const showOffer = (p) => p ? show(p) + (p.label ? ' (' + p.label + ')' : '') : '';
+  const heading = 'h2,h3,h4,h5,h6,[itemprop="name"]';
+  const store = !!doc.querySelector('a[href*="cart" i], a[href*="carrito" i], a[href*="checkout" i], a[href*="basket" i], a[href*="carro" i], [class*="cart" i], [id*="cart" i], [class*="carrito" i], [class*="add-to" i]') || /carrito|add to cart|a[ñn]adir al carro|agregar al carro|comprar|buy now|env[ií]o|shipping/i.test(pageText);
+  // A narrow search may have just one card. Use a linked heading and its price box even
+  // without a repeated grid, so payment badges still make it into the result.
+  if (!grid && resultsUrl && store) {
+    const byLink = new Map();
+    const search = clean(here);
+    for (const price of priceEls) {
+      for (let el = price.parentElement, d = 0; el && d < 6 && el.textContent.length < 3000; el = el.parentElement, d++) {
+        const titles = el.querySelectorAll(heading);
+        if (!titles.length) continue;
+        const a = titles.length === 1 && (titles[0].closest('a[href]') || titles[0].querySelector('a[href]'));
+        const url = a && clean(a.getAttribute('href'));
+        if (url && url !== search && !byLink.has(url)) byLink.set(url, el);
+        break;
+      }
+    }
+    cards = [...byLink.values()];
+  }
+
+  const priceDetails = (box) => {
+    const now = [];
+    const was = [];
+    const installments = [];
+    let ship = null;
+    const attributes = (el) => el?.nodeType === 1
+      ? [el, ...el.querySelectorAll('[alt],[aria-label],[title]')].flatMap((n) => ['alt', 'aria-label', 'title'].map((key) => sq(n.getAttribute(key))))
+      : [];
+    const isTerms = (s) => PAYMENT.test(s) || INST.test(s);
+    const nearby = (p, direction) => {
+      for (let el = p; el && el !== box; el = el.parentElement) {
+        for (let sib = el[direction]; sib; sib = sib[direction]) {
+          if (sib.nodeType === 8 || (sib.nodeType === 3 && !sq(sib.nodeValue))) continue;
+          const text = sq(sib.textContent);
+          if (text.length > 90 || money(text)) return '';
+          const terms = [text, ...attributes(sib)].find((s) => s.length <= 90 && isTerms(s));
+          if (terms) return terms;
+          if (text || (sib.nodeType === 1 && !/^(BR|WBR)$/.test(sib.tagName))) return '';
+        }
+      }
+      return '';
+    };
+    for (const p of priceEls) {
+      if (!box.contains(p) || p.closest('[hidden],dialog,[role="dialog"],[style*="display:none" i],[style*="display: none" i]') || (live && p.checkVisibility && !p.checkVisibility())) continue;
+      const struck = struckBy(p);
+      const near = sq((p.parentElement?.textContent || '').replace(p.textContent, '')).slice(0, 40);
+      const amounts = moneyAll(ptext(p));
+      for (const [i, m] of amounts.entries()) {
+        const lead = sq(m.before).slice(-24) || near.slice(0, 24);
+        if (/^(a|to|hasta|up to|–|-)$/i.test(sq(m.before))) continue;
+        if (SHIP.test(m.before.slice(-14)) || SHIP.test(m.after.slice(0, 14))) { ship ||= m; continue; }
+        // Stay inside this price box or its immediate neighbors. Stop at another amount
+        // so a cash price cannot inherit the next offer's card badge (or vice versa).
+        const next = amounts[i + 1];
+        const tail = sq(next ? m.after.slice(0, next.at - m.at - m.len) : m.after);
+        const terms = [
+          next && /:$/.test(tail) ? '' : tail,
+          i === 0 || /:\s*$/.test(m.before) ? sq(m.before) : '',
+          ...attributes(p),
+          ...(amounts.length === 1 ? [nearby(p, 'nextSibling'), nearby(p, 'previousSibling')] : []),
+        ].find((s) => s.length <= 90 && isTerms(s)) || '';
+        if (!terms && (SAVE.test(m.before.slice(-16)) || SAVE.test(m.after.slice(0, 8)) || SAVE.test(near.slice(0, 16)))) continue;
+        const financed = FIN_TOTAL.test(m.before) || FIN_TOTAL.test(terms);
+        const split = INST.test(terms) || (p.querySelector('[class*="cuota" i]') && /\b\d+\s+de\s*$/.test(m.before));
+        const list = struck || WAS.test(lead) ? was : split && !financed ? installments : now;
+        const label = financed ? 'financed total' : list === installments ? 'installment payment' + (terms ? ', ' + terms : '') : terms;
+        if (list.some((x) => sameMoney(x, m) && x.label === label)) continue;
+        list.push({ ...m, label });
+      }
+    }
+    const head = now.find((x) => !x.label) || now[0] || null;
+    const also = now.filter((x) => x !== head && (x.label || (x.cur === head.cur && x.n >= head.n * 0.05 && x.n <= head.n * 20)));
+    return {
+      price: head,
+      also: [...also.filter((x) => x.label).slice(0, 3), ...also.filter((x) => !x.label).slice(0, 1), ...installments.slice(0, 2)],
+      was: head ? was.find((w) => w.cur === head.cur && w.n > head.n) || null : was[0] || null,
+      ship,
+    };
+  };
+  const BUTTON = /^(añadir|agregar|comprar|add\b|add to|ver |see |shop now|compar|previsualizar|art[ií]culos similares|quick ?view|vista r[aá]pida|leave ad feedback|you.re seeing this ad|options?$|\d+ options?|available in additional|opciones|más info|m[aá]s detalles|details|cart|carrito|wish|favorit|opens in a new|sponsored|patrocinado|publicidad|save$|compare$)/i;
+  const AD = /^(sponsored|patrocinado|publicidad|promocionado|ad)$/i;
+  const domItems = [];
+  if (cards.length) {
+    // Cards with no price shown are listed too if shaped like the others.
+    const shape = (el) => `${el.tagName}.${(el.getAttribute('class') || '').split(/\s+/)[0]}`;
+    const shapes = new Set(cards.map(shape));
+    const all = grid ? [...grid.children].filter((k) => cards.includes(k) || (shapes.has(shape(k)) && linkIn(k))) : cards;
+    for (const card of all) {
+      if (live && card.checkVisibility && !card.checkVisibility()) continue;
+      // Headings and the like first (a store's "title" class can be a brand or a badge).
+      const okTitle = (t) => t.length >= 4 && t.length < 300 && !money(t);
+      const strong = [...card.querySelectorAll('h1,h2,h3,h4,h5,h6,[itemprop="name"],[data-automation-id*="title" i],[data-testid*="title" i],[data-test-id*="title" i]')].map(words).filter(okTitle);
+      const heads = strong.length ? strong : [...card.querySelectorAll('[class*="title" i],[class*="name" i]')].map(words).filter(okTitle);
+      if (!heads.length) heads.push(...[...card.querySelectorAll('a[title]')].map((e) => sq(e.getAttribute('title'))).filter(okTitle));
+      // Product links only: not a share button, a phone number or a chat link.
+      const anchors = [...card.querySelectorAll('a[href]')].concat(card.closest('a[href]') || []).filter((x) => !/^(?:[a-z][\w+.-]*:(?!\/\/)|#)|\/(?:share|sharer)(?:[/?#]|$)/i.test(x.getAttribute('href') || ''));
+      let title = heads.sort((a, b) => b.length - a.length)[0] || '';
+      if (!title) title = anchors.map((a) => words(a)).filter((t) => !money(t)).sort((a, b) => b.length - a.length)[0] || '';
+      if (!title) title = sq((card.querySelector('img[alt]') || { getAttribute: () => '' }).getAttribute('alt'));
+      title = title.replace(/\s*Opens in a new window or tab\s*$/i, '').replace(/^New Listing\s*/i, '').replace(/^[*\s]+|[*\s]+$/g, '').slice(0, 140);
+      if (!title) continue;
+      const a = anchors.find((x) => sq(words(x)).includes(title.slice(0, 30))) || anchors.find((x) => !/^(#|javascript)/.test(x.getAttribute('href') || '')) || anchors[0];
+      const url = a ? clean(a.getAttribute('href') || a.href) : '';
+      const offers = priceDetails(card);
+      const text = lines(card);
+      const notes = [];
+      if (card.classList.contains('instock')) notes.push('in stock');
+      if (card.classList.contains('outofstock')) notes.push('out of stock');
+      let ad = false;
+      for (const line of text) {
+        if (AD.test(line)) { ad = true; continue; }
+        if ([offers.price, ...offers.also].some((p) => p?.label?.includes(line))) continue;
+        if (notes.length >= 4 || line.length < 3 || line.length > 90 || money(line) || title.includes(line) || line.includes(title.slice(0, 40)) || BUTTON.test(line) || /:$/.test(line) || /^(antes|ahora|was|now|precio|price|desde|from|oferta)$/i.test(line) || /^(price, |precio, |precio anterior|was:|antes:)/i.test(line) || /^(USD|UYU|ARS|U\$S|US\$|IVA|\$)$/i.test(line) || (/^[A-Z0-9_-]{5,}$/.test(line) && /\d/.test(line)) || /^[\d\s.,%()+-]+$/.test(line) || notes.some((x) => x.toLowerCase().startsWith(line.toLowerCase().slice(0, 14)) || line.toLowerCase().startsWith(x.toLowerCase().slice(0, 14)))) continue;
+        notes.push(line.replace(/\s*[·|•]+\s*$/, ''));
+      }
+      if (/\bSponsored\b|\bPatrocinado\b/.test(text.join(' ').slice(0, 400))) ad = true;
+      // A box with no price whose link goes to another search ("Related searches") isn't a product.
+      if (!offers.price && !offers.also.length && url) { try { if (new URL(url).pathname === new URL(here).pathname) continue; } catch {} }
+      domItems.push({
+        title, url,
+        ...offers,
+        notes: notes.slice(0, 3),
+        ad,
+        // A percent in nearly every row that isn't a discount is a market table ("+1.2% today").
+        moves: /\d\s?%/.test(text.join(' ')) && !/\b(off|dto|desc\w*|ahorr\w*|save|sale|oferta|cuotas|inter[eé]s|iva|rebaja|discount)\b/i.test(text.join(' ')),
+        textLen: text.join(' ').length,
+      });
+    }
+  }
+
+  if (domItems.length >= 8 && domItems.filter((x) => x.moves).length >= domItems.length * 0.8) domItems.length = 0;
+  if (domItems.length >= 8) {
+    const count = new Map();
+    for (const x of domItems) for (const n of new Set(x.notes)) count.set(n, (count.get(n) || 0) + 1);
+    for (const x of domItems) x.notes = x.notes.filter((n) => n === 'in stock' || n === 'out of stock' || count.get(n) < domItems.length * 0.5);
+  }
+
+  // A page about one product (its own address says so): never read its "similar items" strip as results.
+  const path = (() => { try { const u = new URL(here); return u.pathname; } catch { return ''; } })();
+  const productUrl = /\/(products?|productos?|items?|p)\/[^/]+/.test(path)
+    || !!doc.querySelector('meta[property="og:type"][content="product"]');
+
+  // Product page: one product in the structured data and no list of them.
+  const ogPrice = (doc.querySelector('meta[property="product:price:amount"], meta[property="og:price:amount"]') || { getAttribute: () => '' }).getAttribute('content');
+  const single = ldItems.length === 1 || (ldItems.length > 1 && ldItems.every((x) => x.title === ldItems[0].title));
+  const h1 = doc.querySelector('h1');
+  let display;
+  if (productUrl && store && h1) {
+    for (let box = h1.parentElement, d = 0; box && d < 5 && box.textContent.length < 5000; box = box.parentElement, d++) {
+      if (box.querySelectorAll(heading).length > 1) break;
+      const offers = priceDetails(box);
+      if (offers.price || offers.also.length) { display = offers; break; }
+    }
+  }
+  if (display || ((productUrl || (!resultsUrl && domItems.filter((x) => x.price).length < 4)) && (single || ogPrice) && !(ldItems.length > 3 && !single))) {
+    const it = ldItems[0];
+    const p = (it && it.p) || {};
+    const spec = [];
+    const brand = sq((p.brand && p.brand.name) || (typeof p.brand === 'string' ? p.brand : ''));
+    if (brand) spec.push(`brand ${brand}`);
+    for (const k of ['model', 'mpn', 'gtin13', 'gtin', 'sku']) if (p[k] && typeof p[k] === 'string' && spec.length < 3) spec.push(`${k} ${sq(p[k])}`);
+    const r = p.aggregateRating;
+    if (r && r.ratingValue) spec.push(`rated ${r.ratingValue}${r.reviewCount || r.ratingCount ? ` (${r.reviewCount || r.ratingCount} reviews)` : ''}`);
+    const price = it ? it.price : { cur: codeOf(metaCur) || dollar, amount: fmt(parseNum(ogPrice)) };
+    if (!display && !(Number(price.amount) > 0)) return null;
+    const shown = display
+      ? [display.price ? 'price ' + showOffer(display.price) : 'no total price shown', ...display.also.map((x) => 'also ' + showOffer(x)), display.was && 'was ' + show(display.was)].filter(Boolean).join(' | ')
+      : 'price ' + show(price);
+    return {
+      kind: 'product',
+      text: `[Product page data: ${(it && it.title) || sq((h1 || doc.querySelector('title'))?.textContent).slice(0, 160)} | ${shown}${it && it.notes.length ? ` | ${it.notes.join(' | ')}` : ''}${it && it.o.count > 1 ? ` | ${it.o.count} offers` : ''}${spec.length ? ` | ${spec.join(', ')}` : ''}.]`,
+    };
+  }
+
+  // Which source gives the most products: the cards, the structured data or the page's state.
+  if (productUrl) return null;
+  let items = domItems;
+  let source = 'cards';
+  const priced = (l) => l.filter((x) => x.price || x.also?.length).length;
+  const min = resultsUrl && store ? 1 : 4;
+  if (priced(items) < 4) {
+    const s = fromState();
+    const structured = priced(ldItems) >= priced(s) ? ldItems : s;
+    if (priced(structured) >= 4 && priced(structured) > priced(items)) {
+      items = structured;
+      source = items === ldItems ? 'data' : 'state';
+    }
+  }
+  if (priced(items) < min) return null;
+  // On a page that isn't a search or category, products have to be most of the page.
+  // A grid the page itself calls results, products or a listing counts as a results page.
+  const gridLike = !!grid && /result|listing|listado|catalog|product|grid|items/i.test(`${grid.id} ${grid.getAttribute('class') || ''} ${(grid.parentElement && grid.parentElement.id) || ''}`);
+  if (!resultsUrl && !gridLike && !/\d[\d.,]*\+?\s+(resultados|results|productos|products|items|art[ií]culos)\b/i.test(pageText) && (priced(items) < 8 || domItems.reduce((n, x) => n + x.textLen, 0) / (pageText.length || 1) < 0.5)) return null;
+  // Only on stores: a table of stock or crypto quotes has links and prices too. A long list of
+  // linked product cards can also be a store without a cart.
+  const storeLike = priced(items) >= 8 && source === 'cards' && pageText.length && domItems.reduce((n, x) => n + x.textLen, 0) / pageText.length >= 0.4;
+  if (!storeLike && !store) return null;
+
+  let next = doc.querySelector('link[rel="next"][href], a[rel~="next"][href]');
+  if (!next) next = [...doc.querySelectorAll('a[href]')].find((a) => /^(siguiente|next|pr[oó]xima|next page|página siguiente|›|»|>)$/i.test(sq(a.textContent)) || /^(next|siguiente|next page|página siguiente|go to next page)$/i.test(a.getAttribute('aria-label') || ''));
+  const nextUrl = next ? clean(next.getAttribute('href') || next.href) : '';
+  const total = (/(\d[\d.,]*\s*(?:-|–|a|to)\s*\d[\d.,]*\s+(?:de|of)\s+(?:over\s+|m[aá]s de\s+)?\d[\d.,]*(?:\s+(?:resultados|results|productos|products|items|art[ií]culos))?)|(\d[\d.,]*\+?\s+(?:resultados|results|productos|products|items|art[ií]culos))/i.exec(pageText) || [])[0] || '';
+  const seenUrl = new Set();
+  const out = [];
+  for (const x of items) {
+    const key = x.url || x.title;
+    if (seenUrl.has(key)) continue;
+    seenUrl.add(key);
+    out.push({
+      title: x.title,
+      url: x.url,
+      price: showOffer(x.price),
+      also: (x.also || []).map(showOffer),
+      paymentTerms: !!(x.price?.label || x.also?.some((y) => y.label)),
+      was: x.was ? show(x.was) : '',
+      ship: x.ship ? show(x.ship) : '',
+      notes: x.notes || [],
+      ad: !!x.ad,
+    });
+    if (out.length >= 60) break;
+  }
+  if (out.length < min) return null;
+  const cardsText = domItems.reduce((n, x) => n + x.textLen, 0);
+  return {
+    kind: 'list',
+    results: resultsUrl,
+    source,
+    dollar,
+    total: /^0\D/.test(total) ? '' : sq(total).slice(0, 80),
+    items: out,
+    next: nextUrl && nextUrl !== clean(here) ? nextUrl : '',
+    // How much of the page is the products: a results page is mostly them, a home page isn't.
+    share: pageText.length ? Math.min(1, cardsText / pageText.length) : 0,
+  };
 }
 
 // Some stores answer a first visit with a near-empty stop page (Mercado Libre's "Continuar") that
@@ -703,7 +1884,9 @@ async function inFrames(tabId, func, args) {
 
 async function frameTexts(tabId, selector) {
   const frames = await inFrames(tabId, readPage, [MAX_TEXT, null, selector || '']);
-  return frames.filter((f) => (f.w || 0) >= 120 && (f.h || 0) >= 60 && (f.pdf || String(f.text || '').replace(/\s+/g, '').length >= 30)).slice(0, 8);
+  // Leave consent overlays out of the page's readable iframe content.
+  const noise = /(?:consent|cookie)[-_.\/]/i;
+  return frames.filter((f) => !noise.test(String(f.url || '')) && (f.w || 0) >= 120 && (f.h || 0) >= 60 && (f.pdf || String(f.text || '').replace(/\s+/g, '').length >= 30)).slice(0, 8);
 }
 
 // A PDF (a PDF tab, or a PDF link) as a tool result: its text, or the passages that mention `find`.
@@ -738,9 +1921,13 @@ async function pdfResult(url, { find, pages, ctx, head = '', data, canFind = tru
 }
 
 // read_tab without find: the page's text plus the text of its frames and of PDFs shown in it.
-async function readTabText(tab, selector, ctx) {
-  const page = await inject(tab.id, readPage, [MAX_TEXT, null, selector || '']);
-  if (page.error || page.pdf) return page;
+async function readTabText(tab, selector, ctx, start) {
+  let page = await inject(tab.id, readPage, [MAX_TEXT, null, selector || '', start || 0]);
+  if (page.error || page.pdf || start > 0) return page; // reading on: frames and PDFs came with the first part
+  if (!selector) {
+    page = await withListings(tab.id, page);
+    if (page.listings) return page;
+  }
   const missed = selector && page.text.startsWith(NO_MATCH);
   // A selector that lands on an iframe (or an empty box around one) means its contents.
   const emptyHit = selector && !missed && !page.text.trim();
@@ -787,6 +1974,14 @@ async function findInTab(tab, find, selector) {
   if (!frames.length) return r;
   const hits = frames.flatMap((f) => f.hits.map((h) => `(in frame f${f.frameId}) ${h}`));
   return { ...r, hits: hits.slice(0, 25), total: frames.reduce((n, f) => n + f.total, 0), words: frames.every((f) => f.words), shadow: false };
+}
+
+// fetch's text() always decodes UTF-8, but older stores still send windows-1252 / ISO-8859-1
+// (nnet.com.uy): every accented letter came back garbled. Use the charset the header or a <meta> names.
+function decodeBody(buf, type) {
+  let cs = (/charset=["']?([\w-]+)/i.exec(type || '') || [])[1];
+  if (!cs) cs = (/<meta[^>]+charset=["']?([\w-]+)/i.exec(new TextDecoder('latin1').decode(buf.slice(0, 4096))) || [])[1];
+  try { return new TextDecoder(cs || 'utf-8').decode(buf); } catch { return new TextDecoder('utf-8').decode(buf); }
 }
 
 // ---------------------------------------------------------------------------
@@ -861,6 +2056,21 @@ async function searchBing(query, limit, signal) {
   return out;
 }
 
+// Search pages that suspect a bot don't always refuse: Bing answers with results for something
+// else entirely (a torrent client for "galaxy s25 fe specs"). Results where almost none mention any
+// of the query's words are that, not an answer: treated as no results, so the next engine is tried.
+const SEARCH_STOP = new Set('the and for with what how who when where which why are was its from this that best new near vs versus about does can into your you de la el los las del en con por para que una uno como cual cuál mejor precio y o un'.split(' '));
+function offTopic(query, results) {
+  const words = query.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\b(site|intitle|inurl):\S+/g, ' ')
+    .split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !SEARCH_STOP.has(w));
+  if (!words.length || results.length < 3) return false;
+  const hits = results.filter((r) => {
+    const t = `${r.title} ${r.url} ${r.snippet}`.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    return words.some((w) => t.includes(w));
+  }).length;
+  return hits * 4 < results.length;
+}
+
 async function searchBingTab(query, limit, ctx) {
   const tab = await openAgentTab(`https://www.bing.com/search?q=${encodeURIComponent(query)}${bingCc()}`, ctx, false, false);
   try {
@@ -921,6 +2131,14 @@ export async function releaseComputer(run) {
     await chrome.debugger.detach({ tabId }).catch(() => {});
   }
   stopped.clear();
+}
+
+// A tab in the background gets no animation frames, so pages that open menus and dialogs from them
+// (YouTube's search filters) sit still after a click until the tab is in front. With computer use on,
+// attaching the debugger makes the tab act as if focused, so the click does what it does for a user.
+async function wake(tab, ctx) {
+  if (!ctx?.computer || tab.active || !isWebUrl(tab.url)) return;
+  try { await attachTab(tab, ctx); } catch {}
 }
 
 const withTimeout = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
@@ -1145,7 +2363,7 @@ const str = (description) => ({ type: 'string', description });
 const int = (description) => ({ type: 'integer', description });
 const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 
-const TAB_ID = int("Tab id (omit for the user's current tab).");
+const TAB_ID = int("Tab id (omit, or 0, for the user's current tab).");
 const EL_ID = str('Element id from get_page_elements, e.g. "12", or "f3:7" for an element inside a frame.');
 const DECLINED = 'The user did not approve this. Do not retry it; ask them how to proceed.';
 const MIME = {
@@ -1197,7 +2415,7 @@ export const TOOLS = [
     kind: 'search',
     clientSearch: true, // replaced by the provider's native search when available
     description:
-      'Search the web. Returns titles, URLs and snippets (which often include prices, dates and specs). Use specific queries; run several searches for broad questions at once, then read_url the best results together.',
+      'Search the web. Returns titles, URLs and snippets (which often include prices, dates and specs). Batch independent searches for broad questions, and read pages when you need details the results did not settle.',
     parameters: obj({ query: str('The search query.'), max_results: int('Number of results, 1-15 (default 8).') }, ['query']),
     label: (a) => `Searching “${a.query}”`,
     async run({ query, max_results }, ctx) {
@@ -1207,18 +2425,44 @@ export const TOOLS = [
       for (const engine of [searchDdg, searchBing]) {
         try {
           results = await engine(query, limit, ctx.signal);
+          if (offTopic(query, results)) results = [];
           if (results.length) break;
         } catch (e) {
           if (e.name === 'AbortError') throw e;
           errors.push(e.message);
         }
       }
+      // A real tab searches as the user's browser does (its cookies, no bot suspicion).
       if (!results.length) {
-        try { results = await searchBingTab(query, limit, ctx); } catch (e) { errors.push(e.message); }
+        try {
+          results = await searchBingTab(query, limit, ctx);
+          if (offTopic(query, results)) results = [];
+        } catch (e) { errors.push(e.message); }
       }
-      if (!results.length) return { content: `No results for "${query}".${errors.length ? ' Errors: ' + errors.join('; ') : ''}` };
+      // Quoted phrases (with site:, often several) are what usually leaves a search empty: try
+      // once more without the quotes instead of spending a turn on it.
+      // site: with a path (site:nodejs.org/en/about) matches nothing on these engines: keep the host.
+      let note = '';
+      const loose = query.replace(/"/g, ' ').replace(/\bsite:([^\s/]+)\/\S*/gi, 'site:$1').replace(/\s+/g, ' ').trim();
+      if (!results.length && loose !== query.trim()) {
+        for (const engine of [searchDdg, searchBing]) {
+          try { results = await engine(loose, limit, ctx.signal); } catch (e) { if (e.name === 'AbortError') throw e; }
+          if (offTopic(loose, results)) results = [];
+          if (results.length) break;
+        }
+        if (results.length) note = `No results for the exact query; these are for: ${loose}\n\n`;
+      }
+      if (!results.length) return { content: `No results for "${query}" (the search engines may be refusing automated searches right now). Search again with fewer words and no quotes, or go straight to a site you know has the answer (its own search URL) with read_url.` };
+      // Drop repeated snippets (often boilerplate) and duplicate result URLs.
+      const blurbs = new Map();
+      results.forEach((r) => r.snippet && blurbs.set(r.snippet, (blurbs.get(r.snippet) || 0) + 1));
+      const urls = new Set();
+      results = results.map((r) => ({
+        ...r,
+        snippet: blurbs.get(r.snippet) > 1 ? '' : r.snippet,
+      })).filter((r) => !urls.has(r.url) && urls.add(r.url));
       return {
-        content: results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}\n   ${r.snippet}`).join('\n'),
+        content: note + results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}${r.snippet ? `\n   ${r.snippet.replace(/\s*…?\s*Read more$/, ' …')}` : ''}`).join('\n'),
         sources: results.map(({ title, url }) => ({ title, url })),
         detail: `${results.length} results`,
       };
@@ -1229,14 +2473,24 @@ export const TOOLS = [
     parallel: true,
     kind: 'read',
     description:
-      'Fetch a web page or document (including PDFs) by URL and return its readable text. Use it on search results and links to get full details before answering.',
+      'Fetch readable text from a web page or PDF. Use it for direct links, details missing from search results, or facts that need checking on the page.',
     parameters: obj({
       url: str('Absolute http(s) URL.'),
-      pages: str('For a PDF: the pages to read, e.g. "3" or "10-20" or "21-" (optional).'),
+      pages: str('For a PDF: the pages to read, e.g. "3" or "10-20" or "21-" (optional). For a long web page that was cut: "2" reads its second part, "3" the third.'),
     }, ['url']),
     label: (a) => `Reading ${host(a.url)}`,
     async run({ url, pages }, ctx) {
       url = normalizeUrl(url);
+      const hostKey = hostOf(url);
+      const prior = ctx.readBarriers?.get(url) || ctx.readBarriers?.get(hostKey);
+      if (prior) return readBarrierResult(url, prior.type, prior.tabId);
+      const rememberBarrier = (type, tabId) => {
+        // A blank page can be specific to one URL. Walls usually affect the entire host.
+        const key = type === 'empty' || type === 'shell' ? url : hostKey;
+        (ctx.readBarriers ||= new Map()).set(key, { type, tabId });
+        return readBarrierResult(url, type, tabId);
+      };
+      const part = /^\s*\d+\s*$/.test(pages || '') ? Math.max(1, +pages) : 1; // a long web page is read in parts
       // The same page again in this chat (its result was cleared to save space, or the model
       // forgot it read it) comes from memory for a few minutes instead of loading it again.
       const key = `${ctx.chatId || ''} ${url} ${pages || ''}`;
@@ -1245,20 +2499,27 @@ export const TOOLS = [
         if (hit) return hit;
       }
       let page = null;
+      let emptyShell = false;
       let scripted = true; // unknown until fetched: assume the page may need a real tab
+      let walled = false; // the plain fetch got a bot check (403, 429, a challenge page)
+      let bulky = false; // a big HTML file (an app's scripts and data) for the text it gave
       // A slow server shouldn't hold up the turn: give the fetch (headers and body) a time limit,
       // then fall back to a tab. Stopping the run still aborts it at once.
       const ctl = new AbortController();
       const stop = () => ctl.abort();
       if (ctx.signal?.aborted) stop();
       ctx.signal?.addEventListener('abort', stop, { once: true });
-      const timer = setTimeout(stop, FETCH_TIMEOUT);
+      const timeout = ctx.quick ? 4500 : FETCH_TIMEOUT;
+      const timer = setTimeout(stop, timeout);
       try {
         if (wantsTab(url)) throw new Error('This site only shows its pages in a real tab');
         const res = await fetch(url, { credentials: 'omit', signal: ctl.signal, redirect: 'follow' });
         guardUrl(res.url || url);
+        if (res.status === 401) return rememberBarrier('login');
+        if (res.status === 429 || wallUrl(res.url)) return rememberBarrier('security');
         if (botWall(url, res)) {
           learnWantsTab(url);
+          walled = true;
           throw new Error(`HTTP ${res.status}: a bot check instead of the page`);
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1271,13 +2532,22 @@ export const TOOLS = [
             return { content: `${url} is a PDF that couldn't be read: ${e.message}.`, isError: true };
           }
         }
-        const body = await res.text();
+        const body = decodeBody(await res.arrayBuffer(), type);
         // Built by JavaScript (an app shell, script bundles, a noscript notice)? Then a tab may show more.
         scripted = /<script|<noscript|id=["'](root|app|__next|__nuxt)["']/i.test(body);
-        if (/html|xml/i.test(type) || /^\s*</.test(body)) {
+        bulky = body.length > 100000;
+        if (/^image\//i.test(type)) {
+          page = { title: url, url: res.url || url, text: '', imageLabels: true };
+        } else if (/html|xml/i.test(type) || /^\s*</.test(body)) {
           const doc = new DOMParser().parseFromString(body, 'text/html');
-          page = readPage(MAX_TEXT, doc);
+          const type = readPageType(doc, res.url || url);
+          if (type && type !== 'shell') return rememberBarrier(type);
+          emptyShell = type === 'shell';
+          page = readPage(MAX_TEXT, doc, '', 0, part);
           page.url = res.url || url;
+          if ((PRICE_RE.test(page.text) || page.imageLabels) && !TAB_FIRST.test(hostOf(page.url))) {
+            try { page = withShop(page, shopListings(doc, page.url)); } catch {} // a page it can't make sense of stays as read
+          }
         } else {
           page = { title: url, url: res.url || url, text: body.slice(0, MAX_TEXT) };
         }
@@ -1285,30 +2555,99 @@ export const TOOLS = [
         if (ctx.signal?.aborted || /blocked Rold/.test(e.message)) throw e;
         // The server itself is slow (a tab would wait on it just the same): say so and move on.
         if (e.name === 'AbortError') {
-          return { content: `${host(url)} didn't answer within ${FETCH_TIMEOUT / 1000} seconds. Use another source, or open it with open_tab only if this site is essential.`, isError: true };
+          return { content: `${host(url)} didn't answer within ${timeout / 1000} seconds. Use another source.`, isError: true };
         }
       } finally {
         clearTimeout(timer);
         ctx.signal?.removeEventListener('abort', stop);
       }
       // A short static page is complete as fetched; loading it again in a tab only costs time.
-      if (!page || page.text.length < 80 || (page.text.length < 400 && scripted)) {
+      // A store listing whose products are drawn by scripts (sort menu or cart, but no price in
+      // the fetched text) is only the store's frame: the products show up in a tab.
+      const storeFrame = !!page && scripted && !page.listings && page.text.length < 8000
+        && /\bordenar\b|sort by|carrito|add to cart|a(ñ|n)adir al carrito|agregar al carrito|resultados de (la )?b(ú|u)squeda|search results/i.test(page.text);
+      const empty = storeFrame && STORE_EMPTY.test(page.text);
+      const shell = storeFrame && !empty && !STORE_PRICE.test(page.text);
+      // A few hundred characters out of a big scripted page (a sports site's fixtures, a dashboard,
+      // a comparison tool or spec sheet drawn from its data) are its menus and footer: a tab shows
+      // the real content.
+      if (!empty && (!page || emptyShell || (scripted && (page.text.length < 400 || (bulky && page.text.length < 2500))) || shell || (ctx.computer && needsScreenshot(page)))) {
         try {
-          const viaTab = await readViaTab(url, ctx);
-          if (viaTab && (!page || viaTab.text.length > page.text.length)) page = viaTab;
+          const viaTab = await readViaTab(url, ctx, shell, part);
+          if (viaTab?.barrier) {
+            if (!page || emptyShell || shell || page.text.length < 80 || viaTab.barrier !== 'shell') {
+              return rememberBarrier(viaTab.barrier, viaTab.tabId);
+            }
+          } else if (viaTab) {
+            const useTab = !page || emptyShell || viaTab.text.length > page.text.length ||
+              (shell && (viaTab.listings || STORE_PRICE.test(viaTab.text) || STORE_EMPTY.test(viaTab.text)));
+            page = useTab ? viaTab : { ...page, tabId: viaTab.tabId };
+            if (useTab) emptyShell = false;
+          }
         } catch (e) {
           if (e.name === 'AbortError') throw e;
           if (!page) throw e;
         }
       }
-      if (!page || !page.text) return { content: `Could not extract any text from ${url}.` };
+      // A short challenge after a refused fetch is a wall.
+      if (!page || !page.text || (walled && page.text.length < 600 && /captcha|verify (you are|you're) (a )?human|not a robot|are you a robot|access denied|acceso denegado|forbidden|prohibido|unusual traffic|just a moment|enable javascript/i.test(page.text))) {
+        return rememberBarrier(walled ? 'security' : emptyShell ? 'shell' : 'empty', page?.tabId);
+      }
+      if (emptyShell) return rememberBarrier('shell', page.tabId);
+      // A store shell has no prices and should stay out of the read cache.
+      const thin = TAB_FIRST.test(hostOf(url)) && !page.listings && !PRICE_RE.test(page.text);
       noteRead(ctx, { url: page.url || url, title: page.title, text: page.text });
-      return keepRead(key, {
-        content: `Title: ${page.title}\nURL: ${page.url || url}\n\n${page.text}`,
+      const result = {
+        content: `Title: ${page.title}\nURL: ${page.url || url}\n\n${page.text}${page.tabId != null ? screenshotNote(page.tabId) : thin ? '\n\n[This read contains no listings or prices. Use another source for those details.]' : ''}`,
         sources: [{ title: page.title || host(url), url: page.url || url }],
-        detail: `${page.text.length.toLocaleString()} chars`,
+        detail: page.listings ? `${page.listings} listings` : `${page.text.length.toLocaleString()} chars`,
         url: page.url || url,
+        thin,
+      };
+      return page.tabId != null ? result : keepRead(key, result);
+    },
+  },
+  {
+    name: 'read_urls',
+    parallel: true,
+    kind: 'read',
+    description: 'Read 2 to 4 known web URLs concurrently in a single tool call. Use for independent sources such as store search pages. Each page is returned separately with its own URL.',
+    parameters: obj({
+      urls: { type: 'array', items: str('Absolute http(s) URL.'), minItems: 2, maxItems: 4 },
+    }, ['urls']),
+    label: ({ urls }) => Array.isArray(urls) ? `Reading ${urls.length} pages together` : 'Reading pages',
+    async run({ urls }, ctx) {
+      if (!Array.isArray(urls) || urls.length < 2 || urls.length > 4 || urls.some((url) => typeof url !== 'string')) {
+        return { content: 'Pass 2 to 4 web URLs in urls. Use read_url for a single page.', isError: true };
+      }
+      const read = TOOLS.find((t) => t.name === 'read_url');
+      const addresses = [...new Set(urls.map((url) => url.trim()))];
+      const results = await Promise.all(addresses.map(async (url) => {
+        try {
+          return await read.run({ url }, ctx);
+        } catch (e) {
+          if (e.name === 'AbortError') throw e;
+          return { content: `Could not read ${url}: ${e.message}`, isError: true };
+        }
+      }));
+      const count = results.filter((r) => r.sources?.length && !r.thin).length;
+      const images = [];
+      const sections = results.map((r, i) => {
+        let text = `## Page ${i + 1}: ${addresses[i]}\n${r.content}`;
+        if (r.images?.length) {
+          text += `\nImages for this page: ${r.images.map((_, n) => images.length + n + 1).join(', ')}.`;
+          images.push(...r.images);
+        }
+        return text;
       });
+      return {
+        content: sections.join('\n\n'),
+        ...(images.length ? { images } : {}),
+        urls: results.filter((r) => !r.isError && r.url).map((r) => r.url),
+        sources: results.flatMap((r) => r.sources || []),
+        detail: `Read ${count} of ${addresses.length} pages`,
+        isError: results.every((r) => r.isError),
+      };
     },
   },
   {
@@ -1362,12 +2701,17 @@ export const TOOLS = [
       selector: str('CSS selector of the part to read (optional).'),
       find: str('Words or a name to look for, e.g. "quietfox" or "refund policy" (optional). Returns each passage that contains them.'),
       pages: str('For a PDF: the pages to read, e.g. "3" or "10-20" or "21-" (optional; default from the start). A scanned PDF comes back as images of these pages.'),
+      start: { type: 'integer', description: 'For a long page that was cut: the character position to read from, as the cut note gives (optional).' },
       all_rows: { type: 'boolean', description: 'For a long table or list that only keeps the rows on screen (ERPs, spreadsheets, admin grids, feeds): scroll through it (or the one in selector), collect every row, then scroll back. Use it when the result says rows are missing, or before counting or totaling rows.' },
     }),
     label: (a) => (a.all_rows ? 'Reading every row' : a.find ? `Looking for “${String(a.find).slice(0, 40)}”` : a.tab_id ? 'Reading a tab' : 'Reading your tab'),
-    async run({ tab_id, selector, find, pages, all_rows }, ctx) {
+    async run({ tab_id, selector, find, pages, all_rows, start }, ctx) {
       const tab = await targetTab(tab_id);
       if (isBlockedUrl(tab.url)) throw new Error(blockedText(tab.url));
+      if (isWebUrl(tab.url) && !isPdfUrl(tab.url)) {
+        const type = wallUrl(tab.url) ? 'security' : await inject(tab.id, readPageType).catch(() => '');
+        if (type) return readBarrierResult(tab.url, type, type === 'shell' && canScreenshot(ctx, tab) ? tab.id : undefined);
+      }
       if (all_rows && isWebUrl(tab.url) && !isPdfUrl(tab.url)) {
         const r = await injectAt(tab.id, 0, collectList, [selector || '', 5000]);
         if (r?.error) return { content: r.error, isError: true };
@@ -1378,7 +2722,7 @@ export const TOOLS = [
           body += row + '\n';
           shown++;
         }
-        const where = r.page ? 'the page' : 'the scrolling list';
+        const where = r.table ? 'the longest table on the page' : r.page ? 'the page' : 'the scrolling list';
         const note = [
           `Collected ${r.rows.length} rows by scrolling through ${where}${r.total ? ` (the table says it has ${r.total})` : ''}${r.ended ? '' : '; stopped before the end (time or size limit)'}. The user's scroll position was restored.`,
           shown < r.rows.length ? `Only the first ${shown} fit here.` : '',
@@ -1474,14 +2818,19 @@ export const TOOLS = [
         };
       }
       let page;
-      try { page = await readTabText(tab, selector, ctx); } catch (e) { return pdfOr(e); }
+      start = Math.max(0, Number(start) || 0);
+      try { page = await readTabText(tab, selector, ctx, start); } catch (e) { return pdfOr(e); }
       if (page.error) return { content: page.error, isError: true, url: page.url };
       if (page.pdf) return pdfOr(new Error('This PDF could not be read.'));
-      if (!selector) noteRead(ctx, page);
+      if (!selector && !start && !page.visuals && !page.frames && !page.pdfs && page.text === '(no text)') {
+        return readBarrierResult(page.url, 'empty', canScreenshot(ctx, tab) ? tab.id : undefined);
+      }
+      if (!selector && !start) noteRead(ctx, page);
       const extra = [page.frames && `${page.frames} frame${page.frames === 1 ? '' : 's'}`, page.pdfs && `${page.pdfs} PDF${page.pdfs === 1 ? '' : 's'}`].filter(Boolean);
       const notes = [
         page.lazy && `[This page has a table or list that only keeps the rows on screen (${page.lazy}), so rows above and below are missing from this text. Call read_tab with all_rows=true to collect every row before counting, totaling or saying something isn't there.]`,
-        page.visuals && `[The page has ${page.visuals} chart${page.visuals === 1 ? '' : 's'} or drawing${page.visuals === 1 ? '' : 's'} (canvas/SVG) whose content isn't in this text.${ctx?.vision ? ' Use screenshot to see them when they matter.' : ''}]`,
+        page.visuals && `[The page has ${page.visuals} chart${page.visuals === 1 ? '' : 's'} or drawing${page.visuals === 1 ? '' : 's'} (canvas/SVG) whose content isn't in this text.]`,
+        !start && canScreenshot(ctx, tab) && needsScreenshot(page) && screenshotNote(tab.id).trimStart(),
       ].filter(Boolean).join('\n');
       return {
         content: `Tab id=${tab.id}\nTitle: ${page.title}\nURL: ${page.url}\n\n${page.text || '(no text)'}${notes ? '\n\n' + notes : ''}`,
@@ -1519,13 +2868,16 @@ export const TOOLS = [
     description: 'Navigate an existing tab to a URL, or go back/forward. Defaults to the current tab.',
     parameters: obj({ tab_id: TAB_ID, url: str('URL, or "back" / "forward".') }, ['url']),
     label: (a) => (a.url === 'back' || a.url === 'forward' ? `Going ${a.url}` : `Navigating to ${host(a.url)}`),
-    async run({ tab_id, url }) {
+    async run({ tab_id, url }, ctx) {
       const tab = await targetTab(tab_id);
       if (url === 'back') await chrome.tabs.goBack(tab.id);
       else if (url === 'forward') await chrome.tabs.goForward(tab.id);
       else await chrome.tabs.update(tab.id, { url: normalizeUrl(url) });
       await sleep(400);
       await waitForTab(tab.id);
+      // "complete" comes before an app (YouTube, a store) has drawn its results: wait for the text,
+      // as open_tab does, so the next read doesn't see an empty shell.
+      await waitForText(tab.id, ctx);
       const t = await chrome.tabs.get(tab.id);
       return { content: `Tab id=${t.id} is now at: ${t.title} (${t.url})`, url: t.url };
     },
@@ -1545,7 +2897,15 @@ export const TOOLS = [
     async run({ tab_id, selector, include_text }) {
       const tab = await targetTab(tab_id);
       if (!isWebUrl(tab.url)) return { content: `Tab id=${tab.id} (${tab.url}) is not a web page, so it can't be scanned.`, isError: true };
-      const v = await pageView(tab.id, { selector: selector || '', text: !!include_text, limit: include_text ? 250 : 300 });
+      // A page still loading or drawing (an app's shell, a bot check that reloads into the page)
+      // would show next to nothing: give it a moment to fill in first.
+      await settle(tab.id, 300, 3000);
+      const opts = { selector: selector || '', text: !!include_text, limit: include_text ? 250 : 300 };
+      let v = await pageView(tab.id, opts);
+      if (!v.error && v.count < 3) {
+        await settle(tab.id, 600, 5000);
+        v = await pageView(tab.id, opts);
+      }
       if (v.error) return { content: v.error, isError: true };
       return { content: `Tab id=${tab.id} | ${v.title} | ${v.url}\n${v.text}`, detail: `${v.count} elements`, url: v.url };
     },
@@ -1601,6 +2961,7 @@ export const TOOLS = [
       const ok = await approve(ctx, `Click ${d.tag} “${d.label || '(no label)'}” on ${host(tab.url)}${args.dialog === 'accept' ? ' and answer OK to the page’s dialog' : ''}${d.filled ? `\nSends: ${d.filled}` : ''}`, crucial);
       if (!ok) return { content: DECLINED, isError: true };
       const before = await tabIds();
+      await wake(tab, ctx);
       await armPage(tab.id, frameId, dialogPlan(args, crucial));
       const r = await injectAt(tab.id, frameId, clickEl, [local]);
       if (!r?.ok) return { content: r?.error || 'Click failed.', isError: true };
@@ -1641,6 +3002,7 @@ export const TOOLS = [
       const crucial = !!consequential || (!!submit && !d.search);
       const ok = await approve(ctx, `Type “${text}” into “${d.label || d.tag}”${submit ? ' and submit' : ''} on ${host(tab.url)}`, crucial);
       if (!ok) return { content: DECLINED, isError: true };
+      await wake(tab, ctx);
       if (submit) await armPage(tab.id, frameId, dialogPlan({}, crucial));
       const r = await injectAt(tab.id, frameId, typeEl, [local, String(text), !!submit, !!append]);
       if (!r?.ok) return { content: r?.error || 'Typing failed.', isError: true };
@@ -1702,10 +3064,11 @@ export const TOOLS = [
       const el = element_id == null || element_id === '' ? null : parseEl(element_id);
       const frameId = el?.frameId || 0;
       const d = await injectAt(tab.id, frameId, describeEl, [el ? el.local : null]);
-      const crucial = !!consequential || args.dialog === 'accept' || (k === 'Enter' && !!d && !d.search && (d.multiline || d.submit || d.tag === 'input'));
+      const crucial = !!consequential || args.dialog === 'accept' || (k === 'Enter' && !!d && crucialEnter(d));
       const ok = await approve(ctx, `Press ${key}${d?.label ? ` on “${d.label}”` : ''} on ${host(tab.url)}${args.dialog === 'accept' ? ' and answer OK to the page’s dialog' : ''}`, crucial);
       if (!ok) return { content: DECLINED, isError: true };
       const before = await tabIds();
+      await wake(tab, ctx);
       await armPage(tab.id, frameId, dialogPlan(args, crucial));
       const r = await injectAt(tab.id, frameId, pressKeyEl, [el ? el.local : null, k]);
       if (!r?.ok) return { content: r?.error || 'Key press failed.', isError: true };
@@ -1754,7 +3117,7 @@ export const TOOLS = [
       const crucialStep = (s, d) =>
         s.action === 'click' ? crucialClick(d)
         : s.action === 'type' ? !!s.submit && !d.search
-        : s.key === 'Enter' && !d.search && (d.multiline || d.submit || d.tag === 'input');
+        : s.key === 'Enter' && crucialEnter(d);
       // One approval up front for the crucial steps that are already on the page.
       const approved = new Set();
       if (ctx.permission !== 'full') {
@@ -1782,6 +3145,7 @@ export const TOOLS = [
           if (consequential) steps.forEach((_, i) => approved.add(i));
         }
       }
+      await wake(tab, ctx);
       const log = [];
       for (let i = 0; i < steps.length; i++) {
         const s = steps[i];
@@ -1812,9 +3176,10 @@ export const TOOLS = [
               break;
             }
             log.push(`${n} ${s.action === 'click' ? 'clicked' : r.chose ? `chose “${r.chose}” in` : 'typed into'} ${d.tag} “${d.label}”${r.covered ? ` (warning: ${r.covered} was on top of it)` : ''}`);
-            await sleep(acts ? 700 : 150);
+            // Let the page react before the next step (a menu opening, suggestions appearing).
+            await sleep(150);
+            await settle(tab.id, acts ? 400 : 250, acts ? 4000 : 1500);
             if (acts) {
-              await waitForTab(tab.id, 8000);
               const events = await pageEvents(tab.id, el.frameId, before, ctx);
               if (events) log.push(events.trim());
             }
@@ -1831,8 +3196,8 @@ export const TOOLS = [
             const r = await injectAt(tab.id, el?.frameId || 0, pressKeyEl, [el ? el.local : null, k]);
             if (!r?.ok) throw new Error(r?.error || 'failed');
             log.push(`${n} pressed ${s.key}`);
-            await sleep(k === 'Enter' ? 900 : 200);
-            if (k === 'Enter') await waitForTab(tab.id, 8000);
+            await sleep(150);
+            await settle(tab.id, k === 'Enter' ? 400 : 250, k === 'Enter' ? 4000 : 1500);
           } else if (s.action === 'scroll') {
             const r = await injectAt(tab.id, el?.frameId || 0, scrollEl, [s.direction || 'down', el ? el.local : null]);
             log.push(`${n} scrolled ${s.direction || 'down'} (${r.y}/${r.max}px)`);
@@ -2477,7 +3842,7 @@ export const TOOLS = [
     kind: 'todo',
     silent: true,
     description:
-      'Show the user a checklist for a multi-step task (3 or more steps) and keep it current. Send the whole list every time, with each item\'s status. Mark an item in_progress when you start it and done when it is verified; use blocked (with the reason in the text) for anything you could not finish. Skip it for quick questions and for follow-ups in a chat already under way.',
+      'Show the user a checklist for a multi-step task that needs tracking. Skip it for lookups, simple comparisons and follow-ups. Send the whole list with each item\'s status. Mark in_progress when you start, done when verified, or blocked with the reason.',
     parameters: obj(
       {
         todos: {

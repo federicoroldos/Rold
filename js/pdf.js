@@ -24,13 +24,20 @@ export const isPdfUrl = (u) => /\.pdf($|[?#])/i.test(String(u || '').split('#')[
 function pageText(items) {
   let out = '';
   let lastY = null;
+  let lastEnd = null;
   for (const it of items) {
     if (typeof it.str !== 'string') continue;
     const y = it.transform?.[5];
-    if (lastY != null && y != null && Math.abs(y - lastY) > 2 && !out.endsWith('\n')) out += '\n';
+    const x = it.transform?.[4];
+    const newLine = lastY != null && y != null && Math.abs(y - lastY) > 2;
+    if (newLine && !out.endsWith('\n')) out += '\n';
+    // A wide gap between two pieces on the same line is a table's column break: marking it with
+    // " | " tells "16 | 5.16 | 25.1" (empty cells between) from a row of three plain numbers.
+    else if (!newLine && lastEnd != null && x != null && it.str.trim() && out && !out.endsWith('\n') && x - lastEnd > Math.max(8, (it.height || 0) * 1.5)) out += ' | ';
     out += it.str;
     if (it.hasEOL) out += '\n';
     if (y != null) lastY = y;
+    if (x != null && it.str.trim()) lastEnd = x + (it.width || 0);
   }
   return out.replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }

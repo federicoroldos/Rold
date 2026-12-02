@@ -18,7 +18,8 @@ export function snapshotPage(opts) {
   const SKIP = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG|META|LINK|HEAD|SLOT|BR|HR|IMG|VIDEO|AUDIO|CANVAS|OBJECT|PICTURE|SOURCE)$/;
   const TEXT_BLOCK = /^(P|LI|H[1-6]|TD|TH|DT|DD|BLOCKQUOTE|LABEL|FIGCAPTION|PRE|CAPTION|LEGEND)$/;
   const vh = innerHeight;
-  const clean = (s, n = 80) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
+  // Icon fonts draw with private-use characters (" Guardado"): they read as nothing.
+  const clean = (s, n = 80) => String(s || '').replace(/[-]/g, '').replace(/\s+/g, ' ').trim().slice(0, n);
   const idOf = (el) => {
     let id = S.ids.get(el);
     if (!id) { id = String(S.next++); S.ids.set(el, id); }
@@ -59,6 +60,10 @@ export function snapshotPage(opts) {
     if (tag === 'SELECT') return 'select';
     if (ROLES.test(role)) return role;
     if (el.isContentEditable && !(el.parentElement && el.parentElement.isContentEditable)) return 'editable';
+    // A label clicks the control it names, and that control is listed already (Booking's filters),
+    // unless the real checkbox is hidden away and the label is all there is to click.
+    const lc = el.closest('label')?.control;
+    if (lc && lc !== el && shown(lc)) { const r = lc.getBoundingClientRect(); if (r.width >= 1 && r.height >= 1) return ''; }
     const inner = 'a[href],button,input,textarea,select,[role=button],[role=link],[role=checkbox],[role=tab]';
     const clicky = el.hasAttribute('onclick') || (el.getAttribute('tabindex') !== null && el.tabIndex >= 0) || /\bclick\b/.test(el.getAttribute('jsaction') || '');
     const cur = getComputedStyle(el).cursor;
@@ -119,26 +124,41 @@ export function snapshotPage(opts) {
       if (h && !/^javascript:|^#$/.test(h)) {
         try {
           const u = new URL(el.href);
-          x += ` -> ${(u.origin === location.origin ? u.pathname + u.search + u.hash : u.href).slice(0, 100)}`;
+          // Keep filters and opaque identifiers so the link still points at the same item.
+          for (const k of [...u.searchParams.keys()]) {
+            if (/^(utm_\w+|gclid|fbclid|msclkid|srsltid|tracking)$/i.test(k)) u.searchParams.delete(k);
+          }
+          let t = u.origin === location.origin ? u.pathname + u.search + u.hash : u.href;
+          if (t.length > 100) t = t.slice(0, 100) + '…';
+          // A card links to one page from its picture, title, rating and price: the address once is enough.
+          const prev = seenHref.get(t);
+          if (prev !== undefined && items.length - prev <= 12) { x += ' (same link as above)'; dupOf = { i: prev, t }; }
+          else x += ` -> ${t}`;
+          seenHref.set(t, items.length);
         } catch {}
       }
     }
     return x;
   };
+  // A display:contents wrapper has no box of its own, so checkVisibility calls it hidden, but its
+  // children show (React apps wrap whole sections that way: GitHub's issue list).
   const shown = (el) => {
-    if (el.checkVisibility && !el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true })) return false;
+    if (el.checkVisibility && !el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true })) return getComputedStyle(el).display === 'contents';
     return true;
   };
 
+  const seenHref = new Map(); // address -> where it was last listed
+  let dupOf = null; // set while a link is described: the earlier item with the same address
   const items = []; // { d: depth, id?, t: text, off?: offscreen, area?: true }
   let dialog = '';
+  let dlgItems = null; // the open dialog's own lines, listed first
   const walkKids = (node, d, quiet) => {
     if (node.shadowRoot) for (const c of node.shadowRoot.children) walk(c, d, quiet);
     for (const c of node.childNodes) {
       if (c.nodeType === 1) walk(c, d, quiet);
       else if (c.nodeType === 3 && o.text && !quiet) {
         const t = clean(c.nodeValue, 200);
-        if (t.length > 1) items.push({ d, t });
+        if (t.length > 1) items.push({ d, t, x: true });
       }
     }
   };
@@ -162,23 +182,58 @@ export function snapshotPage(opts) {
     const heading = /^H[1-6]$/.test(el.tagName) ? +el.tagName[1] : role === 'heading' ? +(el.getAttribute('aria-level') || 2) : 0;
     if (heading) {
       const t = clean(el.innerText || el.textContent, 120);
-      if (t) items.push({ d, t: `${'#'.repeat(Math.min(6, heading))} ${t}` });
+      const hashes = '#'.repeat(Math.min(6, heading));
+      const at = items.length;
+      if (t) items.push({ d, t: `${hashes} ${t}` });
       walkKids(el, d, true);
+      // A heading that is only a link (a result's title on GitHub, Booking, YouTube) would say the
+      // same words twice: one line, the link marked as the heading.
+      const only = items[at + 1];
+      if (t && items.length === at + 2 && only.id) {
+        const name = (/"([^"]*)"/.exec(only.t)?.[1] || '').slice(0, 40);
+        if (name && (t.startsWith(name) || name.startsWith(t.slice(0, 40)))) {
+          only.t = `${hashes} ${only.t}`;
+          only.d = d;
+          items[at].gone = true;
+        }
+      }
       return;
     }
     const kind = kindOf(el);
+    // A guessed "clickable" inside a control (the swatch in a label option, the text of a suggestion)
+    // is the same click as its parent: not listed again.
+    if ((kind === 'clickable' || kind === 'draggable') && quiet) { walkKids(el, d, quiet); return; }
     if (kind) {
       const r = el.getBoundingClientRect();
       if (r.width >= 1 && r.height >= 1) {
         const st = states(el, kind);
         const off = r.bottom < 0 || r.top > vh;
+        const y = r.top;
         let name = labelOf(el);
         if (!name) {
           const h = iconHint(el);
           const bg = !h && !el.querySelector('svg,img') && getComputedStyle(el).backgroundColor;
-          name = h ? `icon: ${h}` : el.querySelector('svg,img') ? 'icon only: identify it by its picture in screenshot labels=true' : bg && !/rgba\(.*, 0\)|transparent/.test(bg) ? `color ${bg}` : '';
+          name = h ? `icon: ${h}` : el.querySelector('svg,img') ? 'icon only (screenshot labels=true shows which)' : bg && !/rgba\(.*, 0\)|transparent/.test(bg) ? `color ${bg}` : '';
         }
-        items.push({ d, id: idOf(el), t: `${kind} "${name}"${st.length ? ` (${st.join(', ')})` : ''}${extra(el, kind)}${off ? ' (offscreen)' : ''}`, off });
+        dupOf = null;
+        const ex = extra(el, kind);
+        // A card's picture link (no name, or just a duration) comes before its title link: list the
+        // title with the address and leave the picture out.
+        if (dupOf) {
+          const p = items[dupOf.i];
+          const pn = /^link "([^"]*)"/.exec(p?.t || '')?.[1];
+          // The channel's name again after "Ir al canal X": nothing new, and the same link.
+          if (p?.id && pn && name && name.length < pn.length && pn.toLowerCase().includes(name.toLowerCase()) && !/^icon/.test(name)) { seenHref.set(dupOf.t, dupOf.i); return; }
+          if (p?.id && pn !== undefined && (!pn || /^icon/.test(pn) || /^\d{1,2}:\d\d/.test(pn) || pn.length < 0.4 * name.length)) {
+            p.gone = true; // marked, not removed: other code keeps item positions
+            seenHref.set(dupOf.t, items.length);
+            items.push({ d, id: idOf(el), t: `${kind} "${name}"${st.length ? ` (${st.join(', ')})` : ''}${ex.replace(' (same link as above)', ` -> ${dupOf.t}`)}${off ? ' (offscreen)' : ''}`, off });
+            if (kind === 'select' || kind === 'editable') return;
+            walkKids(el, d + 1, true);
+            return;
+          }
+        }
+        items.push({ d, id: idOf(el), t: `${kind} "${name}"${st.length ? ` (${st.join(', ')})` : ''}${ex}${off ? ' (offscreen)' : ''}`, off, y });
         if (kind === 'select' || kind === 'editable') return;
         walkKids(el, d + 1, true);
         return;
@@ -192,6 +247,17 @@ export function snapshotPage(opts) {
       items.push({ d, t: `${modal ? 'dialog' : area}${name ? ` "${name}"` : ''}:`, area: true });
       walkKids(el, d + 1, quiet);
       if (items.length === at + 1) { items.pop(); return; } // empty area
+      // A site footer (terms, privacy, careers, social links) is rarely what a task needs: one line
+      // with its first names, and the way to list it.
+      if (area === 'contentinfo' && !modal && !o.selector) {
+        const ctl = items.slice(at + 1).filter((i) => i.id);
+        if (ctl.length > 8) {
+          const names = ctl.slice(0, 8).map((i) => /"([^"]*)"/.exec(i.t)?.[1]).filter(Boolean).join(', ');
+          items.length = at;
+          items.push({ d, t: `contentinfo: ${ctl.length} footer links and buttons (${names}, …) not listed; pass selector "footer, [role=contentinfo]" to see them` });
+          return;
+        }
+      }
       // Only a dialog that really blocks the page earns the "A dialog is open" header: role=dialog
       // alone is also used for toolbars and popovers (Excalidraw marks its whole UI that way).
       if (modal && !dialog) {
@@ -202,13 +268,13 @@ export function snapshotPage(opts) {
           const big = r.width * r.height > 0.08 * innerWidth * innerHeight && r.width * r.height < 0.95 * innerWidth * innerHeight;
           blocking = big && /dialog/.test(role);
         }
-        if (blocking) dialog = name || 'untitled';
+        if (blocking) { dialog = name || 'untitled'; dlgItems = items.slice(at); }
       }
       return;
     }
     if (o.text && !quiet && TEXT_BLOCK.test(el.tagName) && !el.querySelector('a[href],button,input,textarea,select,[role],[contenteditable],[tabindex],iframe')) {
       const t = clean(el.innerText, 300);
-      if (t) items.push({ d, t: el.tagName === 'LI' ? `- ${t}` : t });
+      if (t) items.push({ d, t: el.tagName === 'LI' ? `- ${t}` : t, x: el.tagName !== 'LI' });
       return;
     }
     walkKids(el, d, quiet);
@@ -223,14 +289,47 @@ export function snapshotPage(opts) {
   }
   if (root) walkKids(root, 0, false);
 
+  // A card's text comes as many one-line blocks (rating, count, kind, address, hours): one line
+  // with dots between them, and no repeat of the title the link above already says.
+  for (let i = items.length - 1; i >= 0; i--) if (items[i].gone) items.splice(i, 1);
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (!it.x) continue;
+    let same = false;
+    for (let j = i - 1; j >= Math.max(0, i - 3) && !same; j--) {
+      const nm = items[j].id && /"([^"]*)"/.exec(items[j].t)?.[1];
+      same = !!nm && it.t.length >= 8 && ((nm.startsWith(it.t) && it.t.length >= nm.length * 0.8) || (it.t.startsWith(nm) && nm.length >= it.t.length * 0.8));
+    }
+    if (same) { items.splice(i--, 1); continue; }
+    const prev = items[i - 1];
+    if (prev?.x && prev.d === it.d && it.t.length <= 60 && prev.t.length + it.t.length < 300) { prev.t += /^[·•]/.test(it.t) ? ` ${it.t}` : ` · ${it.t}`; items.splice(i--, 1); }
+  }
+
+  // A heading in a card that only repeats the title of the link before it (Booking's tiles).
+  for (let i = 1; i < items.length; i++) {
+    const h = /^#{1,6} (.+)$/.exec(items[i].t);
+    if (!h || h[1].length < 4) continue;
+    for (let j = i - 1; j >= Math.max(0, i - 2); j--) {
+      const nm = items[j].id && /^[^"]*"([^"]*)"/.exec(items[j].t)?.[1];
+      if (nm && items[i].d > items[j].d && nm.toLowerCase().includes(h[1].toLowerCase())) { items[i].gone = true; break; }
+    }
+  }
+  for (let i = items.length - 1; i >= 0; i--) if (items[i].gone) items.splice(i, 1);
+
   // Too many elements: drop the offscreen ones first, then cut.
   let omitted = 0;
   let list = items;
   const count = () => list.filter((i) => i.id).length;
+  // A long page lists what is on screen and the next few screens; the rest is a scroll away.
+  if (count() > 80 && !o.selector) {
+    const before = count();
+    list = list.filter((i) => !(i.off && i.y > vh * 3));
+    omitted = before - count();
+  }
   if (count() > limit) {
     const before = count();
     list = list.filter((i) => !i.off);
-    omitted = before - count();
+    omitted += before - count();
   }
   let cut = 0;
   if (count() > limit) {
@@ -239,30 +338,73 @@ export function snapshotPage(opts) {
     for (const i of list) { if (i.id && ++n > limit) { cut++; continue; } keep.push(i); }
     list = keep;
   }
+  // What a click just opened comes first, ahead of the page behind it.
+  let dlgN = 0;
+  if (dlgItems) {
+    const mine = list.filter((i) => dlgItems.includes(i));
+    if (mine.length) { dlgN = mine.length; list = [...mine, ...list.filter((i) => !mine.includes(i))]; }
+  }
   const keyOf = (i) => `${i.id || ''}|${i.t.replace(/ \(offscreen\)$/, '')}`;
   const keys = list.map(keyOf);
+  // The baseline holds every item, also those left out of the list as far offscreen, so scrolling a bit
+  // doesn't make them look new.
+  const allKeys = items.map(keyOf);
   const here = location.origin + location.pathname;
   let changes = null;
   if (o.diff && S.prev && S.prev.page === here) {
     const old = new Set(S.prev.keys);
-    const now = new Set(keys);
+    const now = new Set(allKeys);
     const added = list.filter((i, j) => !old.has(keys[j]));
     let removed = 0;
     for (const k of old) if (!now.has(k)) removed++;
-    changes = { added: added.map(({ d, id, t }) => ({ d: 0, id, t })), removed };
+    // A dialog counts as just opened only if its lines are new: a sign-in flyout that was already there is not news.
+    const dlgNew = dlgN > 0 && list.slice(0, dlgN).some((i, j) => !old.has(keys[j]));
+    changes = { added: added.map(({ d, id, t }) => ({ d: 0, id, t })), removed, dlgNew };
   }
-  S.prev = { page: here, keys };
+  // A look at one part of the page (a selector) must not become the baseline the next action is compared with
+  // (the caller takes a whole-page baseline separately).
+  if (!o.selector) S.prev = { page: here, keys: allKeys };
   return {
     title: document.title,
     url: location.href,
     items: list.map(({ d, id, t }) => ({ d, id, t })),
     changes,
     dialog,
+    dlgN,
     missed,
     omitted,
     cut,
     scroll: { y: Math.round(scrollY), max: Math.max(0, document.documentElement.scrollHeight - innerHeight) },
   };
+}
+
+// Waits until the page stops adding and removing content (quiet ms without such changes), or max
+// ms. Single-page apps (flight searches, filters, autocomplete lists) fill in a moment after the
+// click; a fixed pause either misses them or wastes time. Attribute changes (animations,
+// carousels) don't count. Resolves how long it waited and whether the page went quiet.
+export function settleDom(quiet, max) {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    let last = t0;
+    let mo = null;
+    try {
+      mo = new MutationObserver((recs) => {
+        for (const r of recs) {
+          if (r.type === 'characterData' || r.addedNodes.length || r.removedNodes.length) { last = Date.now(); break; }
+        }
+      });
+      mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    } catch {}
+    const tick = () => {
+      const now = Date.now();
+      const calm = now - last >= quiet && document.readyState !== 'loading';
+      if (calm || now - t0 >= max) {
+        mo?.disconnect();
+        resolve({ ms: now - t0, quiet: calm });
+      } else setTimeout(tick, 80);
+    };
+    setTimeout(tick, Math.min(quiet, 150));
+  });
 }
 
 // id == null describes the focused element.
@@ -284,10 +426,21 @@ export function describeEl(id) {
   const raw = el.getAttribute('aria-label') || named ||
     (field ? lab || el.getAttribute('placeholder') || el.getAttribute('name') || el.getAttribute('title') : el.innerText || el.value) ||
     el.getAttribute('placeholder') || el.getAttribute('name') || el.getAttribute('title') || '';
-  const isSearch = (e) =>
-    !!e && (e.type === 'search' || e.getAttribute('role') === 'searchbox' ||
-      /search|buscar|query|^q$/i.test(`${e.name || ''} ${e.getAttribute('placeholder') || ''} ${e.getAttribute('aria-label') || ''}`));
   const form = el.form || el.closest('form');
+  const searchLabel = /^(search|find|buscar|encontrar|explore|explorar)\b(?!.*(address|direcci))/i;
+  const button = el.tagName === 'BUTTON' || el.getAttribute('role') === 'button' ||
+    (el.tagName === 'INPUT' && /^(submit|button|reset|image)$/.test(el.type));
+  const textInput = el.tagName === 'INPUT' && /^(text|search)$/.test(el.type) &&
+    !/card|amount|message|comment|cvc|cvv|iban/i.test(`${el.name} ${el.id}`);
+  const personalFields = form?.querySelector('input[type=password],input[type=email],input[type=tel],[autocomplete*="cc-"],[autocomplete*="address"],[autocomplete*="email"],[autocomplete*="name"]');
+  // Booking and Kayak use plain text fields with a Search button. Only those fields can
+  // inherit the form's search hint. A button has to say what it does itself.
+  const search = !personalFields && (button ? searchLabel.test(raw.trim()) : textInput && (
+    el.type === 'search' || el.getAttribute('role') === 'searchbox' || el.name === 'q' ||
+    /search|buscar|query/i.test(`${el.name} ${el.getAttribute('placeholder') || ''} ${el.getAttribute('aria-label') || ''}`) ||
+    !!el.closest('[role=search]') || !!form?.querySelector('input[type=search],[role=searchbox],input[name=q]') ||
+    [...(form?.querySelectorAll('button,input[type=submit]') || [])].some((b) =>
+      searchLabel.test((b.getAttribute('aria-label') || b.innerText || b.value || '').trim()))));
   // What a submit button sends, so an approval shows it ("Full name: Alex Doe · City: Springfield").
   let filled = '';
   if (form && !field) {
@@ -314,9 +467,9 @@ export function describeEl(id) {
     type: el.type || '',
     label: String(raw).trim().replace(/\s+/g, ' ').slice(0, 80),
     password: el.type === 'password' || /cc-|one-time-code/.test(el.autocomplete || '') || /card.?num|cvc|cvv|iban/i.test(el.name || ''),
-    submit: (el.tagName === 'BUTTON' && !!form && (el.getAttribute('type') || 'submit') === 'submit') || (el.tagName === 'INPUT' && el.type === 'submit'),
+    submit: (el.tagName === 'BUTTON' && !!form && el.type === 'submit') || (el.tagName === 'INPUT' && /^(submit|image)$/.test(el.type)),
     multiline: el.tagName === 'TEXTAREA' || el.isContentEditable,
-    search: isSearch(el) || !!el.closest('[role=search]') || !!form?.querySelector('input[type=search],[role=searchbox],input[name=q]'),
+    search,
   };
 }
 
@@ -432,7 +585,11 @@ export function typeEl(id, text, submit, append) {
   } else if (/^(INPUT|TEXTAREA)$/.test(el.tagName)) {
     const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
-    setter.call(el, append ? el.value + text : text);
+    const next = append ? el.value + text : text;
+    // A field that already holds the text (a form the site refilled) gets no change event for the
+    // same value, so its suggestion list never opens: clear it first.
+    if (el.value === next && next) { setter.call(el, ''); el.dispatchEvent(new Event('input', { bubbles: true })); }
+    setter.call(el, next);
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
   } else {
@@ -700,9 +857,19 @@ export async function collectList(selector, maxRows) {
     }
     if (best < 3) scroller = null;
   }
+  // On a plain page (no selector, nothing that scrolls) the data is the longest table: reading every
+  // list item would mix in the menus, language lists and references around it (1,075 "rows" for
+  // a 250-row table, with the table's own rows cut off at the end).
+  let table = null;
+  if (!box && !scroller) {
+    for (const t of document.querySelectorAll('table')) {
+      if (!t.closest('nav, footer, aside, [role="navigation"]') && (!table || t.rows.length > table.rows.length)) table = t;
+    }
+    if (table && table.rows.length < 15) table = null;
+  }
   const sc = scroller || document.scrollingElement || document.documentElement;
-  // Rows are collected inside the selector's box, else inside the scrolling box (or the whole page).
-  const from = box || (scroller ? sc : document.body);
+  // Rows are collected inside the selector's box, else inside the scrolling box (or the table, or the whole page).
+  const from = box || table || (scroller ? sc : document.body);
   const gridEl = from.closest('[aria-rowcount]') || from.querySelector('[aria-rowcount]');
   const total = gridEl ? Number(gridEl.getAttribute('aria-rowcount')) || null : null;
   const start = sc.scrollTop;
@@ -711,7 +878,9 @@ export async function collectList(selector, maxRows) {
   const grab = () => {
     for (const r of from.querySelectorAll(ROW)) {
       if (r.querySelector(ROW)) continue; // the innermost rows only
-      const t = (r.innerText || r.textContent || '').replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, ' | ').trim();
+      // A table row's cells are tab-separated in innerText, which ran them together ("Malta 588,254
+      // 0.007%"): join the cells with | as the result promises.
+      const t = (r.cells?.length > 1 ? [...r.cells].map((c) => (c.innerText || c.textContent || '').replace(/\s+/g, ' ').trim()).join(' | ') : (r.innerText || r.textContent || '').replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, ' | ')).trim();
       if (!t) continue;
       const key = (r.getAttribute('aria-rowindex') || '') + '|' + t;
       if (seen.has(key)) continue;
@@ -719,7 +888,9 @@ export async function collectList(selector, maxRows) {
       rows.push(t.slice(0, 600));
     }
   };
-  const atEnd = () => sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4;
+  // A table in the page (selector, no scrolling box of its own) ends at its bottom edge, not the
+  // page's: no need to scroll through the rest of a long article.
+  const atEnd = () => sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4 || (!!(box || table) && !scroller && (box || table).getBoundingClientRect().bottom <= innerHeight);
   sc.scrollTop = 0;
   await sleep(300);
   grab();
@@ -739,5 +910,5 @@ export async function collectList(selector, maxRows) {
     }
   }
   sc.scrollTop = start;
-  return { rows: rows.slice(0, maxRows), total, ended, page: !scroller, title: document.title, url: location.href };
+  return { rows: rows.slice(0, maxRows), total, ended, page: !scroller, table: !!table, title: document.title, url: location.href };
 }

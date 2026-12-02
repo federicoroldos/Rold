@@ -1039,7 +1039,7 @@ async function send(text, { regenerate = false, target = null, files = null, gui
     provider: settings.provider, model: settings.providers[settings.provider].model, ts: Date.now(),
   };
   const effortOpts = currentEffortOptions();
-  if (effortOpts.length) am.effort = pickEffort(chosenEffort(settings), effortOpts) || 'default'; // the thinking effort chosen, shown when a shared chat switches models
+  if (effortOpts.length) am.effort = pickEffort(chosenEffort(settings), effortOpts) || 'default'; // shown in shared chats
   msgs.push(am);
   const idx = msgs.length - 1;
   if (!target) { $('#input').value = ''; autosize(); }
@@ -1078,11 +1078,25 @@ async function send(text, { regenerate = false, target = null, files = null, gui
 
   const seen = new Set();
   const paint = thisRun.paint;
+  const showText = (t) => { am.text = t; paint(); };
+  let pausedGate;
   const ui = {
-    // Holds the agent before its next step while the user has paused it.
-    gate: () => (thisRun.paused && !signal.aborted
-      ? new Promise((res) => { thisRun.resume = res; signal.addEventListener('abort', res, { once: true }); })
-      : Promise.resolve()),
+    setEffort(effort) { am.effort = effort; },
+    // The live harness asks for numbers only, without logging requests or sign-in data.
+    ...(location.hash === '#timing' ? { timing: (turn) => console.debug('rold:timing', JSON.stringify(turn)) } : {}),
+    // All tools in a parallel batch wait on the same pause.
+    gate() {
+      if (!thisRun.paused || signal.aborted) return Promise.resolve();
+      return pausedGate ||= new Promise((resolve) => {
+        const resume = () => {
+          signal.removeEventListener('abort', resume);
+          pausedGate = null;
+          resolve();
+        };
+        thisRun.resume = resume;
+        signal.addEventListener('abort', resume, { once: true });
+      });
+    },
     takeSteer() {
       if (!thisRun.steer.length) return [];
       const out = thisRun.steer.splice(0);
@@ -1115,10 +1129,8 @@ async function send(text, { regenerate = false, target = null, files = null, gui
       am.sources.push({ title: s.title || s.url, url: s.url, ...(s.read ? { read: true } : {}) });
       paint();
     },
-    text(t) {
-      am.text = t;
-      paint();
-    },
+    preview: showText,
+    text: showText,
     confirm: (desc) => confirmAction(thisRun, desc),
     ask: (q) => askUser(thisRun, q),
     // What the agent did this turn, replayed in later turns so it remembers its work.
