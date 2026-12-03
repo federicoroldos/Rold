@@ -720,6 +720,12 @@ async function execTool(tools, name, args, ctx, ui) {
     if (dedupe) ctx.inflight.delete(sig);
     ui.timing?.({ event: 'tool', name, ms: Math.round(performance.now() - toolStarted) });
   }
+  // Give an in-progress page interaction one short chance to reach its results.
+  // This is a one-time extension, bounded even when a sequence of clicks continues.
+  if (!r.isError && ctx.deadline && !ctx.resultGrace && /^(?:click_element|fill_form|run_js)$/.test(name) && Date.now() >= ctx.deadline - 12000) {
+    ctx.deadline += 10000;
+    ctx.resultGrace = true;
+  }
   if (typeof r.content !== 'string') r.content = String(r.content ?? '');
   if (step != null) ui.updateStep(step, { status: r.isError ? 'error' : 'done', detail: r.detail || (r.isError ? r.content : '') });
   if (repeats >= 3) {
@@ -1016,7 +1022,7 @@ async function runResponses({ route, tools, system, history, userText, images = 
         ctx.liveChecked = true;
         timer?.finish(requestEnd, 0, nativeCalls);
         preview?.clear();
-        input = [...input, ...replay(resp.output), { role: 'user', content:
+        input = [...input, ...replay(resp.output.filter((item) => item.type !== 'message')), { role: 'user', content:
           'Live-figure check: that quote came from search results, not a page. Open the page that publishes it (read_url), then answer with the figure it shows (and its time, if the page gives one).' }];
         continue;
       }
@@ -1026,7 +1032,7 @@ async function runResponses({ route, tools, system, history, userText, images = 
         const pages = await Promise.all(urls.map((url) => execTool(tools, 'read_url', { url }, ctx, ui)));
         timer?.finish(requestEnd, urls.length, nativeCalls);
         const pageText = pages.map((r, k) => `## ${urls[k]}\n${String(r.content).slice(0, 5000)}`).join('\n\n');
-        input = [...input, ...replay(resp.output), { role: 'user', content:
+        input = [...input, ...replay(resp.output.filter((item) => item.type !== 'message')), { role: 'user', content:
           offerCheck ? `Answer without further searches, linking these pages and marking prices they do not verify as unconfirmed.\n\n${pageText}` :
           `Source check (${nowText()}): these pages were just read. Answer from them only, without referring to a previous answer: quote each figure as the page shows it with the date or time the page gives, never mix it with search snippet figures or another product line. If a page gives no date or time, still give its figure and say so in a few words; a live ticker may show slightly different values in two places, so give the main one without doubting it.
 
