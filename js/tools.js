@@ -1210,7 +1210,7 @@ function cachedRead(key) {
 async function nudgeLazy(tabId, ctx) {
   const walk = () => inject(tabId, async () => {
     const before = document.body.innerText.length;
-    if (before > 6000) return false;
+    if (before > 6000 || document.documentElement.scrollHeight <= innerHeight) return false;
     const step = Math.max(400, innerHeight * 0.8);
     for (let y = step, i = 0; i < 6 && y < document.documentElement.scrollHeight; y += step, i++) {
       scrollTo(0, y);
@@ -2644,6 +2644,18 @@ async function fillField(tabId, ctx, field, value) {
   // to the month by itself); a calendar that names days only by number is picked from its grid.
   if (dates.length && onlyDates) {
     let last = '';
+    const confirmsDate = (shown, dt) => {
+      const visible = (shown?.match(/\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}/g) || []).map(parseDateText).filter(Boolean);
+      if (visible.length) return visible.some((v) => v.every((n, i) => n === dt[i]));
+      // Some fields omit the year but show a localized day and month after clicking
+      // the calendar's full-date label. Do not infer a year that is actually displayed.
+      const norm = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+      const value = norm(shown);
+      const year = /\b20\d\d\b/.exec(value);
+      if (year && +year[0] !== dt[0]) return false;
+      const names = ['es', 'en', 'pt', 'fr', 'it', 'de'].flatMap((l) => ['short', 'long'].map((style) => norm(new Intl.DateTimeFormat(l, { month: style, timeZone: 'UTC' }).format(new Date(Date.UTC(2027, dt[1], 15)))).replace(/\./g, '')));
+      return new RegExp(`(?:^|\\D)0?${dt[2]}(?!\\d)`).test(value) && names.some((name) => name.length >= 3 && value.includes(name));
+    };
     const open = async () => {
       const o = await injectAt(tabId, 0, clickEl, [f.id]);
       if (!o?.ok) throw new Error(o?.error || 'failed');
@@ -2661,8 +2673,8 @@ async function fillField(tabId, ctx, field, value) {
       if (nm) {
         try { await clickPicked(tabId, await idByLabel(tabId, ctx, nm.label)); ok = true; } catch {}
         if (ok) {
-          const shown = await injectAt(tabId, 0, readField, [f.id]);
-          if (!shown || !/\d/.test(shown)) throw new Error(`Clicked ${nm.label}, but the field only shows ${shown ? `“${shown}”` : 'a blank value'}; the date is not confirmed. Check the calendar before submitting.`);
+          const shown = await injectAt(tabId, 0, readField, [f.id, true]);
+          if (!confirmsDate(shown, dt)) throw new Error(`Clicked ${nm.label}, but the field shows ${shown ? `“${shown}”` : 'a blank value'}; the date is not confirmed. Check the calendar before submitting.`);
         }
       }
       if (!ok) {
@@ -2681,8 +2693,8 @@ async function fillField(tabId, ctx, field, value) {
     }
     const shownDates = dates.slice(0, 2).map((d) => `${d[0]}-${String(d[1] + 1).padStart(2, '0')}-${String(d[2]).padStart(2, '0')}`).join(' and ');
     // Say so when the field does not show the day that was asked for: a pick that did not take is not "done".
-    let shown = last;
-    if (!shown) { await sleep(300); shown = (await injectAt(tabId, 0, readField, [f.id])) || ''; }
+    await sleep(300);
+    let shown = (await injectAt(tabId, 0, readField, [f.id, true])) || last;
     const days = dates.slice(0, 2).map((d) => d[2]);
     if (shown && /\d/.test(shown) && ![days[0]].every((d) => new RegExp(`(?:^|\\D)0?${d}(?!\\d)`).test(shown))) {
       throw new Error(`${field} shows “${shown}” after picking ${shownDates}: the date did not take. Look at the calendar (screenshot) and pick it by hand.`);
@@ -3049,11 +3061,25 @@ export const TOOLS = [
       const read = TOOLS.find((t) => t.name === 'read_url');
       const addresses = [...new Set(urls.map((url) => url.trim()))];
       const results = await Promise.all(addresses.map(async (url) => {
+        // A slow page should not hold every other result in a batch hostage. Abort its own
+        // read so a tab opened for it is closed, without cancelling the other reads.
+        const ctl = new AbortController();
+        const stop = () => ctl.abort();
+        if (ctx.signal?.aborted) stop();
+        ctx.signal?.addEventListener('abort', stop, { once: true });
+        let timer;
+        const timeout = new Promise((resolve) => { timer = setTimeout(() => {
+          ctl.abort();
+          resolve({ content: `Could not read ${url} within 10 seconds; its contents are unconfirmed.`, isError: true });
+        }, 10000); });
         try {
-          return await read.run({ url }, ctx);
+          return await Promise.race([read.run({ url }, { ...ctx, signal: ctl.signal }), timeout]);
         } catch (e) {
-          if (e.name === 'AbortError') throw e;
+          if (ctx.signal?.aborted) throw e;
           return { content: `Could not read ${url}: ${e.message}`, isError: true };
+        } finally {
+          clearTimeout(timer);
+          ctx.signal?.removeEventListener('abort', stop);
         }
       }));
       const count = results.filter((r) => r.sources?.length && !r.thin).length;
@@ -3570,6 +3596,12 @@ export const TOOLS = [
     async run({ tab_id, fields, submit, consequential }, ctx) {
       const list = (Array.isArray(fields) ? fields : []).filter((f) => f && f.field).slice(0, 15);
       if (!list.length) return { content: 'No fields given.', isError: true };
+      // A full-page overlay can hide every field. Dismiss only a plainly named close
+      // control; never accept a dialog or consent on the user's behalf.
+      const tab = await targetTab(tab_id);
+      const view = await pageView(tab.id, {}).catch(() => null);
+      const close = /A popup covers the whole page and blocks every click behind it: close it first \(\[(\d+)\] ((?:icono |icon )?(?:close|cerrar|fechar)|×|x)\)\./i.exec(view?.text || '');
+      if (close) await injectAt(tab.id, 0, clickEl, [close[1]]);
       const actions = list.map((f) => ({ action: 'fill', label: String(f.field), text: String(f.value ?? '') }));
       if (submit) actions.push({ action: 'click', label: String(submit) });
       return TOOLS.find((t) => t.name === 'batch_actions').run({ tab_id, actions, consequential }, ctx);

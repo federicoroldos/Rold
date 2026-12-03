@@ -536,6 +536,8 @@ export function findByLabel(label) {
   const nameOf = (el) => norm(el.getAttribute('aria-label')) || norm(el.getAttribute('title')) || (el.children.length <= 6 ? norm(el.innerText) : '');
   const match = (loose) => all.filter((el) => {
     if (/^(SCRIPT|STYLE|HTML|BODY|HEAD)$/.test(el.tagName)) return false;
+    // A heading containing a button's name is not itself that button.
+    if (/^H[1-6]$/.test(el.tagName) && !el.matches('[role=button],[onclick]') && getComputedStyle(el).cursor !== 'pointer') return false;
     const n = nameOf(el);
     if (!n || n.length > 120) return false;
     if (!(loose ? n.includes(want) && n.length <= want.length + 25 : n === want)) return false;
@@ -762,14 +764,25 @@ export function panelInputs(mark) {
 }
 
 // What a control shows right now: the value of an input or the text of a button-like field.
-export function readField(id) {
+export function readField(id, dateContainer = false) {
   const ref = window.__rold?.els.get(String(id));
   let el = ref && ref.deref();
   if (!el || !el.isConnected) el = document.querySelector(`[data-rold-id="${id}"]`);
   if (!el) return '';
   if (el.tagName === 'SELECT') return (el.selectedOptions[0]?.text || '').trim();
   if (/^(INPUT|TEXTAREA)$/.test(el.tagName) && !/^(checkbox|radio)$/.test(el.type)) return String(el.value || '').trim().slice(0, 80);
-  return String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const text = (n) => String(n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const own = text(el);
+  // Date labels can be nested inside a single range control. Read the nearest compact
+  // control containing the displayed dates, rather than the unchanging label alone.
+  if (dateContainer && !/\d/.test(own)) {
+    for (let p = el.parentElement, i = 0; p && i < 4; p = p.parentElement, i++) {
+      const value = text(p);
+      if ((/\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}/.test(value) || /\d{1,2}\s+[\p{L}]{3,}/u.test(value)) && value.length < 80 &&
+          (p.matches('button,[role=button],[aria-haspopup],[aria-expanded]') || getComputedStyle(p).cursor === 'pointer')) return value;
+    }
+  }
+  return own;
 }
 
 // Picks the item named `text` from the list a field just opened (a suggestion under a place box, the
