@@ -88,6 +88,14 @@ export function snapshotPage(opts) {
       const m = b.match(/(?:^|[\s#_-])(?:icon|lucide|fa|bi|mdi|ti|glyphicon)[-_]([a-z][\w-]{1,30})/i) || (i < 3 && b.match(/^([a-z][\w-]{1,30})$/i));
       if (m) return m[1].replace(/[-_]+/g, ' ');
     }
+    // Calendars and carousels often have arrow buttons with no name at all: the word is still in a
+    // class, id or data attribute of the button, its icon or its wrapper (next, prev, arrow-right...).
+    const dirs = [el, svg, el.parentElement].filter(Boolean).map((n) => [n.getAttribute('class'), n.id, n.getAttribute('data-testid'), n.getAttribute('data-test'), n.getAttribute('data-direction'), n.getAttribute('title')].join(' ')).join(' ');
+    const dm = dirs.match(/(?:^|[^a-z])(next|prev|previous|forward|back|left|right|close|dismiss|clear|menu|plus|minus)(?![a-z])/i);
+    if (dm) return dm[1].toLowerCase() + ' (guessed from the page code)';
+    // Several nameless icon buttons side by side (previous / next): say which one this is.
+    const kin = el.parentElement ? [...el.parentElement.children].filter((c) => /^(BUTTON|A)$/.test(c.tagName) || c.getAttribute('role') === 'button') : [];
+    if (kin.includes(el) && kin.length >= 2 && kin.length <= 3 && kin.every((c) => !(c.innerText || '').trim() && !c.getAttribute('aria-label'))) return `nameless button ${kin.indexOf(el) + 1} of ${kin.length} side by side (often previous, next)`;
     return '';
   };
   const states = (el, kind) => {

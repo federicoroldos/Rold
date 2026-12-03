@@ -635,6 +635,18 @@ function findText(query, selector) {
     const seen = new Set();
     const out = [];
     const sections = [];
+    // Syntax highlighters split expressions across spans, so no single text node may contain
+    // the query. Search the rendered code block as a whole and keep its line breaks.
+    for (const el of root.querySelectorAll('pre, code')) {
+      if (el.closest('pre') && el.tagName !== 'PRE') continue;
+      if (!el.getClientRects().length || el.closest('[hidden], [aria-hidden="true"]') ||
+          (el.checkVisibility && !el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true }))) continue;
+      const t = (el.innerText || '').trim();
+      if (!t || !fits(norm(t))) continue;
+      seen.add(el);
+      const at = Math.max(0, norm(t).indexOf(words[0] || q) - 250);
+      out.push(t.length <= 1300 ? t : (at ? '…' : '') + t.slice(at, at + 1300) + (at + 1300 < t.length ? '…' : ''));
+    }
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const first = words[0] || q;
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
@@ -833,7 +845,9 @@ async function afterPageAction(tabId, ms = 900) {
     try { view = await pageView(tabId, { diff: true }); } catch { break; }
   }
   const busy = calm ? '' : '\n(The page was still changing when this was taken: results may still be loading. If something is missing, wait and call get_page_elements.)';
-  return { tab: t, text: `Tab id=${t.id} is now: ${t.title} (${t.url})${busy}${view?.text ? '\n' + view.text : ''}` };
+  const type = isWebUrl(t.url) ? await inject(tabId, readPageType).catch(() => '') : '';
+  const warning = type === 'unavailable' || type === 'security' ? `\n${readBarrierResult(t.url, type).content}` : '';
+  return { tab: t, text: `Tab id=${t.id} is now: ${t.title} (${t.url})${busy}${warning}${view?.text ? '\n' + view.text : ''}` };
 }
 
 function bingResultsInPage(limit) {
@@ -1047,10 +1061,23 @@ function readPageType(docArg, pageUrl) {
     if (!h.closest('nav, footer, aside') && shown(h)) headings.push(clean(h.innerText || h.textContent));
   }
   const hasHeading = (pattern) => headings.some((h) => pattern.test(h));
+  // A closed storefront can retain indexed product prices long after its offers vanish.
+  // Match the storefront's own heading, not product-level stock text or footer links.
+  if (hasHeading(/^(?:(?:this |the )?(?:store|shop|tienda|loja) (?:is |est[aá] )?(?:currently |temporarily |no )?(?:unavailable|closed|not available|no disponible|cerrada|indispon[ií]vel|fechada)|(?:store|shop|tienda|loja) (?:unavailable|closed|no disponible|cerrada|indispon[ií]vel|fechada))[.!…:]*$/i)) return 'storeClosed';
   // A nearly empty page with a CAPTCHA frame may be a challenge with no readable text.
   // Normal pages can also include invisible CAPTCHAs, so require the sparse page too.
   if (live && clean(doc.body?.innerText).length < 300 && doc.querySelector('iframe[title*="captcha" i], iframe[title*="security check" i]')) return 'security';
   if (hasHeading(/^(?:access denied|forbidden|security check|verify (?:you are|you're) (?:a )?human|just a moment|acceso denegado|verificaci[oó]n de seguridad)[.!…:]*$/i)) return 'security';
+  // Explicit outage headings or visible error messages with a retry control, not
+  // ordinary articles or empty search results that happen to mention errors.
+  const outage = /^(?:(?:temporarily )?(?:down|unavailable) (?:for maintenance|due to maintenance)|(?:service|site|website) (?:is )?(?:temporarily )?unavailable|(?:temporarily down for|under|scheduled) maintenance|(?:error|service unavailable)\s*5\d\d|5\d\d\s*(?:internal server error|server error|service unavailable|bad gateway|gateway timeout)|(?:sitio|servicio) (?:no disponible|temporalmente no disponible|en mantenimiento))[.!…:]*$/i;
+  if (hasHeading(outage)) return 'unavailable';
+  const retry = /\b(?:try again|retry|search again|reintentar|intenta(?:r)? de nuevo|int[eé]ntalo nuevamente|buscar nuevamente|realizar otra b[uú]squeda)\b/i;
+  const failure = /(?:something went wrong|unable to (?:complete|process|perform)|could(?: not|n't) (?:complete|process|perform)|taking longer than (?:usual|normal|expected)|algo sali[oó] mal|no (?:pudimos|se pudo) (?:completar|procesar|realizar)|tardando m[aá]s de lo (?:normal|esperado))/i;
+  if ([...doc.querySelectorAll('[role="alert"], dialog[open], [aria-modal="true"], main, [role="main"], body')].some((el) => {
+    const text = clean(live ? el.innerText : el.textContent);
+    return shown(el) && text.length < 1600 && failure.test(text) && retry.test(text);
+  })) return 'unavailable';
   const picker = /^(?:(?:choose|select|change|pick) (?:your |a )?(?:country\s*(?:or|\/)\s*region|country|region|language)(?: and (?:your )?language)?|(?:country|region|language) (?:picker|selector)|(?:elige|selecciona|escolha|selecione) (?:tu |su |seu |uma? )?(?:pa[ií]s|regi[oóã]n|idioma)(?: o regi[oó]n)?)[.!:]?$/i;
   if (hasHeading(picker) || /\/(?:region[-_]?picker|(?:country|region|language)[-_]selector)\/?$/i.test(path)) return 'region';
 
@@ -1084,12 +1111,14 @@ function readPageType(docArg, pageUrl) {
 }
 
 const READ_BARRIER = {
+  storeClosed: ['an unavailable or closed storefront, not an active offer', 'Store unavailable'],
   region: ['a country, region or language selector', 'Region or language selector'],
   login: ['a sign-in wall', 'Sign-in wall'],
   consent: ['a consent wall', 'Consent wall'],
   shell: ['an empty app shell', 'Empty app shell'],
   empty: ['no readable content', 'No readable content'],
   security: ['a security check', 'Security check'],
+  unavailable: ['an error or maintenance page', 'Site unavailable'],
 };
 
 function needsScreenshot(page) {
@@ -1103,7 +1132,7 @@ const screenshotNote = (tabId) => `\nScreenshot available with screenshot (tab_i
 function readBarrierResult(url, type, tabId) {
   const [what, detail] = READ_BARRIER[type];
   return {
-    content: `${host(url)} returned ${what}.${tabId == null ? ' Use another source for this question.' : screenshotNote(tabId)}`,
+    content: `${host(url)} returned ${what}.${type === 'unavailable' ? ' Report the outage and move on; do not repeatedly retry the same failed action.' : tabId == null ? ' Use another source for this question.' : screenshotNote(tabId)}`,
     isError: true,
     detail,
   };
@@ -1187,18 +1216,23 @@ function withShop(page, data) {
 function shopText(d, url) {
   const items = d.items;
   const curs = new Set(items.flatMap((it) => [it.price, ...it.also].map((p) => (p.match(/^[A-Za-z ]+?(?= \d)/) || [''])[0]).filter(Boolean)));
+  // The tax wording most cards share ("IVA inc") is said once; a card that differs says its own.
+  const taxes = items.map((it) => (it.tax || '').toLowerCase()).filter(Boolean);
+  const common = taxes.sort((a, b) => taxes.filter((t) => t === b).length - taxes.filter((t) => t === a).length)[0] || '';
+  const sameTax = !!common && taxes.filter((t) => t === common).length >= items.length * 0.8;
   const lines = items.map((it, i) => {
     const bits = [it.price || (it.also.length ? 'no total price shown' : 'no price shown (open it for the price)')];
     if (it.was) bits.push(`was ${it.was}`);
     for (const a of it.also) bits.push(`also ${a}`);
     if (it.ship) bits.push(`shipping ${it.ship}`);
+    if (it.tax && !sameTax) bits.push(it.tax);
     if (it.ad) bits.push('sponsored');
     bits.push(...it.notes);
     return `${i + 1}. ${it.title} | ${bits.join(' | ')}\n   ${it.url}`;
   });
   return [
     `${host(url)} results${d.total ? `: ${d.total}` : ''}. ${items.length} product${items.length === 1 ? '' : 's'} on this page, in the store's order${items.some((it) => it.ad) ? ' ("sponsored" ones are ads)' : ''}.`,
-    `Prices are as the store shows them, each with its currency${curs.size > 1 ? ` (${[...curs].join(' and ')} are mixed: convert before comparing)` : ''}.${items.some((it) => it.paymentTerms) ? ' Keep payment conditions with their prices. Compare full prices and show restricted offers separately.' : ''} Check the seller’s title against the requested model, specs and condition.`,
+    `Prices are as the store shows them, each with its currency${sameTax ? ` (the store words them "${items.find((it) => it.tax && it.tax.toLowerCase() === common).tax}")` : ''}${curs.size > 1 ? ` (${[...curs].join(' and ')} are mixed: convert before comparing)` : ''}.${items.some((it) => it.paymentTerms) ? ' Keep payment conditions with their prices. Compare full prices and show restricted offers separately.' : ''} Check the seller’s title against the requested model, specs and condition.`,
     '',
     ...lines,
     ...(d.next ? ['', `Next page of results: ${d.next}`] : []),
@@ -1396,8 +1430,9 @@ function shopListings(docArg, pageUrl) {
   const LOCAL = { uy: 'UYU', ar: 'ARS', mx: 'MXN', cl: 'CLP', co: 'COP', pe: 'PEN', br: 'BRL', py: 'PYG', bo: 'BOB', ve: 'VES', cr: 'CRC', do: 'DOP', gt: 'GTQ', hn: 'HNL', ni: 'NIO', ca: 'CAD', au: 'AUD', nz: 'NZD', uk: 'GBP', es: 'EUR', de: 'EUR', fr: 'EUR', it: 'EUR', pt: 'EUR', nl: 'EUR', ie: 'EUR' };
   const CUR = 'US\\$|U\\$S|U\\$D|\\$U|R\\$|AR\\$|MX\\$|CA\\$|AU\\$|C\\$|A\\$|USD|UYU|ARS|MXN|CLP|COP|PEN|BRL|EUR|GBP|CAD|AUD|€|£|\\$';
   const NUM = '(\\d{1,3}(?:[.,\\u00a0\\u202f ]\\d{3})+(?:[.,]\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?)';
+  // "USD 599" right after a model code ("VC-270 USD 599") is that price, not "270 USD": a currency followed by a number belongs to that number.
   // A price always has a currency, before the number ("U$S 195", "UYU $52,088") or after it ("195 USD").
-  const PRICE = new RegExp(`(?<![A-Za-z0-9])(?:(${CUR})\\s?(?:(${CUR})\\s?)?${NUM}(?![\\d%])(?:\\s?(${CUR})(?![A-Za-z]))?|${NUM}(?![\\d%])\\s?(${CUR})(?![A-Za-z]))`);
+  const PRICE = new RegExp(`(?<![A-Za-z0-9])(?:(${CUR})\\s?(?:(${CUR})\\s?)?${NUM}(?![\\d%])(?:\\s?(${CUR})(?![A-Za-z]))?|${NUM}(?![\\d%])\\s?(${CUR})(?![A-Za-z])(?!\\s?\\d))`);
   const region = ((doc.documentElement.getAttribute('lang') || '').split('-')[1] || '').toLowerCase();
   const tld = LOCAL[host.split('.').pop()] || LOCAL[region] || '';
   const ld = [];
@@ -1691,7 +1726,9 @@ function shopListings(docArg, pageUrl) {
       }
     }
     const head = now.find((x) => !x.label) || now[0] || null;
-    const also = now.filter((x) => x !== head && (x.label || (x.cur === head.cur && x.n >= head.n * 0.05 && x.n <= head.n * 20)));
+    // A plain second amount that is the struck-out old price again, or the same price with its cents, is not another offer.
+    const oldPrice = head && was.find((w) => w.cur === head.cur && w.n > head.n);
+    const also = now.filter((x) => x !== head && !(x.label === 'financed total' && sameMoney(x, head)) && (x.label || (x.cur === head.cur && x.n >= head.n * 0.05 && x.n <= head.n * 20 && !(oldPrice && sameMoney(x, oldPrice)) && Math.abs(x.n - head.n) > head.n * 0.005)));
     return {
       price: head,
       also: [...also.filter((x) => x.label).slice(0, 3), ...also.filter((x) => !x.label).slice(0, 1), ...installments.slice(0, 2)],
@@ -1701,6 +1738,8 @@ function shopListings(docArg, pageUrl) {
   };
   const BUTTON = /^(añadir|agregar|comprar|add\b|add to|ver |see |shop now|compar|previsualizar|art[ií]culos similares|quick ?view|vista r[aá]pida|leave ad feedback|you.re seeing this ad|options?$|\d+ options?|available in additional|opciones|más info|m[aá]s detalles|details|cart|carrito|wish|favorit|opens in a new|sponsored|patrocinado|publicidad|save$|compare$)/i;
   const AD = /^(sponsored|patrocinado|publicidad|promocionado|ad)$/i;
+  const OUT = /\b(sin stock|sin existencias?|agotad[oa]s?|no disponible|out of stock|sold out|currently unavailable|temporarily unavailable|no longer available|fuera de stock)\b/i;
+  const TAX = /(?:\+\s?|m[aá]s |sin |no incl\w* )?\b(?:IVA|VAT)\b(?:\s?(?:inc\w*|incl\w*|included|excl\w*|no inc\w*|\+))?/i;
   const domItems = [];
   if (cards.length) {
     // Cards with no price shown are listed too if shaped like the others.
@@ -1728,11 +1767,16 @@ function shopListings(docArg, pageUrl) {
       const notes = [];
       if (card.classList.contains('instock')) notes.push('in stock');
       if (card.classList.contains('outofstock')) notes.push('out of stock');
+      // A card that says it can't be bought now (no stock, sold out) is no offer: say so on its line.
+      else if (text.some((l) => l.length < 60 && OUT.test(l))) notes.push('out of stock');
+      // Whether the shown price carries the sales tax (IVA/VAT), as the card words it.
+      const taxLine = text.find((l) => l.length < 90 && TAX.test(l));
+      const tax = taxLine ? sq(TAX.exec(taxLine)[0]) : '';
       let ad = false;
       for (const line of text) {
         if (AD.test(line)) { ad = true; continue; }
         if ([offers.price, ...offers.also].some((p) => p?.label?.includes(line))) continue;
-        if (notes.length >= 4 || line.length < 3 || line.length > 90 || money(line) || title.includes(line) || line.includes(title.slice(0, 40)) || BUTTON.test(line) || /:$/.test(line) || /^(antes|ahora|was|now|precio|price|desde|from|oferta)$/i.test(line) || /^(price, |precio, |precio anterior|was:|antes:)/i.test(line) || /^(USD|UYU|ARS|U\$S|US\$|IVA|\$)$/i.test(line) || (/^[A-Z0-9_-]{5,}$/.test(line) && /\d/.test(line)) || /^[\d\s.,%()+-]+$/.test(line) || notes.some((x) => x.toLowerCase().startsWith(line.toLowerCase().slice(0, 14)) || line.toLowerCase().startsWith(x.toLowerCase().slice(0, 14)))) continue;
+        if (notes.length >= 4 || line.length < 3 || line.length > 90 || money(line) || title.includes(line) || line.includes(title.slice(0, 40)) || BUTTON.test(line) || /:$/.test(line) || /^\d{1,3}:\d{2}(:\d{2})?$/.test(line) || /^(antes|ahora|was|now|precio|price|desde|from|oferta)$/i.test(line) || /^(price, |precio, |precio anterior|was:|antes:)/i.test(line) || /^(USD|UYU|ARS|U\$S|US\$|IVA|\$)$/i.test(line) || (/^[A-Z0-9_-]{5,}$/.test(line) && /\d/.test(line)) || /^[\d\s.,%()+-]+$/.test(line) || notes.some((x) => x.toLowerCase().startsWith(line.toLowerCase().slice(0, 14)) || line.toLowerCase().startsWith(x.toLowerCase().slice(0, 14)))) continue;
         notes.push(line.replace(/\s*[·|•]+\s*$/, ''));
       }
       if (/\bSponsored\b|\bPatrocinado\b/.test(text.join(' ').slice(0, 400))) ad = true;
@@ -1742,6 +1786,7 @@ function shopListings(docArg, pageUrl) {
         title, url,
         ...offers,
         notes: notes.slice(0, 3),
+        tax,
         ad,
         // A percent in nearly every row that isn't a discount is a market table ("+1.2% today").
         moves: /\d\s?%/.test(text.join(' ')) && !/\b(off|dto|desc\w*|ahorr\w*|save|sale|oferta|cuotas|inter[eé]s|iva|rebaja|discount)\b/i.test(text.join(' ')),
@@ -1837,6 +1882,7 @@ function shopListings(docArg, pageUrl) {
       was: x.was ? show(x.was) : '',
       ship: x.ship ? show(x.ship) : '',
       notes: x.notes || [],
+      tax: x.tax || '',
       ad: !!x.ad,
     });
     if (out.length >= 60) break;
@@ -2564,6 +2610,7 @@ export const TOOLS = [
       let emptyShell = false;
       let scripted = true; // unknown until fetched: assume the page may need a real tab
       let gone = 0; // the server answered 404/410: the page doesn't exist
+      let serverError = 0; // a tab may still work when only the fetch failed
       let walled = false; // the plain fetch got a bot check (403, 429, a challenge page)
       let bulky = false; // a big HTML file (an app's scripts and data) for the text it gave
       // A slow server shouldn't hold up the turn: give the fetch (headers and body) a time limit,
@@ -2587,6 +2634,7 @@ export const TOOLS = [
         }
         if (!res.ok) {
           if (res.status === 404 || res.status === 410) gone = res.status;
+          if (res.status >= 500) serverError = res.status;
           throw new Error(`HTTP ${res.status}`);
         }
         const type = res.headers.get('content-type') || '';
@@ -2652,9 +2700,11 @@ export const TOOLS = [
           }
         } catch (e) {
           if (e.name === 'AbortError') throw e;
+          if (!page && serverError) return { content: `${host(url)} returned HTTP ${serverError}; its page could not be loaded. Report the error and use another source.`, isError: true };
           if (!page) throw e;
         }
       }
+      if (serverError && !page) return { content: `${host(url)} returned HTTP ${serverError}; its page could not be loaded. Report the error and use another source.`, isError: true };
       // A short challenge after a refused fetch is a wall.
       if (!page || !page.text || (walled && page.text.length < 600 && /captcha|verify (you are|you're) (a )?human|not a robot|are you a robot|access denied|acceso denegado|forbidden|prohibido|unusual traffic|just a moment|enable javascript/i.test(page.text))) {
         return rememberBarrier(walled ? 'security' : emptyShell ? 'shell' : 'empty', page?.tabId);
@@ -2663,6 +2713,10 @@ export const TOOLS = [
       // An error page is not an answer: say so, so the model searches for the right address.
       if (gone || (/(^|[^0-9a-z])(404|not found|no encontrad[ao]|no existe)([^0-9a-z]|$)/i.test(page.title || '') && page.text.length < 1500)) {
         return { content: `${url} does not exist${gone ? ` (HTTP ${gone})` : ''}: the site shows "${(page.title || 'page not found').slice(0, 80)}". Its content is not an answer. Search for the current address of this page instead of guessing one.`, isError: true };
+      }
+      // A shut-down shop or a parked domain still answers 200: its "price" in a search snippet is stale.
+      if (page.text.length < 800 && /(tienda|store|shop|sitio|site|p[aá]gina|page|dominio|domain|cuenta|account)[^.]{0,50}(no est[aá] disponible|(is|are) (currently |temporarily )?(unavailable|closed|suspended)|suspendid[ao]|cerrad[ao]|(has |have )?expired|vencid[ao]|for sale|en venta)/i.test(`${page.title || ''}. ${page.text}`)) {
+        return { content: `${url} is a closed or unavailable site: it shows "${(page.title || page.text).slice(0, 80)}". Any price or stock quoted for it elsewhere (search results, other pages) is out of date: do not use it as an offer; say it is unavailable and use another source.`, isError: true };
       }
       // A store shell has no prices and should stay out of the read cache.
       const thin = TAB_FIRST.test(hostOf(url)) && !page.listings && !PRICE_RE.test(page.text);
@@ -2768,23 +2822,51 @@ export const TOOLS = [
       "Read the text of an open tab, including pages the user is logged into. Includes the text of the page's iframes (many business apps put their content in one) and of PDFs: a PDF tab, or a PDF shown inside the page. That text is already in the result, under '--- Frame' and '--- PDF' lines: no need to script into frames or open the PDF. For a browser-internal page (chrome://, edge://, about:…), captures its visible area instead. Defaults to the user's current tab. Use this when they say \"this page\". Pass selector (CSS) to read just one part of a long page, or find to get only the passages that mention something (searches all of the page's text, however long).",
     parameters: obj({
       tab_id: TAB_ID,
+      tab_ids: { type: 'array', items: { type: 'integer' }, minItems: 2, maxItems: 6, description: 'Several tabs to read together in this one call (same selector/find for each), e.g. the hotel or store pages you just opened. One call instead of one per tab.' },
       selector: str('CSS selector of the part to read (optional).'),
-      find: str('Words or a name to look for, e.g. "quietfox" or "refund policy" (optional). Returns each passage that contains them.'),
+      find: str('Words or a name to look for, e.g. "quietfox" or "refund policy" (optional). Returns each passage that contains them. Several things at once: separate them with " | ", e.g. "free cancellation | total | breakfast".'),
       pages: str('For a PDF: the pages to read, e.g. "3" or "10-20" or "21-" (optional; default from the start). A scanned PDF comes back as images of these pages.'),
       start: { type: 'integer', description: 'For a long page that was cut: the character position to read from, as the cut note gives (optional).' },
       all_rows: { type: 'boolean', description: 'For a long table or list that only keeps the rows on screen (ERPs, spreadsheets, admin grids, feeds): scroll through it (or the one in selector), collect every row, then scroll back. Use it when the result says rows are missing, or before counting or totaling rows.' },
     }),
     label: (a) => (a.all_rows ? 'Reading every row' : a.find ? `Looking for “${String(a.find).slice(0, 40)}”` : a.tab_id ? 'Reading a tab' : 'Reading your tab'),
-    async run({ tab_id, selector, find, pages, all_rows, start }, ctx) {
+    async run({ tab_id, tab_ids, selector, find, pages, all_rows, start }, ctx) {
+      // Several tabs, or several search terms, in one call: the same read for each, run together.
+      const self = TOOLS.find((t) => t.name === 'read_tab');
+      const ids = Array.isArray(tab_ids) ? [...new Set(tab_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 6) : [];
+      if (ids.length > 1) {
+        const parts = await Promise.all(ids.map(async (id) => {
+          try { return await self.run({ tab_id: id, selector, find, pages, all_rows, start }, ctx); } catch (e) {
+            if (e.name === 'AbortError') throw e;
+            return { content: `Could not read tab ${id}: ${e.message}`, isError: true };
+          }
+        }));
+        return {
+          content: parts.map((r) => r.content).join('\n\n=====\n\n'),
+          sources: parts.flatMap((r) => r.sources || []),
+          detail: `Read ${parts.filter((r) => !r.isError).length} of ${ids.length} tabs`,
+          isError: parts.every((r) => r.isError),
+        };
+      }
+      if (ids.length === 1) tab_id = ids[0];
+      const terms = typeof find === 'string' && !all_rows ? find.split(/s+|s+/).map((t) => t.trim()).filter(Boolean) : [];
+      if (terms.length > 1 && terms.length <= 5) {
+        const parts = await Promise.all(terms.map((t) => self.run({ tab_id, selector, find: t, pages }, ctx).catch((e) => {
+          if (e.name === 'AbortError') throw e;
+          return { content: `Could not search “${t}”: ${e.message}`, isError: true };
+        })));
+        return { ...parts[0], content: parts.map((r) => r.content).join('\n\n---\n\n'), sources: parts.flatMap((r) => r.sources || []), isError: parts.every((r) => r.isError) };
+      }
       const tab = await targetTab(tab_id);
       if (isBlockedUrl(tab.url)) throw new Error(blockedText(tab.url));
       // A blank or new-tab page (or Rold's own window) has nothing to read: don't spend a turn on it.
       if (!tab.url || /^(about:blank|[a-z-]+:[/][/]newtab|[a-z-]+-extension:[/][/])/i.test(tab.url)) {
         return { content: 'This tab is blank (no web page is open). Use web_search or read_url to look things up, or open_tab to open a page.', isError: true };
       }
+      let pageType = '';
       if (isWebUrl(tab.url) && !isPdfUrl(tab.url)) {
-        const type = wallUrl(tab.url) ? 'security' : await inject(tab.id, readPageType).catch(() => '');
-        if (type) return readBarrierResult(tab.url, type, type === 'shell' && canScreenshot(ctx, tab) ? tab.id : undefined);
+        pageType = wallUrl(tab.url) ? 'security' : await inject(tab.id, readPageType).catch(() => '');
+        if (pageType && pageType !== 'unavailable') return readBarrierResult(tab.url, pageType, pageType === 'shell' && canScreenshot(ctx, tab) ? tab.id : undefined);
       }
       if (all_rows && isWebUrl(tab.url) && !isPdfUrl(tab.url)) {
         const r = await injectAt(tab.id, 0, collectList, [selector || '', 5000]);
@@ -2902,6 +2984,7 @@ export const TOOLS = [
       if (!selector && !start) noteRead(ctx, page);
       const extra = [page.frames && `${page.frames} frame${page.frames === 1 ? '' : 's'}`, page.pdfs && `${page.pdfs} PDF${page.pdfs === 1 ? '' : 's'}`].filter(Boolean);
       const notes = [
+        pageType === 'unavailable' && `[${readBarrierResult(tab.url, pageType).content}]`,
         !selector && !start && await dialogNote(tab.id),
         page.lazy && `[This page has a table or list that only keeps the rows on screen (${page.lazy}), so rows above and below are missing from this text. Call read_tab with all_rows=true to collect every row before counting, totaling or saying something isn't there.]`,
         page.visuals && `[The page has ${page.visuals} chart${page.visuals === 1 ? '' : 's'} or drawing${page.visuals === 1 ? '' : 's'} (canvas/SVG) whose content isn't in this text.]`,
@@ -2917,9 +3000,10 @@ export const TOOLS = [
   },
   {
     name: 'open_tab',
+    parallel: true, // several opened in one turn load together, not one after another
     kind: 'tab',
     browserControl: true,
-    description: 'Open a URL in a new tab in your "Rold" tab group and wait for it to load. Returns the new tab id. Opens in the background unless active=true. Tabs you open close by themselves when you finish the task, unless active=true or keep=true, or you typed into them.',
+    description: 'Open a URL in a new tab in your "Rold" tab group and wait for it to load. Returns the new tab id. Opens in the background unless active=true. Open several in one turn, then read them all with one read_tab tab_ids=[...]. Tabs you open close by themselves when you finish the task, unless active=true or keep=true, or you typed into them.',
     parameters: obj({
       url: str('Absolute http(s) URL.'),
       active: { type: 'boolean', description: 'Switch to the tab (default false). The tab stays open after the task.' },
@@ -2982,7 +3066,9 @@ export const TOOLS = [
         v = await pageView(tab.id, opts);
       }
       if (v.error) return { content: v.error, isError: true };
-      return { content: `Tab id=${tab.id} | ${v.title} | ${v.url}\n${v.text}`, detail: `${v.count} elements`, url: v.url };
+      const type = await inject(tab.id, readPageType).catch(() => '');
+      const warning = type === 'unavailable' || type === 'security' ? `\n${readBarrierResult(tab.url, type).content}` : '';
+      return { content: `Tab id=${tab.id} | ${v.title} | ${v.url}${warning}\n${v.text}`, detail: `${v.count} elements`, url: v.url };
     },
   },
   {

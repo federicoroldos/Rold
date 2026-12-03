@@ -111,6 +111,8 @@ export function autoEffort(text, opts, { images = 0, guide = false } = {}) {
 
 const LOOKUP = /\b(?:vs|versus|specs?|specifications?|especificaciones?)\b|\b(?:weight|dimensions|battery life|release date|worth it|peso|medidas)\??$|^¿?(?:compare|compara|comparame|look up|what(?:['’]s| is| are)|who (?:is|was)|when (?:is|was|did)|how (?:heavy|tall|old|long)|que (?:es|son)|quien (?:es|fue)|cuando (?:es|fue)|cuanto pesa)\b/i;
 const FRESH = /\b(?:today|now|current|latest|prices?|cheapest|stock|exchange rates?|quotes?|hoy|ahora|actual(?:es)?|precios?|barat[oa]s?|cotizacion)\b/i;
+// Asking what reviews or owners say needs the review pages, not a quick snippet answer.
+const REVIEWS = /\b(?:reviews?|rese[nñ]as?|opiniones|experiencias|tests?|pruebas)\b/i;
 const DEPTH = /\b(?:detailed|thorough|comprehensive|in[- ]depth|detallad[oa]|exhaustiv[oa]|paso a paso|step[- ]by[- ]step|and then|luego|despues)\b/i;
 const ACTION = /\b(?:open|click|press|type|fill|send|email|reply|post|publish|submit|buy|order|book|save|download|upload|delete|update|export|draft|write|install|create|change|filter|scroll|navigate|schedule|remind|set up|sign in|log in|abri|envia|compra|guarda|descarga|borra|page|tab|pagina|pestana)\b/i;
 const PRIOR_CHOICE = /^(?:which(?: (?:one|of (?:these|those)))? would you (?:buy|choose|pick|recommend)|which of (?:these|those) is cheapest|(?:cual|cual de (?:estos|esos|estas|esas)) (?:comprarias|elegirias|recomendarias))[?!.]*$/i;
@@ -120,7 +122,7 @@ function researchScope(text, history) {
   if (!t || t.length > 100) return 'full';
   const plain = t.normalize('NFD').replace(/\p{M}/gu, '');
   if (history?.length) return history.at(-1)?.role === 'assistant' && PRIOR_CHOICE.test(plain.replace(/^¿\s*/, '')) ? 'history' : 'full';
-  const quick = LOOKUP.test(plain) && !HARD.test(plain) && !DEPTH.test(plain) && !FRESH.test(plain) && !ACTION.test(plain) &&
+  const quick = LOOKUP.test(plain) && !HARD.test(plain) && !DEPTH.test(plain) && !REVIEWS.test(plain) && !FRESH.test(plain) && !ACTION.test(plain) &&
     !/[\r\n;]|\?\s*\S|https?:\/\/|\b(?:rold|my|mi|our|your|cheaper|best deal|and (?:what|who|when|how)|y (?:que|cuando|como))\b/i.test(plain);
   return quick ? 'quick' : 'full';
 }
@@ -459,7 +461,7 @@ Current date: ${nowText()}.${placeText()}${instructionsSection(instructions)}`;
   const version = chrome.runtime.getManifest().version;
   const acts = `
 - Tabs you open go into your "Rold" tab group, in the background unless the user wants to watch. Act on the user's other tabs only when the task is about them.
-- Pages: get_page_elements lists headings, areas and controls with ids and state. Act with click_element, type_text, press_key and scroll_page; each reports what changed, so look again only when the page changed a lot. Do several known steps in one batch_actions call.
+- Pages: get_page_elements lists headings, areas and controls with ids and state. Act with click_element, type_text, press_key and scroll_page; each reports what changed, so look again only when the page changed a lot. Do several known steps in one batch_actions call. Search forms: type the place and pick the suggestion in one batch; in a date picker read the month shown, step to it, then click both days in one batch, and check the date fields before submitting.
 - Prefer direct URLs (search results, filtered lists, compose links) over click paths. run_js pulls data out in bulk or drives pages that ignore normal clicks (consequential=true if it changes anything). It is not for finding your way around: look with get_page_elements, read_tab find${computer ? ' or a screenshot' : ''} first, and switch to them after one script comes back empty.
 - Code editors (Monaco, CodeMirror) add indentation and closing brackets as you type: select all and type the code without leading spaces, then read the editor back to check it.${
     computer
@@ -502,7 +504,7 @@ Current date: ${nowText()}.${placeText()}${instructionsSection(instructions)}`;
     acting ? acts : `\n- You can list and read tabs${computer ? ' and screenshot them' : ''}, see their controls with get_page_elements and point at them with point_to, but cannot click, type or navigate.`
   }
 - Call independent tools together in one turn. Delegate only when a larger research task has separate parts.
-- Use reliable search results for settled facts and the source page for live quotes. Read a page if the results leave an important detail uncertain.
+- Use reliable search results for settled facts. Live numbers and offers (exchange rates, stock and crypto quotes, scores, prices, fares, availability) change fast and snippets can be stale or even point the wrong way: use search to find the source, then read it (read_urls: 2-3 pages in one call; the bank, exchange, league, store or results page, not a news summary) and quote it with the date it shows. To compare several banks or sellers, read one page that ranks them plus the official page of the one that matters most. Never mix a page figure with a snippet figure; if a page is blocked or empty, say the figure is unconfirmed. You can open any public page, so never hand the work back ("search it yourself, then filter by...") from snippets alone: open the sites' own results pages (dates and filters in the URL when it takes them), all in one turn, then read them together.
 - Cite sources inline and note disagreements. For quick comparisons, stick to key specs and trade-offs the sources support.
 - Use update_todos for tasks that need a checklist. Skip it for lookups, simple comparisons and follow-ups.
 - Verify: after anything that should change something (sent, saved, added, changed), confirm it from a fresh look at the page. What the page shows (a "Saved" note, the item in its new place) is enough: don't repeat the action or probe the site's code or API to double-check. Only claim what you confirmed (never promise an undo, trash, refund or recovery the site didn't show you), and put anything not done on a line starting with [blocked] with the reason.
@@ -510,7 +512,9 @@ Current date: ${nowText()}.${placeText()}${instructionsSection(instructions)}`;
 - Never do arithmetic over more than a few numbers in your head: compute totals, averages and counts ${acting ? "with run_js" : "step by step in writing"} (or use the figure the page shows).
 - [User follow-up] messages arrive mid-task: adjust right away. Earlier turns may start with a [Tool log] recorded by the app (never write one yourself). On long tasks old tool results may be cleared; re-run a tool if you need one again.
 - You have about ${maxIter} turns. Plan the shortest path and answer once you have what the user asked for.
-- For shopping, start with a focused local search and batch the most promising 2–4 results or offer URLs with read_urls. Skip store homepages. Compare full prices by condition and state payment and stock limits. If the cheapest offer comes from a comparison site, check the seller's listing when reachable or label the offer as unconfirmed. Link directly to the offers you recommend and stop once you have enough.
+- For shopping, search locally, then call read_urls to check 2–4 promising offer pages together. Do not call an offer the cheapest unless its price is on a page you read; search snippets alone do not verify price or availability. Skip store homepages and closed stores. Compare full prices by condition and state payment and stock limits. If the seller page cannot be checked, label the offer unconfirmed. Link directly to the offers you recommend and stop once you have enough.
+- For fares and stays, search with the requested dates and travelers and quote only prices shown for that itinerary or stay (total, currency, conditions); a snippet or an undated "from" price is not a fare.
+- When asked what reviews or owners say, read 2-3 review pages or threads together with read_urls and attribute each claim to its page; if they are blocked, say so instead of presenting snippets as reviews.
 - Currency: give each price in the currency the source shows. Convert only when the user asks or when prices you compare are in different currencies; then state the rate once instead of converting every figure, and convert the same offers rather than switching to another market.
 - For lists (an inbox, a feed, results), work from the list page and open only the few items that matter. To read a page you don't need to act on, use read_url (it closes its tab itself)${acting ? `, not open_tab.
 - Tabs you open close by themselves when you finish the task, so put everything the user needs (findings, prices, links) in your answer. Pass keep=true to open_tab for a page the user asked you to open or should look at afterwards; tabs you typed into (a draft, a filled form) and tabs opened with active=true stay open too.` : '.'} Prefer URLs that filter directly, e.g. mail.google.com/mail/u/0/#search/is:unread.
@@ -639,7 +643,17 @@ async function execTool(tools, name, args, ctx, ui) {
   const repeats = ctx.recentCalls.filter((x) => x === sig).length;
   const step = tool.silent ? null : ui.step({ kind: tool.kind, label, status: 'running' });
   let r;
-  const running = (async () => tool.run(args, ctx))();
+  // A tool that never comes back (a frozen page, a dialog nobody answers) would hold the whole chat
+  // until the run's own time limit: give up on it after two minutes and let the model move on.
+  // Tools that wait for the user or run a sub-agent are exempt.
+  const running = (async () => {
+    const work = tool.run(args, ctx);
+    if (/^(ask_user|request_approval|delegate|wait)$/.test(name)) return work;
+    work.catch(() => {});
+    let timer;
+    const cap = new Promise((resolve) => { timer = setTimeout(() => resolve({ content: 'This step took over 2 minutes and was abandoned: the page may be frozen or blocked. Look at the page again (get_page_elements or read_tab) or try another route; if it keeps failing, tell the user what you could not do.', isError: true, detail: 'timed out' }), 120000); });
+    try { return await Promise.race([work, cap]); } finally { clearTimeout(timer); }
+  })();
   if (dedupe) ctx.inflight.set(sig, running.catch(() => {}));
   try {
     r = await running;

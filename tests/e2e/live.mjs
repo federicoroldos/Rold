@@ -18,7 +18,7 @@ const exe = process.env.BROWSER || [process.env['PROGRAMFILES(X86)'], process.en
 const PROFILE = process.env.PROFILE;
 const SRC = process.env.SRC;
 const EFFORT = process.env.EFFORT || 'high';
-const TIMEOUT = 8 * 60 * 1000;
+const TIMEOUT = Number(process.env.TIMEOUT_S || 480) * 1000;
 if (!PROFILE) { console.error('Set PROFILE'); process.exit(2); }
 
 const launch = () => puppeteer.launch({
@@ -91,6 +91,7 @@ try {
       const done = (c?.messages || []).filter((m) => m.role === 'assistant' && m.status === 'done' && (m.text || m.error));
       if (done.length && !c.messages.at(-1).status?.startsWith('run')) { msg = done[0]; break; }
     }
+    if (!msg) { const { chats = {} } = await run(() => chrome.storage.local.get('chats')); const c = Object.values(chats).sort((a, b) => b.updated - a.updated)[0]; msg = [...(c?.messages || [])].reverse().find((m) => m.role === 'assistant') || null; if (msg) msg = { ...msg, text: '(timeout) ' + (msg.text || ''), doneAt: 0 }; }
     const seconds = Math.round((msg?.doneAt && msg.ts ? msg.doneAt - msg.ts : Date.now() - started) / 100) / 10;
     const log = msg?.log || [];
     const r = { q, seconds, answer: msg ? msg.error ? 'ERROR: ' + msg.error : msg.text : '(timeout)', tools: log.map((e) => `${e.error ? '✗' : ''}${e.name}(${String(typeof e.args === 'string' ? e.args : JSON.stringify(e.args || {})).slice(0, 160)}) → ${String(e.detail || '').slice(0, 60)}`), log, ...(process.env.TIMING ? { timeline, sources: msg?.sources, steps: msg?.steps } : {}) };
