@@ -3,7 +3,7 @@
 
 import { getMemories, saveMemories, saveRoutine, getRoutines, deleteRoutine, getReads, addRead } from './storage.js';
 import { normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
-import { snapshotPage, describeEl, clickEl, typeEl, pressKeyEl, scrollEl, runInPage, drawMarks, armDialogs, takeDialogs, pointToEl, clearPoint, collectList, settleDom } from './page.js';
+import { snapshotPage, describeEl, clickEl, findByLabel, findNextMonth, typeEl, pickDateEl, pressKeyEl, scrollEl, runInPage, drawMarks, armDialogs, takeDialogs, pointToEl, clearPoint, collectList, settleDom } from './page.js';
 import { SKILLS, getSkill, skillText } from './skills.js';
 import { BROWSER, INTERNAL_URL, browserName } from './compat.js';
 import { loadPdf, pdfReading, pdfFind, isPdfUrl, pdfPageImages } from './pdf.js';
@@ -145,7 +145,10 @@ const CRUCIAL = /\b(send|submit|post|publish|tweet|reply|comment|pay|buy|purchas
 
 // Clicks that only stage something (a cart, a wishlist) never need approval on their own.
 const HARMLESS = /^\s*(add to (cart|bag|basket|trolley|wishlist|wish list|favorites|favourites)|añadir al carrito|agregar al carrito|añadir a la cesta|añadir a favoritos)(?![a-z])/i;
-const crucialClick = (d) => !HARMLESS.test(d.label || '') && (CRUCIAL.test(d.label) || (d.submit && !d.search));
+// A button that just runs a search (dates, places, filters) only looks things up, whatever the form around it.
+const SEARCHY = /^\s*(search|find|buscar|busca|consultar|cotizar|ver (resultados|horarios|disponibilidad|precios|ofertas|pasajes|vuelos|opciones)|show (results|flights|prices|fares|availability)|check availability|look up|rechercher|suchen|pesquisar|procurar)(?![a-z])/i;
+const searchy = (d) => SEARCHY.test(d.label || '') && !CRUCIAL.test(d.label || '');
+const crucialClick = (d) => !HARMLESS.test(d.label || '') && !searchy(d) && (CRUCIAL.test(d.label) || (d.submit && !d.search));
 
 // Enter clicks buttons too, including a button whose label sounds like both a search and a save.
 const crucialEnter = (d) => (!d.search && (d.multiline || d.submit || d.tag === 'input')) ||
@@ -734,6 +737,28 @@ async function unfreeze(tabId) {
   return ok ? ' Rold dismissed an open dialog; try again.' : ' Ask the user to check the tab.';
 }
 
+// A date typed into a field that only takes a calendar pick (read-only, or a button-like field): read
+// the date (2027-01-22, 22/01/2027, 22-1-27; day first when it is ambiguous) and click it in the
+// field's own calendar instead of failing, so one type_text per date fills a form.
+function parseDateText(t) {
+  const s = String(t).trim();
+  let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (m) return [+m[1], +m[2] - 1, +m[3]];
+  m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/);
+  if (!m) return null;
+  let [a, b, yy] = [+m[1], +m[2], +m[3]];
+  if (yy < 100) yy += 2000;
+  if (b > 12 && a <= 12) [a, b] = [b, a];
+  return b > 12 ? null : [yy, b - 1, a];
+}
+async function typeOrPickDate(tabId, frameId, local, text, submit, append) {
+  const r = await injectAt(tabId, frameId, typeEl, [local, String(text), !!submit, !!append]);
+  const dt = !r?.ok && /read-only|not a text field/.test(r?.error || '') ? parseDateText(text) : null;
+  if (!dt) return r;
+  const p = await injectAt(tabId, frameId, pickDateEl, [local, ...dt]);
+  return p?.ok ? { ok: true, chose: '', picked: p.value } : { ok: false, error: p?.error || r.error };
+}
+
 async function injectAt(tabId, frameId, func, args = []) {
   await guardTab(tabId);
   try {
@@ -779,6 +804,7 @@ async function pageView(tabId, opts = {}) {
 
   const head = [];
   if (top.missed) head.push(`Nothing matches the selector ${top.missed}, so this is the whole page.`);
+  if (top.blocker) head.push(`A popup covers the whole page and blocks every click behind it: close it first (${top.blocker}).`);
   if (top.dialog) head.push(`A dialog is open ("${top.dialog}"). If it blocks the task, deal with it first (close, accept or fill it).`);
   let body;
   let changed = 0;
@@ -1275,7 +1301,7 @@ function shopText(d, url) {
     return `${i + 1}. ${it.title} | ${bits.join(' | ')}\n   ${it.url}`;
   });
   return [
-    `${host(url)} results${d.total ? `: ${d.total}` : ''}. ${items.length} product${items.length === 1 ? '' : 's'} on this page, in the store's order${items.some((it) => it.ad) ? ' ("sponsored" ones are ads)' : ''}.`,
+    `${d.results ? `${host(url)} results${d.total ? `: ${d.total}` : ''}` : `${host(url)}: offers on this page, not necessarily results for the requested search`}. ${items.length} product${items.length === 1 ? '' : 's'} in the site's order${items.some((it) => it.ad) ? ' ("sponsored" ones are ads)' : ''}.`,
     `Prices are as the store shows them, each with its currency${sameTax ? ` (the store words them "${items.find((it) => it.tax && it.tax.toLowerCase() === common).tax}")` : ''}${curs.size > 1 ? ` (${[...curs].join(' and ')} are mixed: convert before comparing)` : ''}.${items.some((it) => it.paymentTerms) ? ' Keep payment conditions with their prices. Compare full prices and show restricted offers separately.' : ''} Check the seller’s title against the requested model, specs and condition.`,
     '',
     ...lines,
@@ -2513,6 +2539,52 @@ const int = (description) => ({ type: 'integer', description });
 const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 
 const TAB_ID = int("Tab id (omit, or 0, for the user's current tab).");
+// The id of the visible control with this name or text, for clicks that name something instead of
+// using an id. A date that is not on the opened calendar yet: steps to the following months until it shows.
+// Some date pickers shut when their month arrow gets a script click but stay open for a real mouse
+// click: use the mouse when the debugger is allowed, the script click otherwise.
+async function stepClick(tabId, ctx, id) {
+  if (ctx?.computer) {
+    try {
+      const tab = await controlTab(tabId, ctx);
+      const c = await injectAt(tab.id, 0, centerOfId, [id, true]);
+      if (c) {
+        await mouse(tab.id, 'mouseMoved', c.x, c.y);
+        await mouse(tab.id, 'mousePressed', c.x, c.y, { button: 'left', buttons: 1, clickCount: 1 });
+        await mouse(tab.id, 'mouseReleased', c.x, c.y, { button: 'left', buttons: 0, clickCount: 1 });
+        return;
+      }
+    } catch {}
+  }
+  await injectAt(tabId, 0, clickEl, [id]);
+}
+async function idByLabel(tabId, ctx, label, log = []) {
+  let f = await injectAt(tabId, 0, findByLabel, [label]);
+  let moved = 0;
+  for (let m = 0; !f?.ok && m < 14 && /[0-9]/.test(label); m++) {
+    const nx = await injectAt(tabId, 0, findNextMonth);
+    if (!nx?.ok) { if (!m) throw new Error(`nothing visible is named “${label}” and no next-month button is showing: open the date field first`); break; }
+    await stepClick(tabId, ctx, nx.id);
+    moved++;
+    // The new month draws a moment after the click: wait for the page to go quiet, then look again.
+    await sleep(150);
+    await settle(tabId, 300, 2500);
+    f = await injectAt(tabId, 0, findByLabel, [label]);
+    if (!f?.ok) { await sleep(500); f = await injectAt(tabId, 0, findByLabel, [label]); }
+    if (f?.ok) log.push(`(moved the calendar ${m + 1} month${m ? 's' : ''} forward)`);
+  }
+  if (!f?.ok) throw new Error(`${f?.error || `nothing named “${label}”`}${moved ? ` (moved the calendar ${moved} month${moved > 1 ? 's' : ''} forward, then the next-month button was gone: the calendar may have closed)` : ''}`);
+  return f.id;
+}
+// A date picker that just opened lists only the days of the month it shows. Say so at that moment, so
+// the next click names the wanted date instead of guessing among the days listed (or clicking the
+// field again, which closes it).
+function calendarTip(text) {
+  const days = String(text).match(/"[0-9]{1,2} [^\W\d_]+\.? [0-9]{4}"/gu) || [];
+  if (days.length < 20 || !/(next month|mes siguiente|siguiente mes|pr[oó]ximo mes)/i.test(text)) return '';
+  const last = days[days.length - 1].replace(/"/g, '');
+  return `\n[A calendar is open: it lists days only up to “${last}”. Click the wanted day by its name, written like the listed ones (e.g. label="${last.replace(/^[0-9]+/, '15')}"): it moves the calendar to that month by itself. Do not click the date field again: that closes the calendar.]`;
+}
 const EL_ID = str('Element id from get_page_elements, e.g. "12", or "f3:7" for an element inside a frame.');
 const DECLINED = 'The user did not approve this. Do not retry it; ask them how to proceed.';
 const MIME = {
@@ -3155,16 +3227,19 @@ export const TOOLS = [
     name: 'click_element',
     kind: 'click',
     browserControl: true,
-    description: 'Click an element by its id from get_page_elements. Returns what changed on the page afterwards. Set consequential=true for clicks that send, post, pay, buy, delete or submit.',
-    parameters: obj({ tab_id: TAB_ID, element_id: EL_ID, consequential: CONSEQUENTIAL, ...DIALOG }, ['element_id']),
-    label: (a) => `Clicking element ${a.element_id}`,
+    description: 'Click an element by its id from get_page_elements, or by its visible name (label) when it has no id yet. A label with a date, like "15 enero 2027", moves an opened calendar forward to that month first. Returns what changed on the page afterwards. Set consequential=true for clicks that send, post, pay, buy, delete or submit.',
+    parameters: obj({ tab_id: TAB_ID, element_id: str('Element id from get_page_elements. Leave empty when giving a label.'), label: str('Visible name or text of the element, when it has no id yet.'), consequential: CONSEQUENTIAL, ...DIALOG }, []),
+    label: (a) => a.label ? `Clicking “${a.label}”` : `Clicking element ${a.element_id}`,
     async run(args, ctx) {
-      const { tab_id, element_id, consequential } = args;
+      const { tab_id, consequential } = args;
       const tab = await targetTab(tab_id);
+      let element_id = args.element_id;
+      if ((element_id == null || element_id === '') && args.label) element_id = await idByLabel(tab.id, ctx, String(args.label));
+      if (element_id == null || element_id === '') return { content: 'Give an element_id or a label.', isError: true };
       const { frameId, local } = parseEl(element_id);
       const d = await injectAt(tab.id, frameId, describeEl, [local]);
       if (!d) return { content: 'Element not found (the page changed). Call get_page_elements again.', isError: true };
-      const crucial = !!consequential || crucialClick(d) || args.dialog === 'accept';
+      const crucial = (!!consequential && !searchy(d)) || crucialClick(d) || args.dialog === 'accept';
       const ok = await approve(ctx, `Click ${d.tag} “${d.label || '(no label)'}” on ${host(tab.url)}${args.dialog === 'accept' ? ' and answer OK to the page’s dialog' : ''}${d.filled ? `\nSends: ${d.filled}` : ''}`, crucial);
       if (!ok) return { content: DECLINED, isError: true };
       const before = await tabIds();
@@ -3179,14 +3254,14 @@ export const TOOLS = [
       const after = await afterPageAction(tab.id, 900);
       const events = await pageEvents(tab.id, frameId, before, ctx);
       const warn = r.covered ? `\nWarning: ${r.covered} was on top of this element, so the page may not have received the click. Close that overlay first, or use click_at.` : '';
-      return { content: `Clicked ${d.tag} “${d.label}”.${warn}${events}\n${after.text}`, detail: d.label, url: after.tab.url };
+      return { content: `Clicked ${d.tag} “${d.label}”.${warn}${events}\n${after.text}${calendarTip(after.text)}`, detail: d.label, url: after.tab.url };
     },
   },
   {
     name: 'type_text',
     kind: 'type',
     browserControl: true,
-    description: 'Type into an input, textarea or editable area by its id from get_page_elements (for a <select>, pass the option text; for a slider, date or color input, pass the value). Replaces the current value unless append=true. Optionally press Enter / submit afterwards. Returns what changed on the page.',
+    description: 'Type into an input, textarea or editable area by its id from get_page_elements (for a <select>, pass the option text; for a slider, date or color input, pass the value; for a date field that only opens a calendar, pass the date as 2027-01-22 and it is picked in the calendar, stepping months). Replaces the current value unless append=true. Optionally press Enter / submit afterwards. Returns what changed on the page.',
     parameters: obj(
       {
         tab_id: TAB_ID,
@@ -3211,11 +3286,11 @@ export const TOOLS = [
       if (!ok) return { content: DECLINED, isError: true };
       await wake(tab, ctx);
       if (submit) await armPage(tab.id, frameId, dialogPlan({}, crucial));
-      const r = await injectAt(tab.id, frameId, typeEl, [local, String(text), !!submit, !!append]);
+      const r = await typeOrPickDate(tab.id, frameId, local, text, submit, append);
       if (!r?.ok) return { content: r?.error || 'Typing failed.', isError: true };
       const after = await afterPageAction(tab.id, submit ? 1200 : 300);
       const events = submit ? await pageEvents(tab.id, frameId, null, ctx) : '';
-      return { content: `${r.chose ? `Chose “${r.chose}” in` : 'Typed into'} “${d.label || d.tag}”.${events}\n${after.text}`, url: after.tab.url };
+      return { content: `${r.chose ? `Chose “${r.chose}” in` : r.picked != null ? 'Picked the date in the calendar of' : 'Typed into'} “${d.label || d.tag}”${r.picked ? ` (the field now shows “${r.picked}”)` : ''}.${events}\n${after.text}`, url: after.tab.url };
     },
   },
   {
@@ -3290,7 +3365,7 @@ export const TOOLS = [
     kind: 'click',
     browserControl: true,
     description:
-      'Run several page actions on one tab in a row, without a turn in between: fill a whole form, open a menu and pick an item, type and submit. Stops at the first failure and reports how far it got. Element ids come from get_page_elements (elements that only appear after an earlier step can be used if you already know their ids). Returns what changed on the page at the end. Use single actions instead when each step depends on what the page shows next.',
+      'Run several page actions on one tab in a row, without a turn in between: fill a whole form, open a menu and pick an item, type and submit. Stops at the first failure and reports how far it got. Element ids come from get_page_elements; for something that only appears after an earlier step (a suggestion in a list, a day in a calendar that just opened) give its visible name as label instead of an id. Returns what changed on the page at the end. Use single actions instead when each step depends on what the page shows next.',
     parameters: obj(
       {
         tab_id: TAB_ID,
@@ -3301,6 +3376,7 @@ export const TOOLS = [
             {
               action: { type: 'string', enum: ['click', 'type', 'key', 'scroll', 'wait', 'navigate'] },
               element_id: str('For click, type, and optionally key or scroll.'),
+              label: str('For click when the element has no id yet: its visible name or text, e.g. "Montevideo" or "15 enero 2027".'),
               text: str('For type: the text (for a <select>, the option).'),
               append: { type: 'boolean', description: 'For type: add instead of replace.' },
               submit: { type: 'boolean', description: 'For type: press Enter / submit after typing.' },
@@ -3361,9 +3437,12 @@ export const TOOLS = [
         if (ctx.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         const n = `${i + 1}.`;
         try {
+          if (s.action === 'click' && (s.element_id == null || s.element_id === '') && s.label) {
+            s.element_id = await idByLabel(tab.id, ctx, String(s.label), log);
+          }
           const el = s.element_id == null || s.element_id === '' ? null : parseEl(s.element_id);
           if (s.action === 'click' || s.action === 'type') {
-            if (!el) throw new Error('needs element_id');
+            if (!el) throw new Error('needs element_id or label');
             const d = await injectAt(tab.id, el.frameId, describeEl, [el.local]);
             if (!d) throw new Error(`element ${s.element_id} not found`);
             if (s.action === 'type' && d.password) throw new Error('that is a password or payment field; ask the user to fill it in');
@@ -3376,14 +3455,14 @@ export const TOOLS = [
             if (acts) await armPage(tab.id, el.frameId, dialogPlan({}, approved.has(i) || (ctx.permission === 'full' && crucialStep(s, d))));
             const r = s.action === 'click'
               ? await injectAt(tab.id, el.frameId, clickEl, [el.local])
-              : await injectAt(tab.id, el.frameId, typeEl, [el.local, String(s.text ?? ''), !!s.submit, !!s.append]);
+              : await typeOrPickDate(tab.id, el.frameId, el.local, s.text ?? '', s.submit, s.append);
             if (!r?.ok) throw new Error(r?.error || 'failed');
             if (r.newTab) {
               const t = await openAgentTab(r.newTab, ctx);
               log.push(`${n} clicked ${d.tag} “${d.label}”: it opens in a new tab, now tab id=${t.id} (${r.newTab}). Stopped here; continue on that tab.`);
               break;
             }
-            log.push(`${n} ${s.action === 'click' ? 'clicked' : r.chose ? `chose “${r.chose}” in` : 'typed into'} ${d.tag} “${d.label}”${r.covered ? ` (warning: ${r.covered} was on top of it)` : ''}`);
+            log.push(`${n} ${s.action === 'click' ? 'clicked' : r.chose ? `chose “${r.chose}” in` : r.picked != null ? `picked the date${r.picked ? ` (field shows “${r.picked}”)` : ''} in` : 'typed into'} ${d.tag} “${d.label}”${r.covered ? ` (warning: ${r.covered} was on top of it)` : ''}`);
             // Let the page react before the next step (a menu opening, suggestions appearing).
             await sleep(150);
             await settle(tab.id, acts ? 400 : 250, acts ? 4000 : 1500);
@@ -3428,7 +3507,7 @@ export const TOOLS = [
       }
       const after = await afterPageAction(tab.id, 300);
       const failed = /failed:|not approved/.test(log[log.length - 1] || '');
-      return { content: `${log.join('\n')}\n\n${after.text}`, isError: failed, detail: `${log.length}/${steps.length} steps`, url: after.tab.url };
+      return { content: `${log.join('\n')}\n\n${after.text}${calendarTip(after.text)}`, isError: failed, detail: `${log.length}/${steps.length} steps`, url: after.tab.url };
     },
   },
   {

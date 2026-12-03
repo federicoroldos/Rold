@@ -64,7 +64,7 @@ export function snapshotPage(opts) {
     // unless the real checkbox is hidden away and the label is all there is to click.
     const lc = el.closest('label')?.control;
     if (lc && lc !== el && shown(lc)) { const r = lc.getBoundingClientRect(); if (r.width >= 1 && r.height >= 1) return ''; }
-    const inner = 'a[href],button,input,textarea,select,[role=button],[role=link],[role=checkbox],[role=tab]';
+    const inner = 'a[href],button,input,textarea,select,[role=button],[role=link],[role=checkbox],[role=tab],[role=option],[role=menuitem],[role=radio],[role=switch],[role=treeitem]';
     const clicky = el.hasAttribute('onclick') || (el.getAttribute('tabindex') !== null && el.tabIndex >= 0) || /\bclick\b/.test(el.getAttribute('jsaction') || '');
     const cur = getComputedStyle(el).cursor;
     if (clicky && cur === 'pointer' && !el.querySelector(inner)) return 'clickable';
@@ -145,6 +145,14 @@ export function snapshotPage(opts) {
           seenHref.set(t, items.length);
         } catch {}
       }
+    }
+    // A field built from a div often has a fixed name in aria-label ("Seleccionar origen") while its
+    // visible text is the value the user picked ("Montevideo"): show the value, or the model cannot
+    // tell whether its choice took.
+    if (!x && /^(button|clickable|combobox|textbox|menuitem|option)$/.test(kind)) {
+      const al = clean(el.getAttribute('aria-label'), 60).toLowerCase();
+      const vis = clean(el.innerText, 60);
+      if (al && vis && vis.length <= 40 && !al.includes(vis.toLowerCase()) && !vis.toLowerCase().includes(al)) x = ` shows “${vis}”`;
     }
     return x;
   };
@@ -354,6 +362,25 @@ export function snapshotPage(opts) {
     for (const i of list) { if (i.id && ++n > limit) { cut++; continue; } keep.push(i); }
     list = keep;
   }
+  // A popup or ad whose backdrop covers the whole window swallows every click on the page behind it,
+  // and its close button is easy to miss in a long list: name it up front.
+  let blocker = '';
+  if (!o.selector) {
+    const at = (x, y) => { let t = document.elementFromPoint(x, y); while (t && t.shadowRoot) { const n = t.shadowRoot.elementFromPoint(x, y); if (!n || n === t) break; t = n; } return t; };
+    const back = at(innerWidth * 0.03, innerHeight / 2);
+    if (back && back === at(innerWidth * 0.97, innerHeight / 2) && back !== document.body && back !== document.documentElement && !(back.innerText || '').trim()) {
+      const br = back.getBoundingClientRect();
+      if (br.width >= innerWidth * 0.9 && br.height >= innerHeight * 0.9 && /^(fixed|absolute|sticky)$/.test(getComputedStyle(back).position)) {
+        let root = back;
+        for (let i = 0; i < 4 && root.parentElement && root.parentElement !== document.body; i++) {
+          root = root.parentElement;
+          const c = [...root.querySelectorAll('button,[role=button],a,[aria-label],[class*=close i],[data-testid*=close i]')].find((e) => /close|cerrar|dismiss|cancel|^[×✕✖xX]$/i.test(e.getAttribute('aria-label') || e.getAttribute('data-testid') || e.innerText || String(e.className)));
+          if (c) { blocker = `[${idOf(c)}] ${labelOf(c) || 'close button'}`; break; }
+        }
+        blocker = blocker || 'no close button found: try Escape';
+      }
+    }
+  }
   // What a click just opened comes first, ahead of the page behind it.
   let dlgN = 0;
   if (dlgItems) {
@@ -386,6 +413,7 @@ export function snapshotPage(opts) {
     items: list.map(({ d, id, t }) => ({ d, id, t })),
     changes,
     dialog,
+    blocker,
     dlgN,
     missed,
     omitted,
@@ -487,6 +515,80 @@ export function describeEl(id) {
     multiline: el.tagName === 'TEXTAREA' || el.isContentEditable,
     search,
   };
+}
+
+// Finds a visible control by its name or text, for steps in a batch that name something which only
+// appears after an earlier step (a suggestion in a list, a day in an opened calendar). Returns its id
+// like the snapshot does, so the usual click path takes over.
+export function findByLabel(label) {
+  const S = (window.__rold ||= { ids: new WeakMap(), els: new Map(), next: 1, prev: null });
+  const norm = (t) => String(t || '').replace(/[-]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const want = norm(label);
+  if (!want) return { ok: false, error: 'no label given' };
+  const all = [];
+  const visit = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      all.push(el);
+      if (el.shadowRoot) visit(el.shadowRoot);
+    }
+  };
+  visit(document);
+  const nameOf = (el) => norm(el.getAttribute('aria-label')) || norm(el.getAttribute('title')) || (el.children.length <= 6 ? norm(el.innerText) : '');
+  const match = (loose) => all.filter((el) => {
+    if (/^(SCRIPT|STYLE|HTML|BODY|HEAD)$/.test(el.tagName)) return false;
+    const n = nameOf(el);
+    if (!n || n.length > 120) return false;
+    if (!(loose ? n.includes(want) && n.length <= want.length + 25 : n === want)) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    return !el.checkVisibility || el.checkVisibility({ visibilityProperty: true });
+  });
+  let found = match(false);
+  if (!found.length) found = match(true);
+  if (!found.length) return { ok: false, error: `nothing visible is named “${label}”` };
+  const score = (el) => {
+    const r = el.getBoundingClientRect();
+    const role = (el.getAttribute('role') || '').toLowerCase();
+    const live = r.bottom > 0 && r.top < innerHeight;
+    const pick = /^(A|BUTTON|INPUT|SELECT|LABEL|SUMMARY)$/.test(el.tagName) || /^(button|link|option|menuitem|gridcell|tab|checkbox|radio|combobox|textbox|treeitem)$/.test(role) || el.hasAttribute('onclick') || getComputedStyle(el).cursor === 'pointer';
+    // A day in a calendar or a suggestion in a list: its role, or the popup it sits in, beats a
+    // same-named heading or card that happens to be on screen.
+    const inPop = !!el.closest('[role=listbox],[role=menu],[role=dialog],[role=grid],[role=option],[aria-modal=true],dialog,[role=tooltip]');
+    return (live ? 4 : 0) + (pick ? 2 : 0) + (/^(option|menuitem|gridcell|treeitem)$/.test(role) ? 5 : 0) + (inPop ? 5 : 0) + (el.closest('a[href]') && el.tagName !== 'A' ? -2 : 0) + (el.disabled || el.getAttribute('aria-disabled') === 'true' ? -8 : 0);
+  };
+  let best = found[0];
+  for (const el of found) if (score(el) > score(best)) best = el;
+
+  let id = S.ids.get(best);
+  if (!id) { id = String(S.next++); S.ids.set(best, id); }
+  S.els.set(id, new WeakRef(best));
+  best.setAttribute('data-rold-id', id);
+  return { ok: true, id, count: found.length };
+}
+
+// The button that moves a date picker to the next month, if one is showing: its name must say
+// both "next" and a calendar word, so a carousel's next arrow is not taken for it.
+export function findNextMonth() {
+  const S = (window.__rold ||= { ids: new WeakMap(), els: new Map(), next: 1, prev: null });
+  const nextWord = /next|siguiente|pr[oó]xim|forward|adelante|avanz|suivant|weiter|successiv|›|»/i;
+  const calWord = /month|mes\b|calend|date|datepick|fecha|monat|mois|mese/i;
+  // First choice: a button that says both words itself ("Next Month"); then one that only says "next"
+  // inside something named like a calendar.
+  for (const strict of [true, false]) {
+    for (const el of document.querySelectorAll('button,[role=button],a,[aria-label]')) {
+      const own = [el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('data-testid'), el.getAttribute('data-test'), el.innerText].join(' ');
+      if (!nextWord.test(own)) continue;
+      if (!calWord.test(strict ? own : own + ' ' + String(el.className) + ' ' + String(el.parentElement?.className || ''))) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1 || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      let id = S.ids.get(el);
+      if (!id) { id = String(S.next++); S.ids.set(el, id); }
+      S.els.set(id, new WeakRef(el));
+      el.setAttribute('data-rold-id', id);
+      return { ok: true, id };
+    }
+  }
+  return { ok: false };
 }
 
 export function clickEl(id) {
@@ -620,6 +722,149 @@ export function typeEl(id, text, submit, append) {
     if (notCancelled && form) form.requestSubmit ? form.requestSubmit() : form.submit();
   }
   return { ok: true, chose };
+}
+
+// Fills a date field that only takes a calendar pick (read-only or button-like field): opens its
+// calendar, steps to the month, clicks the day and says what the field shows afterwards. Runs in the
+// page, so it is self-contained. Works from what any calendar exposes: day buttons labelled with
+// their date (aria-label, title, data-date) or a month heading above a grid of day numbers.
+export async function pickDateEl(id, y, m, d) {
+  const ref = window.__rold?.els.get(String(id));
+  let el = ref && ref.deref();
+  if (!el || !el.isConnected) el = document.querySelector(`[data-rold-id="${id}"]`);
+  if (!el) return { ok: false, error: 'Element not found (the page changed). Call get_page_elements again.' };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const shown = (n) => { const r = n.getBoundingClientRect(); const cs = getComputedStyle(n); return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
+  const press = (n) => {
+    n.scrollIntoView({ block: 'nearest' });
+    const r = n.getBoundingClientRect();
+    const o = { bubbles: true, cancelable: true, composed: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0, view: window };
+    try {
+      n.dispatchEvent(new PointerEvent('pointerdown', { ...o, buttons: 1, pointerType: 'mouse', isPrimary: true }));
+      n.dispatchEvent(new MouseEvent('mousedown', { ...o, buttons: 1 }));
+      n.focus?.({ preventScroll: true });
+      n.dispatchEvent(new PointerEvent('pointerup', { ...o, pointerType: 'mouse', isPrimary: true }));
+      n.dispatchEvent(new MouseEvent('mouseup', o));
+    } catch {}
+    n.click();
+  };
+  // Month names in the page's language and a few common ones, long and short.
+  const langs = [...new Set([document.documentElement.lang, navigator.language, 'es', 'en', 'pt', 'fr', 'it', 'de'].filter(Boolean))];
+  const names = [];
+  for (let mo = 0; mo < 12; mo++) {
+    const set = new Set();
+    for (const l of langs) for (const style of ['long', 'short']) {
+      try { set.add(norm(new Intl.DateTimeFormat(l, { month: style, timeZone: 'UTC' }).format(new Date(Date.UTC(2027, mo, 15)))).replace(/\./g, '')); } catch {}
+    }
+    names.push([...set].filter((n) => n.length >= 3));
+  }
+  const monthOf = (text) => {
+    const t = norm(text).replace(/[.,]/g, ' ');
+    for (let mo = 0; mo < 12; mo++) for (const n of names[mo]) if (new RegExp(`(?:^|[^a-z])${n}(?![a-z])`).test(t)) return mo;
+    return -1;
+  };
+  const yearOf = (text) => { const k = String(text).match(/\b(20\d\d)\b/); return k ? +k[1] : 0; };
+  const iso = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const wantNames = names[m];
+  const dayRe = new RegExp(`(?:^|\\D)0?${d}(?!\\d)`);
+  const off = (n) => n.disabled || n.getAttribute('aria-disabled') === 'true' || /(?:^|[\s_-])(disabled|unavailable|outside|past)(?:$|[\s_-])/i.test(String(n.className || ''));
+  const labelOf = (n) => n.getAttribute('aria-label') || n.getAttribute('data-date') || n.getAttribute('data-day') || n.getAttribute('title') || n.getAttribute('datetime') || '';
+  // The day button for the target date, if its month is on screen.
+  const findDay = () => {
+    const cands = [...document.querySelectorAll('button,[role=button],[role=gridcell],td,[data-date],[data-day],[aria-label]')].filter(shown);
+    for (const n of cands) {
+      const lab = labelOf(n);
+      if (!lab) continue;
+      if (lab.includes(iso) || (lab.length < 80 && dayRe.test(lab) && yearOf(lab) === y && monthOf(lab) === m)) return n;
+    }
+    // Grids with only numbers: find the month heading, then the number inside the same grid.
+    const heads = headings();
+    for (const h of heads) {
+      if (h.y !== y || h.m !== m) continue;
+      let box = h.n;
+      for (let i = 0; i < 5 && box; i++, box = box.parentElement) {
+        const cells = [...box.querySelectorAll('button,[role=button],[role=gridcell],td,a,span,div')].filter((c) => shown(c) && !c.children.length && /^\d{1,2}$/.test((c.textContent || '').trim()));
+        if (cells.length >= 28) {
+          const hit = cells.filter((c) => +c.textContent.trim() === d && !off(c) && !off(c.parentElement || c));
+          if (hit.length) return (d >= 22 ? hit[hit.length - 1] : hit[0]).closest('button,[role=button],td') || (d >= 22 ? hit[hit.length - 1] : hit[0]);
+        }
+      }
+    }
+    return null;
+  };
+  // Month headings and dated day labels on screen: which months the calendar is showing.
+  function headings() {
+    const out = [];
+    for (const n of document.querySelectorAll('h1,h2,h3,h4,h5,div,span,button,caption,th,[aria-live]')) {
+      if (n.children.length > 1) continue;
+      const t = (n.textContent || '').trim();
+      if (t.length < 5 || t.length > 40 || !shown(n)) continue;
+      const mo = monthOf(t); const yy = yearOf(t);
+      if (mo >= 0 && yy) out.push({ n, m: mo, y: yy });
+    }
+    return out;
+  }
+  const monthsOnScreen = () => {
+    const out = headings().map((h) => h.y * 12 + h.m);
+    // A month heading is the truth; the greyed days of the next month in the grid are not.
+    if (out.length) return out;
+    for (const n of document.querySelectorAll('button[aria-label],[role=gridcell][aria-label],td[aria-label],[data-date]')) {
+      const lab = labelOf(n);
+      const mo = monthOf(lab); const yy = yearOf(lab);
+      if (mo >= 0 && yy && lab.length < 80 && shown(n)) out.push(yy * 12 + mo);
+    }
+    return out;
+  };
+  const arrow = (dir) => {
+    const re = dir > 0 ? /\b(next|siguiente|proximo|seguinte|suivant|avanti|weiter|forward)\b|^[>›»→]$/ : /\b(prev|previous|anterior|precedent|precedente|zuruck|back)\b|^[<‹«←]$/;
+    const hint = dir > 0 ? /(?:^|[^a-z])(next|forward|right|arrow-r)/i : /(?:^|[^a-z])(prev|previous|back|left|arrow-l)/i;
+    const heads = headings();
+    const ref = heads[0]?.n;
+    const rr = ref ? ref.getBoundingClientRect() : null;
+    let best = null; let bd = 1e9;
+    for (const n of document.querySelectorAll('button,[role=button],a,[class*=next],[class*=prev],[class*=arrow]')) {
+      if (!shown(n) || n.disabled || n.getAttribute('aria-disabled') === 'true') continue;
+      const lab = norm([n.getAttribute('aria-label'), n.getAttribute('title'), (n.textContent || '').trim().slice(0, 12)].filter(Boolean).join(' '));
+      const code = [n.getAttribute('class'), n.id, n.getAttribute('data-testid'), n.getAttribute('data-test'), n.querySelector('svg')?.getAttribute('class')].join(' ');
+      if (/\b(year|ano|annee|jahr)\b/.test(lab) && !/month|mes|mois/.test(lab)) continue;
+      if (!(re.test(lab) || (!lab.replace(/[^\p{L}\d]/gu, '') && hint.test(code)) || (n.children.length <= 2 && hint.test(code) && !(n.textContent || '').trim()))) continue;
+      const r = n.getBoundingClientRect();
+      const dist = rr ? Math.abs(r.top - rr.top) + Math.abs(r.left - rr.left) * 0.2 : 0;
+      if (dist < bd) { bd = dist; best = n; }
+    }
+    return best;
+  };
+  const target = y * 12 + m;
+  if (!findDay() && !monthsOnScreen().length) {
+    press(el);
+    for (let i = 0; i < 8 && !monthsOnScreen().length; i++) await sleep(150);
+  }
+  let steps = 0;
+  let settle = 0;
+  for (; steps < 30; steps++) {
+    const day = findDay();
+    if (day) {
+      if (off(day)) return { ok: false, error: `The calendar shows ${iso} but it is not selectable (past, sold out or outside the allowed range).` };
+      press(day);
+      let v = '';
+      for (let i = 0; i < 6 && !v; i++) { await sleep(200); v = el.value || (el.textContent || '').trim().slice(0, 40); }
+      return { ok: true, value: v, steps };
+    }
+    const seen = monthsOnScreen();
+    if (!seen.length) return { ok: false, error: 'Could not find a calendar after opening the field. Look at the page (get_page_elements or a screenshot) and click the calendar yourself.' };
+    const dir = target > Math.max(...seen) ? 1 : target < Math.min(...seen) ? -1 : 0;
+    // Both months are on screen while the calendar slides: give it a moment before giving up.
+    if (!dir) {
+      if (settle++ < 6) { await sleep(300); steps--; continue; }
+      return { ok: false, error: `The calendar shows the month of ${iso} but no day button for it. Look at the page and click the day yourself.` };
+    }
+    const b = arrow(dir);
+    if (!b) return { ok: false, error: `Found no ${dir > 0 ? 'next' : 'previous'}-month button in the calendar. Look at the page and step it yourself.` };
+    press(b);
+    await sleep(250);
+  }
+  return { ok: false, error: `Stepped the calendar ${steps} months without reaching ${iso}.` };
 }
 
 export function pressKeyEl(id, key) {
