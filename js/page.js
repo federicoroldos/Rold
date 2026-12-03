@@ -285,6 +285,14 @@ export function snapshotPage(opts) {
       if (t) items.push({ d, t: el.tagName === 'LI' ? `- ${t}` : t, x: el.tagName !== 'LI' });
       return;
     }
+    // Calendar headings are often plain divs rather than headings. Preserve a visible month and
+    // year near a grid of numbered buttons, even in the compact controls-only view.
+    if (!o.text && !quiet && !el.children.length && /\b(?:19|20)\d{2}\b/.test(el.textContent || '')) {
+      const t = clean(el.textContent, 80);
+      const box = el.parentElement?.parentElement;
+      const days = box ? [...box.querySelectorAll('button,[role=button]')].filter((b) => /^(?:[1-9]|[12]\d|3[01])$/.test((b.textContent || '').trim())).length : 0;
+      if (t.length <= 40 && /\p{L}/u.test(t) && days >= 7 && days <= 62) items.push({ d, t: 'Calendar: ' + t });
+    }
     walkKids(el, d, quiet);
   };
 

@@ -547,6 +547,13 @@ function readPage(maxLen, docArg, selector, start, part) {
   const limit = prices >= 20 ? maxLen * 2 : maxLen;
   text = cut(text, limit, root);
   if (!from && (part || 1) <= 1) text += hiddenText;
+  // A page that is only a "download the menu / brochure / form" button: the file's address is the
+  // content, but a link's href never shows in the text. List the files (PDF, Office, images) it points to.
+  if (!from && text.length < 600) {
+    const files = [...new Set(Array.from(root.querySelectorAll('a[href]')).map((a) => (live ? a.href : a.getAttribute('href')) || '')
+      .filter((h) => /\.(pdf|docx?|xlsx?|pptx?|jpe?g|png|webp)($|[?#])/i.test(h.split('#')[0])))].slice(0, 5);
+    if (files.length) text += '\n\nFiles linked here (read_url opens PDFs and images):\n' + files.join('\n');
+  }
   const normalized = (value) => value.replace(/\s+/g, ' ').trim().toLowerCase();
   const plain = normalized(text);
   const priceLabel = /[$€£¥]\s*\d|\b(?:price|precio|cash only|card only|only with|solo con|installments?|cuotas?|discount|descuento|label|etiqueta)\b/i;
@@ -967,6 +974,7 @@ async function waitForText(tabId, ctx, timeout = 20000, needPrices = false) {
   let steady = 0;
   let botSince = 0;
   let lastCount = 0;
+  let lastRes = -1;
   while (Date.now() - start < timeout) {
     await sleep(300);
     if (ctx?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -990,9 +998,15 @@ async function waitForText(tabId, ctx, timeout = 20000, needPrices = false) {
     if (p?.bot) { botSince ||= Date.now(); if (Date.now() - botSince > 5000) return 'bot'; } else botSince = 0;
     const n = p ? p.n : -1;
     const done = t.status === 'complete';
-    if (n >= 0 && Math.abs(n - last) <= n * 0.02) steady++;
+    // Scripts still fetching data (scoreboards, social feeds) add requests before their text shows.
+    const busy = p && lastRes >= 0 && p.res > lastRes;
+    if (p) lastRes = p.res;
+    if (n >= 0 && Math.abs(n - last) <= n * 0.02 && !busy) steady++;
     else steady = 0;
     last = n;
+    // A page with little text after "complete" is often a shell that data scripts fill in a few
+    // seconds later: give it up to ~7 s (a really short page costs that once, on the tab path only).
+    if (n >= 0 && n < 3000 && !ctx?.quick && Date.now() - start < Math.min(timeout, n < 1500 ? 7000 : 4500)) continue;
     if (store && p && n >= 0) {
       // Checkout totals and tracking scripts need not settle before a store search is readable.
       // Give scripts a chance to draw results, or finish as soon as an empty search is explicit.
@@ -1015,6 +1029,7 @@ function pageProgress(store) {
   const storeText = store && (document.querySelector('main,[role="main"]')?.innerText || text).slice(0, 40000);
   return {
     n: text.length,
+    res: performance.getEntriesByType('resource').length,
     bot: text.length < 300 && !!document.querySelector('iframe[title*="captcha" i], iframe[title*="security check" i]'),
     prices: store ? (storeText.match(new RegExp(store.price, 'g')) || []).length
       : (text.slice(0, 40000).match(/(?:US\$|U\$S|\$U|R\$|[$€£])\s?\d|\b(?:USD|UYU|ARS|MXN|CLP|COP|PEN|BRL|EUR|GBP)\s?\d/g) || []).length,
@@ -1072,6 +1087,8 @@ function readPageType(docArg, pageUrl) {
   // ordinary articles or empty search results that happen to mention errors.
   const outage = /^(?:(?:temporarily )?(?:down|unavailable) (?:for maintenance|due to maintenance)|(?:service|site|website) (?:is )?(?:temporarily )?unavailable|(?:temporarily down for|under|scheduled) maintenance|(?:error|service unavailable)\s*5\d\d|5\d\d\s*(?:internal server error|server error|service unavailable|bad gateway|gateway timeout)|(?:sitio|servicio) (?:no disponible|temporalmente no disponible|en mantenimiento))[.!…:]*$/i;
   if (hasHeading(outage)) return 'unavailable';
+  // A failed client-side challenge is an error page, not evidence from the requested page.
+  if (hasHeading(/^client challenge[.!?:]*$/i) && /a required part of this site couldn.t load/i.test(clean(doc.body?.textContent))) return 'unavailable';
   const retry = /\b(?:try again|retry|search again|reintentar|intenta(?:r)? de nuevo|int[eé]ntalo nuevamente|buscar nuevamente|realizar otra b[uú]squeda)\b/i;
   const failure = /(?:something went wrong|unable to (?:complete|process|perform)|could(?: not|n't) (?:complete|process|perform)|taking longer than (?:usual|normal|expected)|algo sali[oó] mal|no (?:pudimos|se pudo) (?:completar|procesar|realizar)|tardando m[aá]s de lo (?:normal|esperado))/i;
   if ([...doc.querySelectorAll('[role="alert"], dialog[open], [aria-modal="true"], main, [role="main"], body')].some((el) => {
@@ -1160,11 +1177,38 @@ function cachedRead(key) {
   };
 }
 
+// Sections that load only when scrolled into view (match lists, comments, related items) are
+// missing from a short read. Walk down the page once and back up so they get drawn.
+// A background tab never reports sections as visible, so in Rold's own window the tab is brought
+// forward for the few seconds of the walk and that window's tab comes back after.
+async function nudgeLazy(tabId, ctx) {
+  const walk = () => inject(tabId, async () => {
+    const before = document.body.innerText.length;
+    if (before > 6000) return false;
+    const step = Math.max(400, innerHeight * 0.8);
+    for (let y = step, i = 0; i < 6 && y < document.documentElement.scrollHeight; y += step, i++) {
+      scrollTo(0, y);
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    await new Promise((r) => setTimeout(r, 1800)); // what scrolling asked for takes a moment to arrive
+    scrollTo(0, 0);
+    return document.body.innerText.length > before * 1.1;
+  }).catch(() => false);
+  // Only inside a window the user isn't looking at: never switch the tab in front of the user.
+  const [cur] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || tab.active || !cur || tab.windowId === cur.windowId) { await walk(); return; }
+  const [shown] = await chrome.tabs.query({ active: true, windowId: tab.windowId }).catch(() => []);
+  await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+  try { await walk(); } finally { if (shown) await chrome.tabs.update(shown.id, { active: true }).catch(() => {}); }
+}
+
 async function readViaTab(url, ctx, needPrices = false, part = 0) {
   const tab = await openAgentTab(url, ctx, false, false);
   let retain = false;
   try {
     if ((await waitForText(tab.id, ctx, ctx.quick ? 3500 : 20000, needPrices)) === 'bot') return { barrier: 'security' };
+    if (!ctx.quick) await nudgeLazy(tab.id, ctx);
     const now = await chrome.tabs.get(tab.id);
     if (wallUrl(now.url)) return { barrier: 'security' };
     const type = await inject(tab.id, readPageType);
@@ -2659,6 +2703,8 @@ export const TOOLS = [
           emptyShell = type === 'shell';
           page = readPage(MAX_TEXT, doc, '', 0, part);
           page.url = res.url || url;
+          // The file links readPage listed were written as the page wrote them: make them full addresses.
+          page.text = page.text.replace(/(Files linked here[^\n]*\n)([^]*)$/, (m, head, list) => head + list.split('\n').map((h) => { try { return new URL(h, page.url).href; } catch { return h; } }).join('\n'));
           if ((PRICE_RE.test(page.text) || page.imageLabels) && !TAB_FIRST.test(hostOf(page.url))) {
             try { page = withShop(page, shopListings(doc, page.url)); } catch {} // a page it can't make sense of stays as read
           }
@@ -2822,7 +2868,7 @@ export const TOOLS = [
       "Read the text of an open tab, including pages the user is logged into. Includes the text of the page's iframes (many business apps put their content in one) and of PDFs: a PDF tab, or a PDF shown inside the page. That text is already in the result, under '--- Frame' and '--- PDF' lines: no need to script into frames or open the PDF. For a browser-internal page (chrome://, edge://, about:…), captures its visible area instead. Defaults to the user's current tab. Use this when they say \"this page\". Pass selector (CSS) to read just one part of a long page, or find to get only the passages that mention something (searches all of the page's text, however long).",
     parameters: obj({
       tab_id: TAB_ID,
-      tab_ids: { type: 'array', items: { type: 'integer' }, minItems: 2, maxItems: 6, description: 'Several tabs to read together in this one call (same selector/find for each), e.g. the hotel or store pages you just opened. One call instead of one per tab.' },
+      tab_ids: { type: 'array', items: { type: 'integer' }, minItems: 2, maxItems: 6, description: 'Several tabs to read together in this one call (same selector/find for each). Use 0 for the user’s current tab; other ids come from list_tabs or open_tab.' },
       selector: str('CSS selector of the part to read (optional).'),
       find: str('Words or a name to look for, e.g. "quietfox" or "refund policy" (optional). Returns each passage that contains them. Several things at once: separate them with " | ", e.g. "free cancellation | total | breakfast".'),
       pages: str('For a PDF: the pages to read, e.g. "3" or "10-20" or "21-" (optional; default from the start). A scanned PDF comes back as images of these pages.'),
@@ -2833,7 +2879,7 @@ export const TOOLS = [
     async run({ tab_id, tab_ids, selector, find, pages, all_rows, start }, ctx) {
       // Several tabs, or several search terms, in one call: the same read for each, run together.
       const self = TOOLS.find((t) => t.name === 'read_tab');
-      const ids = Array.isArray(tab_ids) ? [...new Set(tab_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 6) : [];
+      const ids = Array.isArray(tab_ids) ? [...new Set(tab_ids.map(Number).filter((n) => Number.isInteger(n) && n >= 0))].slice(0, 6) : [];
       if (ids.length > 1) {
         const parts = await Promise.all(ids.map(async (id) => {
           try { return await self.run({ tab_id: id, selector, find, pages, all_rows, start }, ctx); } catch (e) {

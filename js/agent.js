@@ -115,6 +115,30 @@ const FRESH = /\b(?:today|now|current|latest|prices?|cheapest|stock|exchange rat
 const REVIEWS = /\b(?:reviews?|rese[nñ]as?|opiniones|experiencias|tests?|pruebas)\b/i;
 const DEPTH = /\b(?:detailed|thorough|comprehensive|in[- ]depth|detallad[oa]|exhaustiv[oa]|paso a paso|step[- ]by[- ]step|and then|luego|despues)\b/i;
 const ACTION = /\b(?:open|click|press|type|fill|send|email|reply|post|publish|submit|buy|order|book|save|download|upload|delete|update|export|draft|write|install|create|change|filter|scroll|navigate|schedule|remind|set up|sign in|log in|abri|envia|compra|guarda|descarga|borra|page|tab|pagina|pestana)\b/i;
+// Live quotes and scores: the figure must come from the page that publishes it, with its date.
+const LIVE_FIGURE = /\b(?:d[oó]lar(?:es)?|euros?|reales|pesos? (?:argentinos?|chilenos?)|cotizaci[oó]n(?:es)?|tipo de cambio|exchange rates?|bitcoin|btc|ethereum|eth|crypto|cripto\w*|stocks?|share price|nasdaq|s&p|acci[oó]n(?:es)? de|resultado|marcador|score|standings?|tabla de posiciones|posiciones)\b/i;
+// Addresses the search cited, without tracking parameters, one per page, at most `n`.
+function citedPages(items, n) {
+  const seen = new Set();
+  const urls = [];
+  const add = (u) => {
+    try {
+      const x = new URL(u);
+      if (!/^https?:$/.test(x.protocol)) return;
+      [...x.searchParams.keys()].forEach((k) => /^(utm_|fbclid|gclid)/i.test(k) && x.searchParams.delete(k));
+      const key = x.host + x.pathname;
+      if (!seen.has(key)) { seen.add(key); urls.push(x.href); }
+    } catch { /* not an address */ }
+  };
+  for (const item of items) {
+    if (item.type === 'message') for (const c of item.content || []) (c.annotations || []).forEach((a) => a.type === 'url_citation' && add(a.url));
+  }
+  if (!urls.length) for (const item of items) if (item.type === 'web_search_call') (item.action?.sources || []).forEach((src) => add(src.url));
+  return urls.slice(0, n);
+}
+
+// Questions whose answer is a live price, fare or rate.
+const LIVE_ASK = /\b(?:precios?|prices?|cu[aá]nto (?:sale|cuesta|cobra|est[aá]|vale)|how much|costs?|fares?|tarifas?|pasajes?|boletos?|tickets?|vuelos?|flights?|cotizaci[oó]n|exchange rate|d[oó]lar|cheapest|m[aá]s barato)\b/i;
 const PRIOR_CHOICE = /^(?:which(?: (?:one|of (?:these|those)))? would you (?:buy|choose|pick|recommend)|which of (?:these|those) is cheapest|(?:cual|cual de (?:estos|esos|estas|esas)) (?:comprarias|elegirias|recomendarias))[?!.]*$/i;
 
 function researchScope(text, history) {
@@ -466,7 +490,7 @@ Current date: ${nowText()}.${placeText()}${instructionsSection(instructions)}`;
 - Code editors (Monaco, CodeMirror) add indentation and closing brackets as you type: select all and type the code without leading spaces, then read the editor back to check it.${
     computer
       ? `
-- You can see pages. On an unfamiliar, visual or confusing page, start with screenshot labels=true: it shows the layout with every control boxed and numbered by its element id, so you understand what you're looking at and can act by id. Plain get_page_elements is enough for simple pages.
+- You can see pages. When the controls do not make the layout clear, screenshot labels=true shows the layout with every control boxed and numbered by its element id.
 - click_at, type_keys, scroll_at and drag send real input at coordinates from the latest screenshot and return a new one: check it. Use them for things without an id (canvas apps, maps, editors) and when element tools fail. To type, click_at the field, then type_keys. drag also takes element ids (move a card onto a column). When you already know where several steps go (draw a shape, then double-click it and type its label), do them in one computer_batch call. Trust what you see: read colors, icons, canvas drawings and text in images straight from the screenshot instead of decoding pixels or page source with run_js; zoom in with another screenshot if something is too small to tell. Icon-only buttons and color swatches have ids but no text: tell them apart from the labeled screenshot.`
       : ''
   }
@@ -504,8 +528,10 @@ Current date: ${nowText()}.${placeText()}${instructionsSection(instructions)}`;
     acting ? acts : `\n- You can list and read tabs${computer ? ' and screenshot them' : ''}, see their controls with get_page_elements and point at them with point_to, but cannot click, type or navigate.`
   }
 - Call independent tools together in one turn. Delegate only when a larger research task has separate parts.
+- For the latest result or changing figure, read the source and verify its full date including year before presenting it as current.
 - Use reliable search results for settled facts. Live numbers and offers (exchange rates, stock and crypto quotes, scores, prices, fares, availability) change fast and snippets can be stale or even point the wrong way: use search to find the source, then read it (read_urls: 2-3 pages in one call; the bank, exchange, league, store or results page, not a news summary) and quote it with the date it shows. To compare several banks or sellers, read one page that ranks them plus the official page of the one that matters most. Never mix a page figure with a snippet figure; if a page is blocked or empty, say the figure is unconfirmed. You can open any public page, so never hand the work back ("search it yourself, then filter by...") from snippets alone: open the sites' own results pages (dates and filters in the URL when it takes them), all in one turn, then read them together.
 - Cite sources inline and note disagreements. For quick comparisons, stick to key specs and trade-offs the sources support.
+- Distinguish official regional availability from third-party resale.
 - Use update_todos for tasks that need a checklist. Skip it for lookups, simple comparisons and follow-ups.
 - Verify: after anything that should change something (sent, saved, added, changed), confirm it from a fresh look at the page. What the page shows (a "Saved" note, the item in its new place) is enough: don't repeat the action or probe the site's code or API to double-check. Only claim what you confirmed (never promise an undo, trash, refund or recovery the site didn't show you), and put anything not done on a line starting with [blocked] with the reason.
 - Use save_file when the user wants a file or export, then summarize it briefly instead of pasting it again.
@@ -634,6 +660,7 @@ async function execTool(tools, name, args, ctx, ui) {
   // Models sometimes send the same page read twice in one turn. The second waits for the first
   // instead of loading the page again, and points to it instead of repeating the text.
   const dedupe = name === 'read_url';
+  if (/^read_(?:url|urls|tab)$/.test(name)) ctx.pageReads = (ctx.pageReads || 0) + 1;
   ctx.inflight ||= new Map();
   if (dedupe && ctx.inflight.has(sig)) {
     await ctx.inflight.get(sig);
@@ -946,6 +973,32 @@ async function runResponses({ route, tools, system, history, userText, images = 
           } else if (c.type === 'refusal') text += c.refusal;
         }
       } else if (item.type === 'function_call') calls.push(item);
+    }
+
+    // Built-in search answered a live figure from snippets alone: read the page it cited, then answer again.
+    if (!calls.length && !last && !ctx.quick && !ctx.liveChecked && nativeCalls && !ctx.pageReads && (LIVE_FIGURE.test(userText) || LIVE_ASK.test(userText))) {
+      const urls = citedPages(resp.output || [], 2);
+      if (!urls.length && tools.some((t) => t.name === 'read_url')) {
+        // Quote widgets cite no page: have the model open the site that publishes the figure itself.
+        ctx.liveChecked = true;
+        timer?.finish(requestEnd, 0, nativeCalls);
+        preview?.clear();
+        input = [...input, ...replay(resp.output), { role: 'user', content:
+          'Live-figure check: that quote came from search results, not a page. Open the page that publishes it (read_url), then answer with the figure and the time the page shows; say it is unconfirmed if the page has none.' }];
+        continue;
+      }
+      if (urls.length && tools.some((t) => t.name === 'read_url')) {
+        ctx.liveChecked = true;
+        timer?.finish(requestEnd, 0, nativeCalls);
+        preview?.clear();
+        const pages = await Promise.all(urls.map((url) => execTool(tools, 'read_url', { url }, ctx, ui)));
+        const pageText = pages.map((r, k) => `## ${urls[k]}\n${String(r.content).slice(0, 5000)}`).join('\n\n');
+        input = [...input, ...replay(resp.output), { role: 'user', content:
+          `Live-figure check (${nowText()}): these pages were just read. Answer again from them only: quote each figure as the page shows it with the date or time the page gives, never mix it with search snippet figures or another product line, and say the figure is unconfirmed if a page has none.
+
+${pageText}` }];
+        continue;
+      }
     }
 
     if (!calls.length || last) {
