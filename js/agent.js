@@ -699,7 +699,6 @@ async function execTool(tools, name, args, ctx, ui) {
   // A tool that never comes back (a frozen page, a dialog nobody answers) would hold the whole chat
   // until the run's own time limit: give up on it after two minutes and let the model move on.
   // Tools that wait for the user or run a sub-agent are exempt.
-  const toolStarted = performance.now();
   const running = (async () => {
     const work = tool.run(args, ctx);
     if (/^(ask_user|request_approval|delegate|wait)$/.test(name)) return work;
@@ -721,7 +720,6 @@ async function execTool(tools, name, args, ctx, ui) {
     if (dedupe) ctx.inflight.delete(sig);
     ui.timing?.({ event: 'tool', name, ms: Math.round(performance.now() - toolStarted) });
   }
-  ui.timing?.({ tool: name, toolMs: Math.round(performance.now() - toolStarted) });
   if (typeof r.content !== 'string') r.content = String(r.content ?? '');
   if (step != null) ui.updateStep(step, { status: r.isError ? 'error' : 'done', detail: r.detail || (r.isError ? r.content : '') });
   if (repeats >= 3) {
