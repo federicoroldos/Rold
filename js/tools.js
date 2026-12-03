@@ -2961,7 +2961,7 @@ export const TOOLS = [
           throw new Error(`HTTP ${res.status}: a bot check instead of the page`);
         }
         if (!res.ok) {
-          if (res.status === 404 || res.status === 410) gone = res.status;
+          if (res.status === 404 || res.status === 410) return { content: `${url} returned HTTP ${res.status}: the page does not exist. Its content is not an answer. Search for a current address or another source.`, isError: true };
           if (res.status >= 500) serverError = res.status;
           throw new Error(`HTTP ${res.status}`);
         }
