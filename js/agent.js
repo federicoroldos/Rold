@@ -1058,9 +1058,13 @@ async function runResponses({ route, tools, system, history, userText, images = 
         ctx.liveChecked = true;
         preview?.clear();
         allowReadBatch(ctx);
-        const pages = await Promise.all(urls.map((url) => execTool(tools, 'read_url', { url }, ctx, ui)));
+        const pages = urls.length > 1 && tools.some((t) => t.name === 'read_urls')
+          ? [await execTool(tools, 'read_urls', { urls }, ctx, ui)]
+          : await Promise.all(urls.map((url) => execTool(tools, 'read_url', { url }, ctx, ui)));
         timer?.finish(requestEnd, urls.length, nativeCalls);
-        const pageText = pages.map((r, k) => `## ${urls[k]}\n${String(r.content).slice(0, 5000)}`).join('\n\n');
+        const pageText = pages.length === 1 && urls.length > 1
+          ? String(pages[0].content).split(/(?=^## Page \d+: )/m).map((page) => page.slice(0, 5000)).join('')
+          : pages.map((r, k) => `## ${urls[k]}\n${String(r.content).slice(0, 5000)}`).join('\n\n');
         input = [...input, ...replay(resp.output.filter((item) => item.type !== 'message')), { role: 'user', content:
           offerCheck ? `Use these pages to verify prices, and continue searching for missing requested items if time allows.\n\n${pageText}` :
           `Source check (${nowText()}): these pages were just read. Answer from them only, without referring to a previous answer: quote each figure as the page shows it with the date or time the page gives, never mix it with search snippet figures or another product line. If a page gives no date or time, still give its figure and say so in a few words; a live ticker may show slightly different values in two places, so give the main one without doubting it.

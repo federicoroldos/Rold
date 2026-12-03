@@ -3084,10 +3084,11 @@ export const TOOLS = [
         if (ctx.signal?.aborted) stop();
         ctx.signal?.addEventListener('abort', stop, { once: true });
         let timer;
+        const limit = ctx.deadline ? Math.max(1, Math.min(12000, ctx.deadline - Date.now() - 500)) : 12000;
         const timeout = new Promise((resolve) => { timer = setTimeout(() => {
           ctl.abort();
-          resolve({ content: `Could not read ${url} within 12 seconds; its contents are unconfirmed.`, isError: true });
-        }, 12000); });
+          resolve({ content: `Could not read ${url} in time; its contents are unconfirmed.`, isError: true });
+        }, limit); });
         try {
           return await Promise.race([read.run({ url }, { ...ctx, signal: ctl.signal }), timeout]);
         } catch (e) {
