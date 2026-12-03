@@ -3364,7 +3364,12 @@ export const TOOLS = [
       const t = await chrome.tabs.get(tab.id);
       try {
         const page = await TOOLS.find((tool) => tool.name === 'read_tab').run({ tab_id: t.id }, ctx);
-        return { ...page, content: `Opened tab id=${t.id}.\n${page.content}`, url: t.url };
+        // Surface the one-call form tool before the model starts clicking individual controls.
+        const view = await pageView(t.id, { selector: '', text: false, limit: 300 }).catch(() => null);
+        const fields = (view?.text?.match(/^\s*\[[^\]]+\] (?:textbox|combobox|searchbox|spinbutton|radio|checkbox|select|input)\b|\((?:collapsed|expanded)\)/gm) || []).length;
+        const tip = fields >= 4 ? '\n[This page has a form: fill_form fills all its fields by name and submits a search in one call.]' : '';
+        return { ...page, content: `Opened tab id=${t.id}.${tip}
+${page.content}`, url: t.url };
       } catch (e) {
         if (e.name === 'AbortError') throw e;
         return { content: `Opened tab id=${t.id}: ${t.title} (${t.url})`, url: t.url };
