@@ -118,7 +118,6 @@ const REVIEWS = /\b(?:reviews?|rese[nñ]as?|opiniones|experiencias|tests?|prueba
 const DEPTH = /\b(?:detailed|thorough|comprehensive|in[- ]depth|detallad[oa]|exhaustiv[oa]|paso a paso|step[- ]by[- ]step|and then|luego|despues)\b/i;
 const ACTION = /\b(?:open|click|press|type|fill|send|email|reply|post|publish|submit|buy|order|book|save|download|upload|delete|update|export|draft|write|install|create|change|filter|scroll|navigate|schedule|remind|set up|sign in|log in|abri|envia|compra|guarda|descarga|borra|page|tab|pagina|pestana)\b/i;
 // Live quotes and scores: the figure must come from the page that publishes it, with its date.
-const OFFER = /\b(?:promocion(?:es)?|promotions?|ofertas?|offers?|discounts?|descuentos?)\b/i;
 const LIVE_FIGURE = /\b(?:d[oó]lar(?:es)?|euros?|reales|pesos? (?:argentinos?|chilenos?)|cotizaci[oó]n(?:es)?|tipo de cambio|exchange rates?|bitcoin|btc|ethereum|eth|crypto|cripto\w*|stocks?|share price|nasdaq|s&p|acci[oó]n(?:es)? de|resultado|marcador|score|standings?|tabla de posiciones|posiciones)\b/i;
 // Addresses the search cited, without tracking parameters, one per page, at most `n`.
 function citedPages(items, n) {
@@ -991,8 +990,8 @@ async function runResponses({ route, tools, system, history, userText, images = 
       } else if (item.type === 'function_call') calls.push(item);
     }
 
-    // Built-in search answered an offer or live figure from snippets alone: read the cited pages.
-    if (!calls.length && !last && !ctx.quick && !ctx.liveChecked && nativeCalls && !ctx.pageReads && (LIVE_FIGURE.test(userText) || OFFER.test(userText.normalize('NFD').replace(/\p{M}/gu, '')))) {
+    // Built-in search answered a live figure from snippets alone: read the cited pages.
+    if (!calls.length && !last && !ctx.quick && !ctx.liveChecked && nativeCalls && !ctx.pageReads && LIVE_FIGURE.test(userText)) {
       const urls = citedPages(resp.output || [], 2);
       if (!urls.length && tools.some((t) => t.name === 'read_url')) {
         // Quote widgets cite no page: have the model open the site that publishes the figure itself.
