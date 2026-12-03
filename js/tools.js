@@ -1032,9 +1032,6 @@ async function waitForText(tabId, ctx, timeout = 20000, needPrices = false) {
     if (n >= 0 && Math.abs(n - last) <= n * 0.02 && !busy) steady++;
     else steady = 0;
     last = n;
-    // A page with little text after "complete" is often a shell that data scripts fill in a few
-    // seconds later: give it up to ~7 s (a really short page costs that once, on the tab path only).
-    if (n >= 0 && n < 3000 && !ctx?.quick && Date.now() - start < Math.min(timeout, n < 1500 ? 7000 : 4500)) continue;
     if (store && p && n >= 0) {
       // Checkout totals and tracking scripts need not settle before a store search is readable.
       // Give scripts a chance to draw results, or finish as soon as an empty search is explicit.
@@ -1042,6 +1039,11 @@ async function waitForText(tabId, ctx, timeout = 20000, needPrices = false) {
       lastCount = p.prices;
       if (Date.now() - start < Math.min(timeout, 7000)) continue;
     }
+    // A short priced page can be read as soon as its text and prices settle.
+    if (p?.shopping && p.prices && p.prices === lastCount && steady >= 2) return;
+    lastCount = p?.prices || 0;
+    // Other short pages may still be app shells.
+    if (n >= 0 && n < 3000 && !ctx?.quick && Date.now() - start < Math.min(timeout, n < 1500 ? 7000 : 4500)) continue;
     if (wantsTab(t.url) && p && !(p.prices || p.cards || p.empty) && Date.now() - start < Math.min(timeout, 15000)) continue;
     // Plenty of text: one steady look once loaded, about a second while still loading.
     // Some text: two steady looks once loaded (a shell often fills in right after "complete").
@@ -1057,6 +1059,7 @@ function pageProgress(store) {
   const storeText = store && (document.querySelector('main,[role="main"]')?.innerText || text).slice(0, 40000);
   return {
     n: text.length,
+    shopping: /\b(?:agregar|añadir|comprar|add to cart|buy now)\b/i.test(text),
     loading: /\b(?:loading|searching) (?:results|flights|properties|availability)\b|\b(?:cargando|buscando) (?:resultados|vuelos|alojamientos|disponibilidad)\b/i.test(text.slice(0, 20000)),
     res: performance.getEntriesByType('resource').length,
     bot: text.length < 300 && !!document.querySelector('iframe[title*="captcha" i], iframe[title*="security check" i]'),
