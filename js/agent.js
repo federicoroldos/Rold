@@ -47,6 +47,14 @@ function timeNote(ctx) {
 }
 // Helpers also stop researching once their time is up, so one slow helper can't hold the answer back.
 const isLastTurn = (i, max, ctx) => i === max - 1 || ctx.quickReadDone || (ctx.deadline && Date.now() >= ctx.deadline - 6000);
+// Once per research task, let an already selected read batch finish even when a
+// slow model request used up its budget. Never extend the budget for actions.
+function allowReadBatch(ctx) {
+  if (ctx.deadline && Date.now() >= ctx.deadline - 1000 && !ctx.readGrace) {
+    ctx.readGrace = true;
+    ctx.deadline = Date.now() + 7000;
+  }
+}
 const OUT_OF_STEPS = '_(I ran out of steps before writing an answer. Ask me to continue and I will pick up from here.)_';
 const ZEN = 'https://opencode.ai/inference';
 const ZEN_GO = 'https://opencode.ai/inference/go';
@@ -1039,6 +1047,7 @@ async function runResponses({ route, tools, system, history, userText, images = 
       if (urls.length && tools.some((t) => t.name === 'read_url')) {
         ctx.liveChecked = true;
         preview?.clear();
+        allowReadBatch(ctx);
         const pages = await Promise.all(urls.map((url) => execTool(tools, 'read_url', { url }, ctx, ui)));
         timer?.finish(requestEnd, urls.length, nativeCalls);
         const pageText = pages.map((r, k) => `## ${urls[k]}\n${String(r.content).slice(0, 5000)}`).join('\n\n');
@@ -1062,6 +1071,7 @@ ${pageText}` }];
     preview?.clear();
     if (text.trim()) ui.step({ kind: 'think', label: tidy(text).trim(), status: 'done' });
 
+    if (calls.every((c) => /^(?:read_url|read_urls|read_tab|web_search|get_page_elements)$/.test(c.name))) allowReadBatch(ctx);
     const rs = await runCalls(tools, calls.map((c) => ({ name: c.name, args: parseArgs(c.arguments) })), ctx, ui)
       .finally(() => timer?.finish(requestEnd, calls.length, nativeCalls));
     const outputs = [];
