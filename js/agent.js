@@ -1031,6 +1031,16 @@ async function runResponses({ route, tools, system, history, userText, images = 
       } else if (item.type === 'function_call') calls.push(item);
     }
 
+    // A search widget can give an answer without a link or any page behind it.
+    if (!calls.length && !last && nativeCalls && !ctx.sourceRetried && !citedPages(resp.output || [], 1).length && !/https?:\/\//i.test(text)) {
+      ctx.sourceRetried = true;
+      timer?.finish(requestEnd, 0, nativeCalls);
+      preview?.clear();
+      input = [...input, ...replay(resp.output.filter((item) => item.type !== 'message')), { role: 'user', content:
+        'Find and link a public source page for this answer, verifying changing facts against it.' }];
+      continue;
+    }
+
     // Built-in search can answer from snippets alone; check cited pages in parallel.
     const offerCheck = OFFER_FIGURE.test(userText);
     if (!calls.length && !last && (!ctx.quick || offerCheck) && !ctx.liveChecked && nativeCalls && !ctx.pageReads && (LIVE_FIGURE.test(userText) || offerCheck)) {
