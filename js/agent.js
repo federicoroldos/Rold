@@ -144,8 +144,18 @@ function citedPages(items, n) {
   for (const item of items) {
     if (item.type === 'message') for (const c of item.content || []) (c.annotations || []).forEach((a) => a.type === 'url_citation' && add(a.url));
   }
+  // Native search may have opened useful pages that are absent from the answer's citations.
+  // Include those pages and favor different hosts so a comparison checks more than one seller.
+  for (const item of items) if (item.type === 'web_search_call' && item.action?.type === 'open_page') add(item.action.url);
   if (!urls.length) for (const item of items) if (item.type === 'web_search_call') (item.action?.sources || []).forEach((src) => add(src.url));
-  return urls.slice(0, n);
+  const hosts = new Set();
+  const diverse = [], rest = [];
+  for (const url of urls) {
+    const host = new URL(url).hostname.replace(/^www\./, '');
+    if (hosts.has(host)) rest.push(url);
+    else { hosts.add(host); diverse.push(url); }
+  }
+  return [...diverse, ...rest].slice(0, n);
 }
 
 const PRIOR_CHOICE = /^(?:which(?: (?:one|of (?:these|those)))? would you (?:buy|choose|pick|recommend)|which of (?:these|those) is cheapest|(?:cual|cual de (?:estos|esos|estas|esas)) (?:comprarias|elegirias|recomendarias))[?!.]*$/i;
