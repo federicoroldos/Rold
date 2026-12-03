@@ -50,9 +50,9 @@ const isLastTurn = (i, max, ctx) => i === max - 1 || ctx.quickReadDone || (ctx.d
 // Once per research task, let an already selected read batch finish even when a
 // slow model request used up its budget. Never extend the budget for actions.
 function allowReadBatch(ctx) {
-  if (ctx.deadline && Date.now() >= ctx.deadline - 1000 && !ctx.readGrace) {
+  if (ctx.deadline && Date.now() >= ctx.deadline - 12000 && !ctx.readGrace) {
     ctx.readGrace = true;
-    ctx.deadline = Date.now() + 7000;
+    ctx.deadline = Date.now() + 12000;
   }
 }
 const OUT_OF_STEPS = '_(I ran out of steps before writing an answer. Ask me to continue and I will pick up from here.)_';
@@ -580,7 +580,7 @@ Current date: ${nowText()}.${placeText()}${instructionsSection(instructions)}`;
 - Never do arithmetic over more than a few numbers in your head: compute totals, averages and counts ${acting ? "with run_js" : "step by step in writing"} (or use the figure the page shows).
 - [User follow-up] messages arrive mid-task: adjust right away. Earlier turns may start with a [Tool log] recorded by the app (never write one yourself). On long tasks old tool results may be cleared; re-run a tool if you need one again.
 - You have about ${maxIter} turns. Plan the shortest path and answer once you have what the user asked for.
-- For shopping, search locally for each product in parallel, then call read_urls to check promising offer pages together; do this directly rather than delegating. Do not call an offer the cheapest unless its price is on a page you read; search snippets alone do not verify price or availability. Skip store homepages and closed stores. Compare full prices by condition and state payment and stock limits. If the seller page cannot be checked, label the offer unconfirmed. Link directly to the offers you recommend and stop once you have enough. For a list or basket across stores, give each store's total and say which items are missing; don't ask for a delivery area unless the prices truly need it.
+- For shopping, search locally for each product in parallel, then call read_urls to check promising offer pages together; do this directly rather than delegating. Do not call an offer the cheapest unless its price is on a page you read; search snippets alone do not verify price or availability. Skip store homepages and closed stores. Compare full prices by condition and state payment and stock limits. If the seller page cannot be checked, label the offer unconfirmed. Link directly to the offers you recommend and stop once you have enough. For a list or basket across stores, search for each item and read the resulting store pages together, then give each store's total and say which items are missing; don't ask for a delivery area unless the prices truly need it.
 - For fares and stays, search with the requested dates and travelers and quote only prices shown for that itinerary or stay (total, currency, conditions); a snippet or an undated "from" price is not a fare. Choose and state reasonable missing details, try another public source if one fails, and verify requested filters before ranking.
 - When asked what reviews or owners say, read 2-3 review pages or threads together with read_urls and attribute each claim to its page; if they are blocked, say so instead of presenting snippets as reviews. Once two substantive sources are read, link them and answer.
 - Currency: give each price in the currency the source shows. Convert only when the user asks or when prices you compare are in different currencies; then show comparable amounts in one currency, state the rate once, and convert the same offers rather than switching to another market.

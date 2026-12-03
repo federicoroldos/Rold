@@ -3065,14 +3065,14 @@ export const TOOLS = [
     name: 'read_urls',
     parallel: true,
     kind: 'read',
-    description: 'Read 2 to 4 known web URLs concurrently in a single tool call. Use for independent sources such as store search pages. Each page is returned separately with its own URL.',
+    description: 'Read 2 to 15 known web URLs concurrently in a single tool call. Use for independent sources such as store search pages. Each page is returned separately with its own URL.',
     parameters: obj({
-      urls: { type: 'array', items: str('Absolute http(s) URL.'), minItems: 2, maxItems: 4 },
+      urls: { type: 'array', items: str('Absolute http(s) URL.'), minItems: 2, maxItems: 15 },
     }, ['urls']),
     label: ({ urls }) => Array.isArray(urls) ? `Reading ${urls.length} pages together` : 'Reading pages',
     async run({ urls }, ctx) {
-      if (!Array.isArray(urls) || urls.length < 2 || urls.length > 4 || urls.some((url) => typeof url !== 'string')) {
-        return { content: 'Pass 2 to 4 web URLs in urls. Use read_url for a single page.', isError: true };
+      if (!Array.isArray(urls) || urls.length < 2 || urls.length > 15 || urls.some((url) => typeof url !== 'string')) {
+        return { content: 'Pass 2 to 15 web URLs in urls. Use read_url for a single page.', isError: true };
       }
       const read = TOOLS.find((t) => t.name === 'read_url');
       const addresses = [...new Set(urls.map((url) => url.trim()))];
@@ -3086,8 +3086,8 @@ export const TOOLS = [
         let timer;
         const timeout = new Promise((resolve) => { timer = setTimeout(() => {
           ctl.abort();
-          resolve({ content: `Could not read ${url} within 10 seconds; its contents are unconfirmed.`, isError: true });
-        }, 10000); });
+          resolve({ content: `Could not read ${url} within 12 seconds; its contents are unconfirmed.`, isError: true });
+        }, 12000); });
         try {
           return await Promise.race([read.run({ url }, { ...ctx, signal: ctl.signal }), timeout]);
         } catch (e) {
