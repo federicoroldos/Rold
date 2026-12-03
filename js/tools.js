@@ -1052,6 +1052,14 @@ async function waitForText(tabId, ctx, timeout = 20000, needPrices = false) {
   }
 }
 
+// A short post-submit shell may be quiet even though results have not arrived yet.
+function searchResultProgress() {
+  const text = (document.querySelector('main, [role=main]')?.innerText || document.body?.innerText || '').trim();
+  const explicit = /\b(?:no (?:results|matches|services|flights|se encontraron|encontramos|hay servicios|hay resultados)|sin resultados|error|no disponible|unavailable)\b/i.test(text);
+  const price = /(?:US\$|U\$S|\$U|R\$|[$��]|\b(?:USD|UYU|ARS|EUR))\s*[\d.,]+/i.test(text);
+  return { ready: explicit || price || text.length >= 600 };
+}
+
 // What waitForText looks at in the page. Self-contained: injected with chrome.scripting.
 function pageProgress(store) {
   if (document.readyState === 'loading') return { n: -1 };
@@ -3621,9 +3629,18 @@ export const TOOLS = [
       // result rows are often plain text and do not appear in the interactive snapshot.
       if (submit && !result.isError && result.detail === `${actions.length}/${actions.length} steps` && !/Stopped here|not approved/.test(result.content)) {
         try {
-          // Search results may arrive after the click handler has gone quiet.
-          await sleep(1000);
-          await settle(tab.id, 300, 1800);
+          // A search can navigate to a short, quiet shell while its results are still in flight.
+          // Wait for content or an explicit empty/error state, but bound the wait for short pages.
+          if (SEARCHY.test(submit)) {
+            const deadline = Date.now() + 12000;
+            while (Date.now() < deadline) {
+              if (ctx?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+              const state = await inject(tab.id, searchResultProgress).catch(() => null);
+              if (state?.ready) break;
+              await sleep(400);
+            }
+          }
+          await settle(tab.id, 300, 1000);
           const current = await chrome.tabs.get(tab.id);
           const page = await readTabText(current, '', ctx, 0);
           if (!page.error && !page.pdf && page.text && page.text !== '(no text)') {
