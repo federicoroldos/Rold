@@ -137,8 +137,6 @@ function citedPages(items, n) {
   return urls.slice(0, n);
 }
 
-// Questions whose answer is a live price, fare or rate.
-const LIVE_ASK = /\b(?:precios?|prices?|cu[aá]nto (?:sale|cuesta|cobra|est[aá]|vale)|how much|costs?|fares?|tarifas?|pasajes?|boletos?|tickets?|vuelos?|flights?|cotizaci[oó]n|exchange rate|d[oó]lar|cheapest|m[aá]s barato)\b/i;
 const PRIOR_CHOICE = /^(?:which(?: (?:one|of (?:these|those)))? would you (?:buy|choose|pick|recommend)|which of (?:these|those) is cheapest|(?:cual|cual de (?:estos|esos|estas|esas)) (?:comprarias|elegirias|recomendarias))[?!.]*$/i;
 
 function researchScope(text, history) {
@@ -976,7 +974,7 @@ async function runResponses({ route, tools, system, history, userText, images = 
     }
 
     // Built-in search answered a live figure from snippets alone: read the page it cited, then answer again.
-    if (!calls.length && !last && !ctx.quick && !ctx.liveChecked && nativeCalls && !ctx.pageReads && (LIVE_FIGURE.test(userText) || LIVE_ASK.test(userText))) {
+    if (!calls.length && !last && !ctx.quick && !ctx.liveChecked && nativeCalls && !ctx.pageReads && LIVE_FIGURE.test(userText)) {
       const urls = citedPages(resp.output || [], 2);
       if (!urls.length && tools.some((t) => t.name === 'read_url')) {
         // Quote widgets cite no page: have the model open the site that publishes the figure itself.
