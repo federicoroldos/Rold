@@ -604,12 +604,11 @@ export function findNextMonth() {
 // its label, placeholder, aria-label, own text or the caption next to it. Registers it like the
 // snapshot does and says what kind of control it is, so one tool can fill a whole form without the
 // model listing the page first. Works in the page, so it is self-contained.
-export function findField(label, hint) {
+export function findField(label, hint, formLabels = []) {
   const S = (window.__rold ||= { ids: new WeakMap(), els: new Map(), next: 1, prev: null });
   const strip = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
   const want = strip(label);
   if (!want) return { ok: false, error: 'no field name given' };
-  const words = want.split(/[^a-z0-9]+/).filter((w) => w.length > 1);
   const shown = (n) => { const r = n.getBoundingClientRect(); return r.width >= 1 && r.height >= 1 && (!n.checkVisibility || n.checkVisibility({ visibilityProperty: true })); };
   const all = [];
   const visit = (root) => { for (const el of root.querySelectorAll('*')) { all.push(el); if (el.shadowRoot) visit(el.shadowRoot); } };
@@ -638,18 +637,36 @@ export function findField(label, hint) {
     }
     return out;
   };
-  const scoreName = ([t, w]) => {
-    if (t === want) return 10 * w;
-    if (t.includes(want)) return (7 - Math.min(3, (t.length - want.length) / 20)) * w;
+  const scoreName = ([t, w], target = want) => {
+    const words = target.split(/[^a-z0-9]+/).filter((w) => w.length > 1);
+    if (t === target) return 10 * w;
+    if (t.includes(target)) return (7 - Math.min(3, (t.length - target.length) / 20)) * w;
     if (words.length && words.every((x) => t.includes(x))) return 5 * w;
-    if (t.length >= 3 && want.includes(t)) return 4 * w;
+    if (t.length >= 3 && target.includes(t)) return 4 * w;
     return 0;
   };
+  // Find an unambiguous control, then the smallest enclosing group that contains
+  // the other requested fields. This also works for search UIs without a form tag.
+  const labels = [...new Set(formLabels.map(strip).filter(Boolean))];
+  let scope = null;
+  if (labels.length > 1) {
+    const candidates = all.filter((el) => isCand(el) && shown(el) && !el.disabled && el.type !== 'password');
+    const matches = (el, name) => Math.max(0, ...names(el).map((n) => scoreName(n, name)));
+    let anchor = null;
+    for (const name of labels) {
+      const ranked = candidates.map((el) => ({ el, score: matches(el, name) })).filter((x) => x.score >= 9).sort((a, b) => b.score - a.score);
+      if (ranked.length && (!ranked[1] || ranked[0].score > ranked[1].score || ranked[0].el.contains(ranked[1].el) || ranked[1].el.contains(ranked[0].el))) { anchor = ranked[0].el; break; }
+    }
+    for (let group = anchor?.parentElement; group && group !== document.body; group = group.parentElement) {
+      if (labels.every((name) => candidates.some((el) => group.contains(el) && matches(el, name) >= 5))) { scope = group; break; }
+    }
+  }
   let best = null; let bs = 0;
   for (const el of all) {
+    if (scope && !scope.contains(el)) continue;
     if (!isCand(el)) continue;
     if (el.type === 'password' || !shown(el)) continue;
-    let s = Math.max(0, ...names(el).map(scoreName));
+    let s = Math.max(0, ...names(el).map((n) => scoreName(n)));
     if (!s) continue;
     if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) s += 1.5;
     else if (/^(combobox|textbox|searchbox|button|radio|checkbox|switch)$/.test(el.getAttribute('role') || '') || el.tagName === 'BUTTON') s += 1;

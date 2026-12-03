@@ -2570,7 +2570,7 @@ async function clickPicked(tabId, id) {
   if (!r?.ok) throw new Error(r?.error || 'failed');
   await sleep(150);
 }
-async function fillField(tabId, ctx, field, value) {
+async function fillField(tabId, ctx, field, value, formLabels = []) {
   const text = String(value ?? '').trim();
   const dates = (text.match(/\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}/g) || []).map(parseDateText).filter(Boolean);
   const onlyDates = dates.length && !text.replace(/\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}/g, '').replace(/\b(to|a|al|hasta|and|y)\b/gi, '').replace(/[\s,;–—/>→-]/g, '');
@@ -2589,7 +2589,7 @@ async function fillField(tabId, ctx, field, value) {
     const v = await injectAt(tabId, 0, readField, [id]);
     return v ? ` (field shows “${v}”)` : '';
   };
-  const f = await injectAt(tabId, 0, findField, [field, /^(true|false|yes|no|on|off|si|sí)$/i.test(text) ? 'bool' : 'other']);
+  const f = await injectAt(tabId, 0, findField, [field, /^(true|false|yes|no|on|off|si|sí)$/i.test(text) ? 'bool' : 'other', formLabels]);
   if (!f?.ok) {
     // A counter row ("Adults") is not a control until its panel is open: set it if one is showing.
     if (counts.length === 1 && !counts[0][1]) {
@@ -3712,7 +3712,7 @@ export const TOOLS = [
         try {
           if (s.action === 'fill') {
             if (!s.label) throw new Error('fill needs label (the field name) and text (its value)');
-            log.push(`${n} ${await fillField(tab.id, ctx, String(s.label), s.text ?? '')}`);
+            log.push(`${n} ${await fillField(tab.id, ctx, String(s.label), s.text ?? '', steps.filter((x) => x.action === 'fill').map((x) => String(x.label || '')))}`);
             continue;
           }
           if (s.action === 'click' && (s.element_id == null || s.element_id === '') && s.label) {
