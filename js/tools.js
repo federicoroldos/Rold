@@ -1291,6 +1291,8 @@ function withShop(page, data) {
   if (!data) return page;
   if (data.kind === 'product') return { ...page, text: `${data.text}\n\n${page.text}` };
   if (!data.items?.length) return page;
+  // Generic action labels are not product names; keep the original page's details instead.
+  if (data.items.filter((it) => /^(select|choose|view|details|ver|seleccionar|elegir|reservar|book)(\s|$)/i.test(it.title)).length > data.items.length / 2) return page;
   const text = shopText(data, page.url);
   if (data.items.length < 6 && data.share < 0.4 && !data.results) return { ...page, text: `${text}\n\n--- The rest of the page ---\n${page.text}` };
   return { ...page, text, listings: data.items.length };
