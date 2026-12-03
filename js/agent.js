@@ -118,6 +118,7 @@ const REVIEWS = /\b(?:reviews?|rese[nñ]as?|opiniones|experiencias|tests?|prueba
 const DEPTH = /\b(?:detailed|thorough|comprehensive|in[- ]depth|detallad[oa]|exhaustiv[oa]|paso a paso|step[- ]by[- ]step|and then|luego|despues)\b/i;
 const ACTION = /\b(?:open|click|press|type|fill|send|email|reply|post|publish|submit|buy|order|book|save|download|upload|delete|update|export|draft|write|install|create|change|filter|scroll|navigate|schedule|remind|set up|sign in|log in|abri|envia|compra|guarda|descarga|borra|page|tab|pagina|pestana)\b/i;
 // Live quotes and scores: the figure must come from the page that publishes it, with its date.
+const OFFER = /\b(?:promocion(?:es)?|promotions?|ofertas?|offers?|discounts?|descuentos?)\b/i;
 const LIVE_FIGURE = /\b(?:d[oó]lar(?:es)?|euros?|reales|pesos? (?:argentinos?|chilenos?)|cotizaci[oó]n(?:es)?|tipo de cambio|exchange rates?|bitcoin|btc|ethereum|eth|crypto|cripto\w*|stocks?|share price|nasdaq|s&p|acci[oó]n(?:es)? de|resultado|marcador|score|standings?|tabla de posiciones|posiciones)\b/i;
 // Addresses the search cited, without tracking parameters, one per page, at most `n`.
 function citedPages(items, n) {
@@ -534,8 +535,8 @@ Current date: ${nowText()}.${placeText()}${instructionsSection(instructions)}`;
   }
 - The user can block sites from Rold (Settings > Privacy). If a tool says a site is blocked, tell them, and don't try to reach it any other way.
 - If the user's page shows an error, a block ("access denied", "blocked"), a CAPTCHA or a sign-in wall, tell them what it shows and what they can do. Don't route around it, and never pass the address of the user's page to third-party services (proxies, page readers, caches, archives, translators): it may be private or internal.
-- Carry tasks through without checking in on ordinary steps. If a detail is missing and a sensible default exists, pick it and mention the assumption.${
-    headless ? '' : ' Use ask_user only when a wrong guess would be costly or only the user knows the answer.'
+- Carry tasks through without checking in on ordinary steps; choose and state sensible defaults for missing details, including dates and travelers in exploratory comparisons.${
+    headless ? '' : ' Use ask_user only when proceeding would be costly or impossible without the answer.'
   }
 - Use earlier replies and tool results for follow-ups. When the user asks which option you'd buy, pick from the options you found and explain the trade-off using their prices, comparable specs and links. Look up only a new requirement or a requested fresh check. For a correction, say briefly what changes.
 - For current, factual or niche information, use a known source page directly or make a focused search${nativeSearch ? ' using built-in web search' : ''}. For a simple comparison, put both exact models in the first query.
@@ -545,7 +546,7 @@ Current date: ${nowText()}.${placeText()}${instructionsSection(instructions)}`;
 - Call independent tools together in one turn. Delegate only when a larger research task has separate parts.
 - For the latest result or changing figure, read the source and verify its full date including year before presenting it as current.
 - Use reliable search results for settled facts. Live numbers and offers (exchange rates, stock and crypto quotes, scores, prices, fares, availability) change fast and snippets can be stale or even point the wrong way: use search to find the source, then read it (read_urls: 2-3 pages in one call; the bank, exchange, league, store or results page, not a news summary) and quote it with the date it shows. To compare several banks or sellers, read one page that ranks them plus the official page of the one that matters most. Never mix a page figure with a snippet figure; if a page is blocked or empty, say the figure is unconfirmed. You can open any public page, so never hand the work back ("search it yourself, then filter by...") from snippets alone: open the sites' own results pages (dates and filters in the URL when it takes them), all in one turn, then read them together.
-- Cite sources inline and note disagreements. For quick comparisons, stick to key specs and trade-offs the sources support.
+- Cite each claim to a supporting page and omit offers past their stated end date. For quick comparisons, stick to key specs and trade-offs the sources support.
 - Distinguish official regional availability from third-party resale.
 - Use update_todos for tasks that need a checklist. Skip it for lookups, simple comparisons and follow-ups.
 - Verify: after anything that should change something (sent, saved, added, changed), confirm it from a fresh look at the page. What the page shows (a "Saved" note, the item in its new place) is enough: don't repeat the action or probe the site's code or API to double-check. Only claim what you confirmed (never promise an undo, trash, refund or recovery the site didn't show you), and put anything not done on a line starting with [blocked] with the reason.
@@ -556,7 +557,7 @@ Current date: ${nowText()}.${placeText()}${instructionsSection(instructions)}`;
 - For shopping, search locally, then call read_urls to check 2–4 promising offer pages together. Do not call an offer the cheapest unless its price is on a page you read; search snippets alone do not verify price or availability. Skip store homepages and closed stores. Compare full prices by condition and state payment and stock limits. If the seller page cannot be checked, label the offer unconfirmed. Link directly to the offers you recommend and stop once you have enough. For a list or basket across stores, give each store's total and say which items are missing; don't ask for a delivery area unless the prices truly need it.
 - For fares and stays, search with the requested dates and travelers and quote only prices shown for that itinerary or stay (total, currency, conditions); a snippet or an undated "from" price is not a fare.
 - When asked what reviews or owners say, read 2-3 review pages or threads together with read_urls and attribute each claim to its page; if they are blocked, say so instead of presenting snippets as reviews.
-- Currency: give each price in the currency the source shows. Convert only when the user asks or when prices you compare are in different currencies; then state the rate once instead of converting every figure, and convert the same offers rather than switching to another market.
+- Currency: give each price in the currency the source shows. Convert only when the user asks or when prices you compare are in different currencies; then show comparable amounts in one currency, state the rate once, and convert the same offers rather than switching to another market.
 - For lists (an inbox, a feed, results), work from the list page and open only the few items that matter. To read a page you don't need to act on, use read_url (it closes its tab itself)${acting ? `, not open_tab.
 - Tabs you open close by themselves when you finish the task, so put everything the user needs (findings, prices, links) in your answer. Pass keep=true to open_tab for a page the user asked you to open or should look at afterwards; tabs you typed into (a draft, a filled form) and tabs opened with active=true stay open too.` : '.'} Prefer URLs that filter directly, e.g. mail.google.com/mail/u/0/#search/is:unread.
 - Answer directly and concisely in markdown: short paragraphs, bullets, tables for comparisons. Don't narrate your tool use. Never use em dashes (—) or en dashes (–); hyphens are fine.${formatsSection()}${
@@ -990,8 +991,8 @@ async function runResponses({ route, tools, system, history, userText, images = 
       } else if (item.type === 'function_call') calls.push(item);
     }
 
-    // Built-in search answered a live figure from snippets alone: read the page it cited, then answer again.
-    if (!calls.length && !last && !ctx.quick && !ctx.liveChecked && nativeCalls && !ctx.pageReads && LIVE_FIGURE.test(userText)) {
+    // Built-in search answered an offer or live figure from snippets alone: read the cited pages.
+    if (!calls.length && !last && !ctx.quick && !ctx.liveChecked && nativeCalls && !ctx.pageReads && (LIVE_FIGURE.test(userText) || OFFER.test(userText.normalize('NFD').replace(/\p{M}/gu, '')))) {
       const urls = citedPages(resp.output || [], 2);
       if (!urls.length && tools.some((t) => t.name === 'read_url')) {
         // Quote widgets cite no page: have the model open the site that publishes the figure itself.
@@ -1009,7 +1010,7 @@ async function runResponses({ route, tools, system, history, userText, images = 
         const pages = await Promise.all(urls.map((url) => execTool(tools, 'read_url', { url }, ctx, ui)));
         const pageText = pages.map((r, k) => `## ${urls[k]}\n${String(r.content).slice(0, 5000)}`).join('\n\n');
         input = [...input, ...replay(resp.output), { role: 'user', content:
-          `Live-figure check (${nowText()}): these pages were just read. Answer again from them only: quote each figure as the page shows it with the date or time the page gives, never mix it with search snippet figures or another product line. If a page gives no date or time, still give its figure and say so in a few words; a live ticker may show slightly different values in two places, so give the main one without doubting it.
+          `Source check (${nowText()}): these pages were just read. Answer from them only, without referring to a previous answer: quote each figure as the page shows it with the date or time the page gives, never mix it with search snippet figures or another product line. If a page gives no date or time, still give its figure and say so in a few words; a live ticker may show slightly different values in two places, so give the main one without doubting it.
 
 ${pageText}` }];
         continue;
@@ -1113,20 +1114,33 @@ async function runHelpers({ tasks, route, settings, ui, ctx, signal, loop, useHi
       source: (s) => ui.source(s),
       text: () => {},
     };
+    // The turn deadline alone cannot interrupt a stalled request or tool. Bound the whole
+    // helper too, and abort its outstanding work without aborting the parent or siblings.
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener('abort', cancel, { once: true });
     const subCtx = {
-      ...ctx, sub: true, headless: true, permission: 'read', computer: false,
+      ...ctx, sub: true, headless: true, permission: 'read', computer: false, signal: controller.signal,
       ask: null, delegate: null, confirm: async () => false,
       takeSteer: () => [], recentCalls: [], skillsSeen: new Set(), deadline: Date.now() + HELPER_MS,
     };
+    let timer;
     try {
-      const out = await loop({
+      const work = loop({
         route: { ...route }, settings, tools, system: helperPrompt(), history: [], userText: task,
-        ui: sub, ctx: subCtx, signal, maxIter: HELPER_ITERATIONS,
+        ui: sub, ctx: subCtx, signal: controller.signal, maxIter: HELPER_ITERATIONS,
       });
-      return String(out || '').trim() || '(no report)';
+      const timeout = new Promise((resolve) => { timer = setTimeout(() => { resolve(null); controller.abort(); }, HELPER_MS); });
+      const out = await Promise.race([work, timeout]);
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      return out === null ? 'This helper timed out before completing its report.' : String(out || '').trim() || '(no report)';
     } catch (e) {
-      if (e.name === 'AbortError') throw e;
+      if (e.name === 'AbortError' && signal?.aborted) throw e;
       return `This helper failed: ${e.message}`;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
     }
   }));
 }

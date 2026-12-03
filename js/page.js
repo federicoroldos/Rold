@@ -776,7 +776,7 @@ export function readField(id) {
 // options of a custom dropdown). `id` is the field it belongs to. Waits for the list to draw. The item
 // must sit in something that looks like a popup (listbox, menu, dropdown, a floating layer), so static
 // page text with the same words is never clicked.
-export async function pickOption(id, text, waitMs) {
+export async function pickOption(id, text, waitMs, place = false) {
   const ref = window.__rold?.els.get(String(id));
   let anchor = ref && ref.deref();
   if (!anchor || !anchor.isConnected) anchor = document.querySelector(`[data-rold-id="${id}"]`);
@@ -831,6 +831,21 @@ export async function pickOption(id, text, waitMs) {
   for (;;) {
     list = scan();
     const ranked = list.map((c) => [rankOf(c), c]).filter((x) => x[0] > -50).sort((a, b) => b[0] - a[0]);
+    // Only approximate a place after the list has settled. Require a shared city token,
+    // reject conflicting place qualifiers, and never guess between different options.
+    if (!ranked.length && place && Date.now() >= end) {
+      const generic = new Set('de del la las los el terminal station estaciones estacion central centro airport aeropuerto bus autobus omnibus international internacional city ciudad'.split(' '));
+      const words = (t) => t.match(/[a-z0-9]+/g)?.filter((w) => w.length >= 3 && !generic.has(w)) || [];
+      const w = words(want);
+      const matches = list.filter((c) => {
+        if (c.el.disabled || c.el.getAttribute('aria-disabled') === 'true' || !w.length) return false;
+        const v = words(c.t);
+        const same = (a, b) => a === b || (Math.min(a.length, b.length) >= 4 && (a.startsWith(b) || b.startsWith(a)));
+        return v.some((x) => same(x, w[0])) && v.every((x) => w.some((y) => same(x, y)));
+      });
+      const names = [...new Set(matches.map((c) => c.t))];
+      if (names.length === 1) ranked.push(...matches.map((c) => [c.score, c]).sort((a, b) => b[0] - a[0]));
+    }
     if (ranked.length) {
       // Several nested items with the same text: the innermost is the clickable item itself.
       let top = ranked[0][1];
@@ -1180,16 +1195,22 @@ export async function pickDateEl(id, y, m, d) {
     const day = findDay();
     if (day) {
       if (off(day)) return { ok: false, error: `The calendar shows ${iso} but it is not selectable (past, sold out or outside the allowed range).` };
-      press(day.querySelector?.('button,[role=button],[role=checkbox]') || day); // the handler sits on the button inside a day cell
+      const control = day.querySelector?.('button,[role=button],[role=checkbox]') || day;
+      press(control); // the handler sits on the button inside a day cell
       // The field may update a moment after the click (or show both dates of a range): look again
       // for up to two seconds before saying it does not hold the day.
       let v = '';
       let matches = false;
-      for (let i = 0; i < 9 && !matches; i++) {
+      let selected = false;
+      for (let i = 0; i < 9 && !matches && !selected; i++) {
         await sleep(i ? 250 : 200);
         // The page may redraw the field after the pick: look it up again.
         if (!el.isConnected) el = document.querySelector(`[data-rold-id="${id}"]`) || el;
         v = el.value || (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+        // A click alone is not proof: inspect the target day after the page updates.
+        const picked = findDay();
+        selected = !!picked && [picked, picked.querySelector?.('button,[role=button],[role=checkbox]'), picked.parentElement].filter(Boolean).some((n) =>
+          n.getAttribute('aria-selected') === 'true' || n.getAttribute('aria-pressed') === 'true' || n.getAttribute('aria-checked') === 'true' || n.checked === true || /(?:^|[\s_-])(selected|is-selected)(?:$|[\s_-])/i.test(String(n.className || '')));
         if (!v) continue;
         const numbers = v.match(/^(\d{1,4})[/.\-](\d{1,2})[/.\-](\d{1,4})$/);
         if (numbers) {
@@ -1198,10 +1219,17 @@ export async function pickDateEl(id, y, m, d) {
           matches = numbers[1].length === 4 ? a === y && b === m + 1 && c === d : c === y && (us ? a === m + 1 && b === d : a === d && b === m + 1);
         } else matches = dayRe.test(v) && (!yearOf(v) || yearOf(v) === y) && (monthOf(v) === m || (monthOf(v) < 0 && /[0-9]/.test(v)));
       }
-      // A field that cannot be read at all is left to the caller's own check; one that shows a different date is an error.
-      // A caption with no date in it ("Ida") says nothing either way: only a different date is an error.
+      // A closed calendar may still expose its selection when reopened.
+      if (!matches && !selected && !/\d/.test(v) && !monthsOnScreen().length && el.isConnected) {
+        press(el);
+        await sleep(300);
+        const picked = findDay();
+        selected = !!picked && [picked, picked.querySelector?.('button,[role=button],[role=checkbox]'), picked.parentElement].filter(Boolean).some((n) =>
+          n.getAttribute('aria-selected') === 'true' || n.getAttribute('aria-pressed') === 'true' || n.getAttribute('aria-checked') === 'true' || n.checked === true || /(?:^|[\s_-])(selected|is-selected)(?:$|[\s_-])/i.test(String(n.className || '')));
+      }
       if (!matches && /[0-9]/.test(v)) return { ok: false, error: `The requested date is not confirmed: the field shows “${v}”. Look at it before submitting.` };
-      return { ok: true, value: v, steps };
+      if (!matches && !selected) return { ok: false, error: `Clicked ${iso}, but neither the field nor the calendar confirms it. Check the selected date before submitting.` };
+      return { ok: true, value: v, steps, verified: matches ? 'field' : 'selected day' };
     }
     const seen = monthsOnScreen();
     if (!seen.length) return { ok: false, error: 'Could not find a calendar after opening the field. Look at the page (get_page_elements or a screenshot) and click the calendar yourself.' };

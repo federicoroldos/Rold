@@ -2625,7 +2625,15 @@ async function fillField(tabId, ctx, field, value) {
     if (!r?.ok) throw new Error(r?.error || 'failed');
     // A place or search box lists suggestions as you type: take the one that matches.
     if (f.tag !== 'textarea' && !dates.length && !/^(number|email|tel|date|time|month|week|datetime-local)$/.test(f.type) && /[\p{L}]/u.test(v)) {
-      const p = await injectAt(tabId, 0, pickOption, [f.id, v, f.ac ? 2400 : 600]);
+      let p = await injectAt(tabId, 0, pickOption, [f.id, v, f.ac ? 2400 : 600, !!f.ac]);
+      // Some autocompletes only search prefixes: retry the first city word, but match
+      // suggestions against the original request and report the actual selection.
+      const prefix = v.trim().split(/\s+/)[0];
+      if (!p?.ok && f.ac && prefix.length >= 4 && prefix !== v) {
+        await injectAt(tabId, 0, typeEl, [f.id, prefix, false, false]);
+        p = await injectAt(tabId, 0, pickOption, [f.id, v, 2400, true]);
+        if (!p?.ok) await injectAt(tabId, 0, typeEl, [f.id, v, false, false]);
+      }
       if (p?.ok) { await clickPicked(tabId, p.id); return done(`typed “${v}” and chose “${p.chose}”`); }
       if (p?.options?.length) return done(`typed “${v}”; the suggestions are ${p.options.map((o) => `“${o}”`).join(', ')}: none matched, so the text stays as typed`);
     }
@@ -2650,7 +2658,13 @@ async function fillField(tabId, ctx, field, value) {
       let nm = await injectAt(tabId, 0, dateLabelFor, [...dt]);
       // The press closed a calendar that was already open: open it again.
       if (!nm) { await open(); nm = await injectAt(tabId, 0, dateLabelFor, [...dt]); }
-      if (nm) { try { await clickPicked(tabId, await idByLabel(tabId, ctx, nm.label)); ok = true; } catch {} }
+      if (nm) {
+        try { await clickPicked(tabId, await idByLabel(tabId, ctx, nm.label)); ok = true; } catch {}
+        if (ok) {
+          const shown = await injectAt(tabId, 0, readField, [f.id]);
+          if (!shown || !/\d/.test(shown)) throw new Error(`Clicked ${nm.label}, but the field only shows ${shown ? `“${shown}”` : 'a blank value'}; the date is not confirmed. Check the calendar before submitting.`);
+        }
+      }
       if (!ok) {
         let p = await injectAt(tabId, 0, pickDateEl, [f.id, ...dt]);
         // The month arrow ignored the script click: press it like a person (real mouse) and go on.
@@ -2721,7 +2735,12 @@ async function fillField(tabId, ctx, field, value) {
       for (let i = 0; i < Math.min(parts.length, box.ids.length); i++) {
         const r = await injectAt(tabId, 0, typeEl, [box.ids[i], parts[i], false, false]);
         if (!r?.ok) throw new Error(r?.error || 'failed');
-        const q = await injectAt(tabId, 0, pickOption, [box.ids[i], parts[i], 2000]);
+        let q = await injectAt(tabId, 0, pickOption, [box.ids[i], parts[i], 2000, true]);
+        const prefix = parts[i].split(/\s+/)[0];
+        if (!q?.ok && prefix.length >= 4 && prefix !== parts[i]) {
+          await injectAt(tabId, 0, typeEl, [box.ids[i], prefix, false, false]);
+          q = await injectAt(tabId, 0, pickOption, [box.ids[i], parts[i], 2000, true]);
+        }
         if (!q?.ok) throw new Error(`“${parts[i]}” (part ${i + 1} of the route) is not among the suggestions${q?.options?.length ? `: ${q.options.map((o) => `“${o}”`).join(', ')}` : ''}`);
         await clickPicked(tabId, q.id);
         out.push(q.chose);
