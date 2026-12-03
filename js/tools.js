@@ -1022,6 +1022,8 @@ async function waitForText(tabId, ctx, timeout = 20000, needPrices = false) {
     // A captcha frame that is all the page shows for several seconds (Datadome on Reuters, El Pais)
     // won't pass by itself: don't wait out the whole timeout.
     if (p?.bot) { botSince ||= Date.now(); if (Date.now() - botSince > 5000) return 'bot'; } else botSince = 0;
+    // A visible loading message is stronger evidence than a stable page shell.
+    if (p?.loading && Date.now() - start < Math.min(timeout, 12000)) continue;
     const n = p ? p.n : -1;
     const done = t.status === 'complete';
     // Scripts still fetching data (scoreboards, social feeds) add requests before their text shows.
@@ -1055,6 +1057,7 @@ function pageProgress(store) {
   const storeText = store && (document.querySelector('main,[role="main"]')?.innerText || text).slice(0, 40000);
   return {
     n: text.length,
+    loading: /\b(?:loading|searching) (?:results|flights|properties|availability)\b|\b(?:cargando|buscando) (?:resultados|vuelos|alojamientos|disponibilidad)\b/i.test(text.slice(0, 20000)),
     res: performance.getEntriesByType('resource').length,
     bot: text.length < 300 && !!document.querySelector('iframe[title*="captcha" i], iframe[title*="security check" i]'),
     prices: store ? (storeText.match(new RegExp(store.price, 'g')) || []).length
@@ -3177,7 +3180,7 @@ export const TOOLS = [
         };
       }
       if (ids.length === 1) tab_id = ids[0];
-      const terms = typeof find === 'string' && !all_rows ? find.split(/s+|s+/).map((t) => t.trim()).filter(Boolean) : [];
+      const terms = typeof find === 'string' && !all_rows ? find.split(/\s*\|\s*/).map((t) => t.trim()).filter(Boolean) : [];
       if (terms.length > 1 && terms.length <= 5) {
         const parts = await Promise.all(terms.map((t) => self.run({ tab_id, selector, find: t, pages }, ctx).catch((e) => {
           if (e.name === 'AbortError') throw e;
@@ -3331,7 +3334,7 @@ export const TOOLS = [
     parallel: true, // several opened in one turn load together, not one after another
     kind: 'tab',
     browserControl: true,
-    description: 'Open a URL in a new tab in your "Rold" tab group and wait for it to load. Returns the new tab id. Opens in the background unless active=true. Open several in one turn, then read them all with one read_tab tab_ids=[...]. Tabs you open close by themselves when you finish the task, unless active=true or keep=true, or you typed into them.',
+    description: 'Open a URL in a new tab in your "Rold" tab group and wait for it to load. Returns the new tab id and page text. Opens in the background unless active=true. Open several in one turn, then read them all with one read_tab tab_ids=[...]. Tabs you open close by themselves when you finish the task, unless active=true or keep=true, or you typed into them.',
     parameters: obj({
       url: str('Absolute http(s) URL.'),
       active: { type: 'boolean', description: 'Switch to the tab (default false). The tab stays open after the task.' },
@@ -3345,7 +3348,13 @@ export const TOOLS = [
       await waitForText(tab.id, ctx);
       if (wantsTab(url)) await passStopPage(tab.id, ctx); // only stores known for a stop page: other short pages may be apps to act on
       const t = await chrome.tabs.get(tab.id);
-      return { content: `Opened tab id=${t.id}: ${t.title} (${t.url})`, url: t.url };
+      try {
+        const page = await TOOLS.find((tool) => tool.name === 'read_tab').run({ tab_id: t.id }, ctx);
+        return { ...page, content: `Opened tab id=${t.id}.\n${page.content}`, url: t.url };
+      } catch (e) {
+        if (e.name === 'AbortError') throw e;
+        return { content: `Opened tab id=${t.id}: ${t.title} (${t.url})`, url: t.url };
+      }
     },
   },
   {
