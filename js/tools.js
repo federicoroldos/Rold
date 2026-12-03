@@ -11,7 +11,22 @@ import { searchRegion } from './place.js';
 
 const MAX_TEXT = 15000;
 const FETCH_TIMEOUT = 12000; // ms for read_url's direct fetch before it tries a tab
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Pauses. Rold works in other tabs while its own page sits hidden, and a hidden page's timers are
+// slowed to one tick a second, so every short pause between actions took a second or more. The
+// pause runs in a worker instead (no worker where there is no page, e.g. the service worker).
+let timerWorker, timerId = 0;
+const timerWaits = new Map();
+function pause(ms) {
+  if (typeof Worker === 'undefined' || document.visibilityState !== 'hidden') return new Promise((r) => setTimeout(r, ms));
+  try {
+    if (!timerWorker) {
+      timerWorker = new Worker(new URL('./timer.js', import.meta.url));
+      timerWorker.onmessage = (e) => { timerWaits.get(e.data)?.(); timerWaits.delete(e.data); };
+    }
+    return new Promise((r) => { timerWaits.set(++timerId, r); timerWorker.postMessage({ id: timerId, ms }); });
+  } catch { return new Promise((r) => setTimeout(r, ms)); }
+}
+const sleep = pause;
 const EXT_ORIGIN = chrome.runtime.getURL('');
 const uid = (p = '') => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
@@ -206,7 +221,7 @@ function readPage(maxLen, docArg, selector, start, part) {
     const later = [];
     let at = 0;
     let size = 0;
-    for (const h of box.querySelectorAll('h1, h2, h3')) {
+    for (const h of box.querySelectorAll('h1, h2, h3, h4, h5, h6, [role="heading"]')) {
       const name = (h.innerText || '').replace(/\s+/g, ' ').trim();
       const i = name ? t.indexOf(name, at) : -1;
       if (i < 0) continue;
@@ -244,7 +259,8 @@ function readPage(maxLen, docArg, selector, start, part) {
     // A guessed selector that misses shouldn't cost another call: read the whole page instead.
     missed = '[Nothing matches the selector ' + selector + ', so this is the whole page.]\n\n';
   }
-  const main = doc.querySelector('article, main, [role="main"]');
+  // Prefer the page's main region over an earlier nested article, such as a customer review.
+  const main = doc.querySelector('main, [role="main"]') || doc.querySelector('article');
   const root = main && (main.textContent || '').trim().length > 400 ? main : doc.body;
   if (!root) return { title, url, text: '' };
   // Prices with the cents in a superscript (U$S 1.135<sup>83</sup>) flatten to "1.13583", a
@@ -598,18 +614,34 @@ function findText(query, selector) {
   const q = norm(query.trim().replace(/^@/, '')).trim();
   const words = q.split(' ').filter((w) => w.length > 1);
   const inner = (el) => el.innerText || el.textContent || '';
+  const heading = 'h1, h2, h3, h4, h5, h6, [role="heading"]';
+  // A matching heading often names a section whose actual answer is in the next paragraph or table.
+  // Follow nearby sibling blocks, including those after a heading wrapper, up to the next heading.
+  const section = (el, title) => {
+    let passage = title;
+    for (let i = 0; i < 8 && passage.length < 1300; i++) {
+      while (!el.nextElementSibling && el.parentElement && el.parentElement !== root) el = el.parentElement;
+      el = el.nextElementSibling;
+      if (!el || !root.contains(el) || el.matches(heading) || el.querySelector(heading)) break;
+      if (!el.getClientRects().length || el.closest('nav, footer, [hidden], [aria-hidden="true"]')) continue;
+      const block = (el.innerText || '').trim().replace(/\t+/g, ' | ').replace(/\n{3,}/g, '\n\n');
+      if (block) passage += '\n' + block;
+    }
+    return passage.length > 1300 ? passage.slice(0, 1300) + '…' : passage;
+  };
   // Each hit is the smallest box around the match with some substance (a post, a table row, a
   // paragraph), so what belongs together stays together.
   const search = (fits) => {
     const seen = new Set();
     const out = [];
+    const sections = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const first = words[0] || q;
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       if (!norm(n.nodeValue).includes(first)) continue;
       let el = n.parentElement;
       if (!el || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(el.tagName)) continue;
-      const unit = (e) => /^(TR|LI|ARTICLE|DT|DD|P|H[1-6])$/.test(e.tagName) || /^(row|listitem|article)$/.test(e.getAttribute('role') || '');
+      const unit = (e) => /^(TR|LI|ARTICLE|DT|DD|P)$/.test(e.tagName) || e.matches(heading) || /^(row|listitem|article)$/.test(e.getAttribute('role') || '');
       // A link or bold word inside a long paragraph climbs to its paragraph: stopping at the link
       // gave bare "national football team" hits and hid the paragraph from later matches.
       const inline = (e) => /^inline/.test(getComputedStyle(e).display);
@@ -622,10 +654,14 @@ function findText(query, selector) {
       seen.add(el);
       // A long paragraph is cut around the match, not at its start, so the match is in the passage.
       const t = inner(el).replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
+      if (sections.length < 4 && el.matches(heading) && el.getClientRects().length && !el.closest('nav, footer, [role="navigation"]')) {
+        sections.push(section(el, t));
+        continue;
+      }
       const at = Math.max(0, norm(t).indexOf(first) - 250);
       out.push(t.length <= 700 ? t : (at ? '…' : '') + t.slice(at, at + 700) + (at + 700 < t.length ? '…' : ''));
     }
-    return out;
+    return [...sections, ...out];
   };
   let hits = search((t) => t.includes(q));
   let byWords = false;
@@ -638,6 +674,26 @@ function findText(query, selector) {
   }
   return { title: document.title, url: location.href, hits: hits.slice(0, 25), total: hits.length, words: byWords && hits.length > 0, chars: text.length, loading, shadow, pdf: document.contentType === 'application/pdf' };
 }
+
+// A dialog or banner that covers part of the page (cookie notice, sign-in popup). Self-contained:
+// injected with chrome.scripting. Returns its name, or '' when nothing blocks the page.
+function openDialog() {
+  const area = innerWidth * innerHeight;
+  for (const el of document.querySelectorAll('dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"]')) {
+    if (!el.checkVisibility?.({ visibilityProperty: true })) continue;
+    let modal = el.getAttribute('aria-modal') === 'true';
+    try { modal = modal || el.matches(':modal'); } catch {}
+    const r = el.getBoundingClientRect();
+    if (!(modal || (r.width * r.height > 0.08 * area && r.width * r.height < 0.95 * area))) continue;
+    const label = el.getAttribute('aria-label') || document.getElementById(el.getAttribute('aria-labelledby') || '-')?.textContent || el.querySelector('h1,h2,h3')?.textContent || el.innerText || '';
+    return label.replace(/\s+/g, ' ').trim().slice(0, 60) || 'untitled';
+  }
+  return '';
+}
+const dialogNote = async (tabId) => {
+  const d = await inject(tabId, openDialog).catch(() => '');
+  return d ? `[A dialog is open ("${d}") and may block the page. Close or accept it first (get_page_elements shows its buttons).]` : '';
+};
 
 // ---------------------------------------------------------------------------
 // Element ids and frames. Top-frame elements have plain ids ("12"); elements inside
@@ -991,6 +1047,9 @@ function readPageType(docArg, pageUrl) {
     if (!h.closest('nav, footer, aside') && shown(h)) headings.push(clean(h.innerText || h.textContent));
   }
   const hasHeading = (pattern) => headings.some((h) => pattern.test(h));
+  // A nearly empty page with a CAPTCHA frame may be a challenge with no readable text.
+  // Normal pages can also include invisible CAPTCHAs, so require the sparse page too.
+  if (live && clean(doc.body?.innerText).length < 300 && doc.querySelector('iframe[title*="captcha" i], iframe[title*="security check" i]')) return 'security';
   if (hasHeading(/^(?:access denied|forbidden|security check|verify (?:you are|you're) (?:a )?human|just a moment|acceso denegado|verificaci[oó]n de seguridad)[.!…:]*$/i)) return 'security';
   const picker = /^(?:(?:choose|select|change|pick) (?:your |a )?(?:country\s*(?:or|\/)\s*region|country|region|language)(?: and (?:your )?language)?|(?:country|region|language) (?:picker|selector)|(?:elige|selecciona|escolha|selecione) (?:tu |su |seu |uma? )?(?:pa[ií]s|regi[oóã]n|idioma)(?: o regi[oó]n)?)[.!:]?$/i;
   if (hasHeading(picker) || /\/(?:region[-_]?picker|(?:country|region|language)[-_]selector)\/?$/i.test(path)) return 'region';
@@ -1941,7 +2000,7 @@ async function readTabText(tab, selector, ctx, start) {
     if (hit.length) { parts = []; textFrames = hit; }
   }
   const budget = MAX_TEXT * 1.5;
-  let used = parts[0].length;
+  let used = parts[0]?.length || 0;
   for (let i = 0; i < textFrames.length; i++) {
     const f = textFrames[i];
     const left = budget - used;
@@ -2481,6 +2540,9 @@ export const TOOLS = [
     label: (a) => `Reading ${host(a.url)}`,
     async run({ url, pages }, ctx) {
       url = normalizeUrl(url);
+      // A link to a PDF page (#page=12) means that page, not the opening ones.
+      const frag = !pages && /[.]pdf([?][^#]*)?#([^#]*&)?page=([0-9]+)/i.exec(url);
+      if (frag) pages = frag[3];
       const hostKey = hostOf(url);
       const prior = ctx.readBarriers?.get(url) || ctx.readBarriers?.get(hostKey);
       if (prior) return readBarrierResult(url, prior.type, prior.tabId);
@@ -2501,6 +2563,7 @@ export const TOOLS = [
       let page = null;
       let emptyShell = false;
       let scripted = true; // unknown until fetched: assume the page may need a real tab
+      let gone = 0; // the server answered 404/410: the page doesn't exist
       let walled = false; // the plain fetch got a bot check (403, 429, a challenge page)
       let bulky = false; // a big HTML file (an app's scripts and data) for the text it gave
       // A slow server shouldn't hold up the turn: give the fetch (headers and body) a time limit,
@@ -2522,7 +2585,10 @@ export const TOOLS = [
           walled = true;
           throw new Error(`HTTP ${res.status}: a bot check instead of the page`);
         }
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) {
+          if (res.status === 404 || res.status === 410) gone = res.status;
+          throw new Error(`HTTP ${res.status}`);
+        }
         const type = res.headers.get('content-type') || '';
         if (/pdf/i.test(type) || (isPdfUrl(res.url || url) && !/html/i.test(type))) {
           try {
@@ -2594,6 +2660,10 @@ export const TOOLS = [
         return rememberBarrier(walled ? 'security' : emptyShell ? 'shell' : 'empty', page?.tabId);
       }
       if (emptyShell) return rememberBarrier('shell', page.tabId);
+      // An error page is not an answer: say so, so the model searches for the right address.
+      if (gone || (/(^|[^0-9a-z])(404|not found|no encontrad[ao]|no existe)([^0-9a-z]|$)/i.test(page.title || '') && page.text.length < 1500)) {
+        return { content: `${url} does not exist${gone ? ` (HTTP ${gone})` : ''}: the site shows "${(page.title || 'page not found').slice(0, 80)}". Its content is not an answer. Search for the current address of this page instead of guessing one.`, isError: true };
+      }
       // A store shell has no prices and should stay out of the read cache.
       const thin = TAB_FIRST.test(hostOf(url)) && !page.listings && !PRICE_RE.test(page.text);
       noteRead(ctx, { url: page.url || url, title: page.title, text: page.text });
@@ -2708,6 +2778,10 @@ export const TOOLS = [
     async run({ tab_id, selector, find, pages, all_rows, start }, ctx) {
       const tab = await targetTab(tab_id);
       if (isBlockedUrl(tab.url)) throw new Error(blockedText(tab.url));
+      // A blank or new-tab page (or Rold's own window) has nothing to read: don't spend a turn on it.
+      if (!tab.url || /^(about:blank|[a-z-]+:[/][/]newtab|[a-z-]+-extension:[/][/])/i.test(tab.url)) {
+        return { content: 'This tab is blank (no web page is open). Use web_search or read_url to look things up, or open_tab to open a page.', isError: true };
+      }
       if (isWebUrl(tab.url) && !isPdfUrl(tab.url)) {
         const type = wallUrl(tab.url) ? 'security' : await inject(tab.id, readPageType).catch(() => '');
         if (type) return readBarrierResult(tab.url, type, type === 'shell' && canScreenshot(ctx, tab) ? tab.id : undefined);
@@ -2828,6 +2902,7 @@ export const TOOLS = [
       if (!selector && !start) noteRead(ctx, page);
       const extra = [page.frames && `${page.frames} frame${page.frames === 1 ? '' : 's'}`, page.pdfs && `${page.pdfs} PDF${page.pdfs === 1 ? '' : 's'}`].filter(Boolean);
       const notes = [
+        !selector && !start && await dialogNote(tab.id),
         page.lazy && `[This page has a table or list that only keeps the rows on screen (${page.lazy}), so rows above and below are missing from this text. Call read_tab with all_rows=true to collect every row before counting, totaling or saying something isn't there.]`,
         page.visuals && `[The page has ${page.visuals} chart${page.visuals === 1 ? '' : 's'} or drawing${page.visuals === 1 ? '' : 's'} (canvas/SVG) whose content isn't in this text.]`,
         !start && canScreenshot(ctx, tab) && needsScreenshot(page) && screenshotNote(tab.id).trimStart(),
@@ -3038,7 +3113,8 @@ export const TOOLS = [
         }
       }
       const more = loads ? ` The page loaded more content ${loads} time${loads === 1 ? '' : 's'}${quiet < 2 ? ' and may still have more (scroll bottom again)' : ''}.` : '';
-      return { content: `Scrolled ${direction}${r.element ? ' inside that area' : ''}. Position ${r.y}/${r.max}px.${r.y >= r.max - 2 && (direction === 'down' || direction === 'bottom') ? ' (at the end)' : ''}${more}` };
+      const blocked = await dialogNote(tab.id);
+      return { content: `Scrolled ${direction}${r.element ? ' inside that area' : ''}. Position ${r.y}/${r.max}px.${r.y >= r.max - 2 && (direction === 'down' || direction === 'bottom') ? ' (at the end)' : ''}${more}${blocked ? '\n' + blocked : ''}` };
     },
   },
   {

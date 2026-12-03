@@ -28,7 +28,7 @@ const launch = () => puppeteer.launch({
     ...(process.env.HEADFUL ? [] : ['--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0'])],
   defaultViewport: null,
 });
-const swOf = (b) => b.waitForTarget((t) => t.type() === 'service_worker' && /background\.js$/.test(t.url()), { timeout: 20000 });
+const swOf = (b) => b.waitForTarget((t) => t.type() === 'service_worker' && t.url().startsWith('chrome-extension://') && /background\.js$/.test(t.url()), { timeout: 20000 });
 
 let browser = await launch();
 let swT = await swOf(browser);
