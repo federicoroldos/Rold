@@ -3604,7 +3604,24 @@ export const TOOLS = [
       if (close) await injectAt(tab.id, 0, clickEl, [close[1]]);
       const actions = list.map((f) => ({ action: 'fill', label: String(f.field), text: String(f.value ?? '') }));
       if (submit) actions.push({ action: 'click', label: String(submit) });
-      return TOOLS.find((t) => t.name === 'batch_actions').run({ tab_id, actions, consequential }, ctx);
+      const result = await TOOLS.find((t) => t.name === 'batch_actions').run({ tab_id, actions, consequential }, ctx);
+      // After a successful search, include the actual page text as well as the control diff:
+      // result rows are often plain text and do not appear in the interactive snapshot.
+      if (submit && !result.isError && result.detail === `${actions.length}/${actions.length} steps` && !/Stopped here|not approved/.test(result.content)) {
+        try {
+          // Search results may arrive after the click handler has gone quiet.
+          await sleep(1000);
+          await settle(tab.id, 300, 1800);
+          const current = await chrome.tabs.get(tab.id);
+          const page = await readTabText(current, '', ctx, 0);
+          if (!page.error && !page.pdf && page.text && page.text !== '(no text)') {
+            noteRead(ctx, page);
+            result.content += `\n\nPage text after submit (${page.url}):\n${page.text.slice(0, 16000)}`;
+            result.sources = [{ title: page.title || host(page.url), url: page.url }];
+          }
+        } catch { /* The action result is still useful if the page cannot be read. */ }
+      }
+      return result;
     },
   },
   {
