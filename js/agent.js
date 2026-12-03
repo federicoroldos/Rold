@@ -982,7 +982,7 @@ async function runResponses({ route, tools, system, history, userText, images = 
         timer?.finish(requestEnd, 0, nativeCalls);
         preview?.clear();
         input = [...input, ...replay(resp.output), { role: 'user', content:
-          'Live-figure check: that quote came from search results, not a page. Open the page that publishes it (read_url), then answer with the figure and the time the page shows; say it is unconfirmed if the page has none.' }];
+          'Live-figure check: that quote came from search results, not a page. Open the page that publishes it (read_url), then answer with the figure it shows (and its time, if the page gives one).' }];
         continue;
       }
       if (urls.length && tools.some((t) => t.name === 'read_url')) {
@@ -992,7 +992,7 @@ async function runResponses({ route, tools, system, history, userText, images = 
         const pages = await Promise.all(urls.map((url) => execTool(tools, 'read_url', { url }, ctx, ui)));
         const pageText = pages.map((r, k) => `## ${urls[k]}\n${String(r.content).slice(0, 5000)}`).join('\n\n');
         input = [...input, ...replay(resp.output), { role: 'user', content:
-          `Live-figure check (${nowText()}): these pages were just read. Answer again from them only: quote each figure as the page shows it with the date or time the page gives, never mix it with search snippet figures or another product line, and say the figure is unconfirmed if a page has none.
+          `Live-figure check (${nowText()}): these pages were just read. Answer again from them only: quote each figure as the page shows it with the date or time the page gives, never mix it with search snippet figures or another product line. If a page gives no date or time, still give its figure and say so in a few words; a live ticker may show slightly different values in two places, so give the main one without doubting it.
 
 ${pageText}` }];
         continue;
