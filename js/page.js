@@ -558,6 +558,13 @@ export function findByLabel(label) {
   };
   let best = found[0];
   for (const el of found) if (score(el) > score(best)) best = el;
+  // A cell and the span inside it can carry the same name: the handler is often on the inner one, and
+  // a click on it bubbles up to the outer one anyway, so the innermost same-named match is the target.
+  for (let again = true; again;) {
+    again = false;
+    const inner = found.filter((e) => e !== best && best.contains(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true' && nameOf(e) === nameOf(best));
+    if (inner.length) { best = inner[0]; again = true; }
+  }
 
   let id = S.ids.get(best);
   if (!id) { id = String(S.next++); S.ids.set(best, id); }
@@ -589,6 +596,329 @@ export function findNextMonth() {
     }
   }
   return { ok: false };
+}
+
+// Finds a form control by the name a person would give it ("origin", "check-in", "adults", "email"):
+// its label, placeholder, aria-label, own text or the caption next to it. Registers it like the
+// snapshot does and says what kind of control it is, so one tool can fill a whole form without the
+// model listing the page first. Works in the page, so it is self-contained.
+export function findField(label, hint) {
+  const S = (window.__rold ||= { ids: new WeakMap(), els: new Map(), next: 1, prev: null });
+  const strip = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const want = strip(label);
+  if (!want) return { ok: false, error: 'no field name given' };
+  const words = want.split(/[^a-z0-9]+/).filter((w) => w.length > 1);
+  const shown = (n) => { const r = n.getBoundingClientRect(); return r.width >= 1 && r.height >= 1 && (!n.checkVisibility || n.checkVisibility({ visibilityProperty: true })); };
+  const all = [];
+  const visit = (root) => { for (const el of root.querySelectorAll('*')) { all.push(el); if (el.shadowRoot) visit(el.shadowRoot); } };
+  visit(document);
+  const FIELDY = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=image]):not([type=reset]),textarea,select,[contenteditable=""],[contenteditable=true],[role=combobox],[role=textbox],[role=searchbox],[role=spinbutton],[role=radio],[role=checkbox],[role=switch],[role=button],[role=tab],[aria-haspopup],[aria-expanded],button,summary';
+  // Anything a person could fill or press: a form control, or a short clickable box (a custom dropdown or date field).
+  const isCand = (el) => el.matches(FIELDY) || (getComputedStyle(el).cursor === 'pointer' && el.children.length <= 8 && (el.innerText || '').length < 80 && !el.closest('a[href]'));
+  const names = (el) => {
+    const out = [];
+    const add = (t, w) => { t = strip(t); if (t && t.length <= 100) out.push([t, w]); };
+    add(el.getAttribute('aria-label'), 1);
+    for (const id of String(el.getAttribute('aria-labelledby') || '').split(/\s+/)) if (id) add(document.getElementById(id)?.innerText, 1);
+    if (el.labels) for (const l of el.labels) add(l.innerText, 1);
+    add(el.getAttribute('placeholder'), 1);
+    add(el.getAttribute('title'), 0.9);
+    add(el.getAttribute('name'), 0.8);
+    add(String(el.id || '').replace(/[-_]+/g, ' '), 0.6);
+    if (!/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.children.length <= 8) add(el.innerText, 1);
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.getAttribute('role') === 'combobox') {
+      // The caption just before the control (a small heading or label above or beside it).
+      let p = el;
+      for (let i = 0; i < 3 && p; i++, p = p.parentElement) {
+        const prev = p.previousElementSibling;
+        if (prev && prev.innerText && prev.innerText.length < 40 && !prev.querySelector('input,select,textarea')) { add(prev.innerText, 0.7); break; }
+      }
+    }
+    return out;
+  };
+  const scoreName = ([t, w]) => {
+    if (t === want) return 10 * w;
+    if (t.includes(want)) return (7 - Math.min(3, (t.length - want.length) / 20)) * w;
+    if (words.length && words.every((x) => t.includes(x))) return 5 * w;
+    if (t.length >= 3 && want.includes(t)) return 4 * w;
+    return 0;
+  };
+  let best = null; let bs = 0;
+  for (const el of all) {
+    if (!isCand(el)) continue;
+    if (el.type === 'password' || !shown(el)) continue;
+    let s = Math.max(0, ...names(el).map(scoreName));
+    if (!s) continue;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) s += 1.5;
+    else if (/^(combobox|textbox|searchbox|button|radio|checkbox|switch)$/.test(el.getAttribute('role') || '') || el.tagName === 'BUTTON') s += 1;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') s -= 8;
+    // A date or a word is not meant for a checkbox or radio, and true/false is not meant for anything else.
+    const isCheck = (el.tagName === 'INPUT' && /^(checkbox|radio)$/.test(el.type)) || /^(checkbox|radio|switch)$/.test(el.getAttribute('role') || '');
+    if (hint === 'bool' ? !isCheck : isCheck) s -= 5;
+    // Inside the page's own form beats a stray match in a menu or footer.
+    if (el.closest('form,[role=search],[role=form]')) s += 0.5;
+    const r = el.getBoundingClientRect();
+    if (r.bottom > 0 && r.top < innerHeight) s += 0.3;
+    // Of nested matches the inner one is the control itself.
+    if (best && best.contains(el) && s >= bs - 1) { best = el; bs = Math.max(s, bs); continue; }
+    if (s > bs) { best = el; bs = s; }
+  }
+  if (!best) {
+    const seen = [];
+    for (const el of all) {
+      if (!isCand(el) || !shown(el) || el.type === 'password') continue;
+      const n = names(el)[0];
+      if (n && !seen.includes(n[0]) && seen.length < 14) seen.push(n[0]);
+    }
+    return { ok: false, error: `no field named “${label}”${seen.length ? `. Fields on the page: ${seen.join(' | ')}` : ''}` };
+  }
+  let id = S.ids.get(best);
+  if (!id) { id = String(S.next++); S.ids.set(best, id); }
+  S.els.set(id, new WeakRef(best));
+  best.setAttribute('data-rold-id', id);
+  const tag = best.tagName.toLowerCase();
+  const role = (best.getAttribute('role') || '').toLowerCase();
+  const type = (best.getAttribute('type') || 'text').toLowerCase();
+  let kind = 'opener';
+  if (tag === 'select') kind = 'select';
+  else if ((tag === 'input' && /^(checkbox|radio)$/.test(type)) || /^(checkbox|radio|switch)$/.test(role)) kind = 'check';
+  else if (best.isContentEditable || tag === 'textarea' || (tag === 'input' && !best.readOnly && /^(text|search|email|tel|url|number|date|datetime-local|month|time|week)$/.test(type))) kind = 'text';
+  const checked = tag === 'input' ? !!best.checked : best.getAttribute('aria-checked') === 'true';
+  const ac = role === 'combobox' || best.hasAttribute('aria-autocomplete') || best.hasAttribute('list') || best.getAttribute('autocomplete') === 'off' || best.getAttribute('aria-haspopup') === 'listbox' || best.hasAttribute('aria-expanded');
+  return { ok: true, id, kind, tag, type, checked, ac, placeholder: best.getAttribute('placeholder') || '', name: best.getAttribute('aria-label') || names(best)[0]?.[0] || tag };
+}
+
+// How an open calendar names its days ("3 diciembre 2026", "Thursday, December 3, 2026", "3 de dic. de
+// 2026"): reads one visible day's name and writes the wanted date the same way, month name, order and
+// separators included. Returns null when no day with a full date in its name is on screen.
+export function dateLabelFor(y, m, d) {
+  const strip = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const langs = [...new Set([document.documentElement.lang, navigator.language, 'es', 'en', 'pt', 'fr', 'it', 'de'].filter(Boolean))];
+  const fmt = (l, style, mo) => { try { return new Intl.DateTimeFormat(l, { month: style, timeZone: 'UTC' }).format(new Date(Date.UTC(2027, mo, 15))); } catch { return ''; } };
+  const days = (l) => { const out = []; for (let i = 0; i < 7; i++) { try { for (const style of ['long', 'short']) out.push(strip(new Intl.DateTimeFormat(l, { weekday: style, timeZone: 'UTC' }).format(new Date(Date.UTC(2027, 0, 3 + i)))).replace(/\./g, '')); } catch {} } return out; };
+  const weekdays = new Set(langs.flatMap(days).filter((w) => w.length >= 3));
+  const shown = (n) => { const r = n.getBoundingClientRect(); return r.width >= 1 && r.height >= 1 && (!n.checkVisibility || n.checkVisibility({ visibilityProperty: true })); };
+  const nameOf = (el) => el.getAttribute('aria-label') || el.getAttribute('title') || (el.children.length <= 6 ? el.innerText : '') || '';
+  const pool = [...document.querySelectorAll('[aria-label],[title],[role=gridcell],td,button,div,span')];
+  for (const el of pool) {
+    const raw = String(nameOf(el)).replace(/\s+/g, ' ').trim();
+    if (raw.length < 6 || raw.length > 60 || !/(?:^|\D)20\d\d(?!\d)/.test(raw) || !/(?:^|\D)\d{1,2}(?!\d)/.test(raw.replace(/20\d\d/, ''))) continue;
+    if (!shown(el)) continue;
+    // A day cell is small; a promo banner that mentions a date is not.
+    const bb = el.getBoundingClientRect();
+    if (bb.width > 140 || bb.height > 140) continue;
+    // Which month name, in which language and style, does it use?
+    for (const l of langs) {
+      for (const style of ['long', 'short']) {
+        for (let mo = 0; mo < 12; mo++) {
+          const name = fmt(l, style, mo);
+          if (name.length < 3) continue;
+          const i = strip(raw).replace(/\./g, '').indexOf(strip(name).replace(/\./g, ''));
+          if (i < 0) continue;
+          const at = raw.toLowerCase().indexOf(name.toLowerCase().replace(/\./g, ''));
+          const hit = at >= 0 ? [raw.slice(at, at + name.replace(/\./g, '').length + (raw[at + name.replace(/\./g, '').length] === '.' ? 1 : 0))] : null;
+          if (!hit) continue;
+          const target = fmt(l, style, m);
+          const cased = /^[A-ZÁÉÍÓÚÑ]/.test(hit[0]) ? target.charAt(0).toUpperCase() + target.slice(1) : target.toLowerCase();
+          let out = raw.replace(hit[0], '\u0001');
+          // Drop a weekday name: it would be the wrong one for the wanted date.
+          out = out.split(/(\s+|,)/).filter((w) => !weekdays.has(strip(w).replace(/[.,]/g, ''))).join('');
+          out = out.replace(/^[\s,]+/, '');
+          // The day number keeps its shape: zero padding, and an English ordinal ("4th" -> "22nd").
+          const ord = (n) => (n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th');
+          out = out.replace(/(^|\D)(\d{1,2})(st|nd|rd|th)?(?!\d)(?=(?:[^\d]|$))/, (all, pre, num, suf) => `${pre}${num.length === 2 && num[0] === '0' ? String(d).padStart(2, '0') : d}${suf ? ord(d) : ''}`);
+          out = out.replace(/20\d\d/, String(y)).replace('\u0001', cased);
+          return { label: out.trim(), sample: raw };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+// The text boxes a field opened (a route field that turns into "from" and "to" boxes): call once with
+// mark=true before pressing the field, then with mark=false to get the boxes that appeared since,
+// registered like the snapshot's elements.
+export function panelInputs(mark) {
+  const S = (window.__rold ||= { ids: new WeakMap(), els: new Map(), next: 1, prev: null });
+  const shown = (n) => { const r = n.getBoundingClientRect(); return r.width >= 1 && r.height >= 1 && (!n.checkVisibility || n.checkVisibility({ visibilityProperty: true })); };
+  const boxes = [...document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]),[role=combobox],textarea')].filter(shown);
+  if (mark) {
+    for (const el of boxes) el.setAttribute('data-rold-seen', '1');
+    return { ok: true };
+  }
+  const fresh = boxes.filter((el) => !el.hasAttribute('data-rold-seen') && el.type !== 'password');
+  // A combobox wrapper and the input inside it are one box: keep the input.
+  const inputs = fresh.filter((el) => !(el.getAttribute('role') === 'combobox' && el.querySelector('input')));
+  inputs.sort((a, b) => { const ra = a.getBoundingClientRect(); const rb = b.getBoundingClientRect(); return ra.top - rb.top || ra.left - rb.left; });
+  const ids = inputs.map((el) => {
+    let id = S.ids.get(el);
+    if (!id) { id = String(S.next++); S.ids.set(el, id); }
+    S.els.set(id, new WeakRef(el));
+    el.setAttribute('data-rold-id', id);
+    return id;
+  });
+  return { ok: true, ids };
+}
+
+// What a control shows right now: the value of an input or the text of a button-like field.
+export function readField(id) {
+  const ref = window.__rold?.els.get(String(id));
+  let el = ref && ref.deref();
+  if (!el || !el.isConnected) el = document.querySelector(`[data-rold-id="${id}"]`);
+  if (!el) return '';
+  if (el.tagName === 'SELECT') return (el.selectedOptions[0]?.text || '').trim();
+  if (/^(INPUT|TEXTAREA)$/.test(el.tagName) && !/^(checkbox|radio)$/.test(el.type)) return String(el.value || '').trim().slice(0, 80);
+  return String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+
+// Picks the item named `text` from the list a field just opened (a suggestion under a place box, the
+// options of a custom dropdown). `id` is the field it belongs to. Waits for the list to draw. The item
+// must sit in something that looks like a popup (listbox, menu, dropdown, a floating layer), so static
+// page text with the same words is never clicked.
+export async function pickOption(id, text, waitMs) {
+  const ref = window.__rold?.els.get(String(id));
+  let anchor = ref && ref.deref();
+  if (!anchor || !anchor.isConnected) anchor = document.querySelector(`[data-rold-id="${id}"]`);
+  if (!anchor) return { ok: false, error: 'Element not found (the page changed).' };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const strip = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const want = strip(text);
+  const POP_ROLE = '[role=listbox],[role=menu],[role=dialog],[role=grid],[role=tree],[role=option],[aria-modal=true],dialog,[role=tooltip],datalist';
+  const POP_CLASS = /dropdown|suggest|autocomplet|typeahead|popup|popover|listbox|options?\b|results|combo|menu|overlay|select__|picker/i;
+  const rr = anchor.getBoundingClientRect();
+  const layered = (el) => {
+    for (let n = el, i = 0; n && n !== document.body && i < 8; n = n.parentElement, i++) {
+      const cs = getComputedStyle(n);
+      if ((cs.position === 'absolute' || cs.position === 'fixed') && cs.zIndex !== 'auto' && n.getBoundingClientRect().width < innerWidth * 0.95) return true;
+    }
+    return false;
+  };
+  const scan = () => {
+    const found = [];
+    const visit = (root) => {
+      for (const el of root.querySelectorAll('li,[role=option],[role=menuitem],[role=treeitem],[role=gridcell],a,button,div,span,td,p,label,option')) {
+        if (el.shadowRoot) visit(el.shadowRoot);
+        if (el === anchor || el.contains(anchor) || anchor.contains(el) && el.tagName !== 'OPTION' && !el.closest(POP_ROLE)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 1 || r.height < 1 || (el.checkVisibility && !el.checkVisibility({ visibilityProperty: true }))) continue;
+        const t = strip(el.innerText || el.textContent);
+        if (!t || t.length > 140 || el.children.length > 6) continue;
+        const role = (el.getAttribute('role') || '').toLowerCase();
+        const inPop = !!el.closest(POP_ROLE) || /^(option|menuitem|treeitem)$/.test(role);
+        const cls = POP_CLASS.test(String(el.className) + ' ' + String(el.parentElement?.className || '') + ' ' + String(el.parentElement?.parentElement?.className || ''));
+        const lay = !inPop && !cls && layered(el);
+        if (!(inPop || cls || lay)) continue;
+        // A popup opens at or below its field, not far above it or across the page.
+        if (r.bottom < rr.top - 30 || r.left > rr.right + 500 || r.right < rr.left - 400) continue;
+        found.push({ el, t, r, score: (inPop ? 6 : 0) + (cls ? 3 : 0) + (lay ? 2 : 0) + (el.disabled || el.getAttribute('aria-disabled') === 'true' ? -9 : 0) });
+      }
+    };
+    visit(document);
+    return found;
+  };
+  const rankOf = (c) => {
+    let s = c.score + (/^(option|menuitem|treeitem)$/.test((c.el.getAttribute('role') || '').toLowerCase()) ? 2 : 0);
+    if (c.t === want) s += 8;
+    else if (c.t.startsWith(want)) s += 5;
+    else if (new RegExp(`(?:^|[^a-z0-9])${want.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`).test(c.t)) s += 3;
+    else if (want.length >= 3 && c.t.includes(want)) s += 1;
+    else return -99;
+    return s - Math.min(4, Math.abs(c.r.top - rr.bottom) / 200) - c.t.length / 100;
+  };
+  const end = Date.now() + (waitMs || 1200);
+  let list = [];
+  for (;;) {
+    list = scan();
+    const ranked = list.map((c) => [rankOf(c), c]).filter((x) => x[0] > -50).sort((a, b) => b[0] - a[0]);
+    if (ranked.length) {
+      // Several nested items with the same text: the innermost is the clickable item itself.
+      let top = ranked[0][1];
+      // A wrapper with the same text as the item inside it: take the inner one.
+      for (const [, c] of ranked) if (c !== top && top.el.contains(c.el) && c.t === top.t) top = c;
+      const target = top.el.closest('li,[role=option],[role=menuitem],a,button') || top.el;
+      // Registered like the snapshot's elements, so the tool clicks it the usual way.
+      const S = (window.__rold ||= { ids: new WeakMap(), els: new Map(), next: 1, prev: null });
+      let tid = S.ids.get(target);
+      if (!tid) { tid = String(S.next++); S.ids.set(target, tid); }
+      S.els.set(tid, new WeakRef(target));
+      target.setAttribute('data-rold-id', tid);
+      return { ok: true, id: tid, chose: (top.el.innerText || top.el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80) };
+    }
+    if (Date.now() >= end) break;
+    await sleep(150);
+  }
+  const options = [...new Set(list.map((c) => c.t))].slice(0, 12);
+  return { ok: false, options };
+}
+
+// A "counter" panel (adults, children, rooms): finds the row named `word`, reads its count and presses
+// plus or minus until it holds n. Runs in the page, after the panel is open.
+export async function setCount(word, n, anchorId) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const strip = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const stem = strip(word).replace(/s$/, '').slice(0, 6);
+  if (stem.length < 3) return { ok: false, error: 'no counter name' };
+  const shown = (el) => { const r = el.getBoundingClientRect(); return r.width >= 1 && r.height >= 1 && (!el.checkVisibility || el.checkVisibility({ visibilityProperty: true })); };
+  const BTN = 'button,[role=button],[class*=plus],[class*=minus],[class*=increment],[class*=decrement],[class*=counter]';
+  const rowOf = () => {
+    for (const el of document.querySelectorAll('div,span,p,label,li,h3,h4,h5,strong,b,td,dt')) {
+      if (el.children.length > 3 || !shown(el)) continue;
+      const t = strip(el.innerText);
+      if (!t || t.length > 40 || !t.includes(stem)) continue;
+      let box = el;
+      for (let i = 0; i < 6 && box; i++, box = box.parentElement) {
+        const btns = [...box.querySelectorAll(BTN)].filter(shown);
+        if (btns.length >= 2 && btns.length <= 4 && strip(box.innerText).length < 120 && (box.querySelector("input") || /[0-9]/.test(box.innerText))) return { box, btns };
+      }
+    }
+    return null;
+  };
+  const lab = (b) => strip([b.getAttribute('aria-label'), b.getAttribute('title'), b.innerText, b.className, b.querySelector('svg')?.getAttribute('class')].filter(Boolean).join(' '));
+  const countOf = (box) => {
+    const input = box.querySelector('input');
+    if (input && /^\d+$/.test(input.value)) return +input.value;
+    const nums = (box.innerText || '').match(/(?:^|\s)(\d{1,2})(?=\s|$)/g);
+    return nums ? +nums[nums.length - 1] : 0;
+  };
+  let row = null;
+  // The field itself may be the counter (a number box between a minus and a plus).
+  if (anchorId) {
+    const ref = window.__rold?.els.get(String(anchorId));
+    let box = ref && ref.deref();
+    // Only an input can be the counter itself; a button's neighbours are other buttons.
+    if (box && box.tagName !== 'INPUT') box = null;
+    for (let i = 0; i < 4 && box; i++, box = box.parentElement) {
+      const btns = [...box.querySelectorAll(BTN)].filter(shown);
+      if (btns.length >= 2 && btns.length <= 4) { row = { box, btns }; break; }
+    }
+  }
+  if (!row) row = rowOf();
+  // A panel of number steppers and no row by that name (a lone "2" for "Passengers"): the first stepper is the main one (adults).
+  if (!row) {
+    const sole = [...document.querySelectorAll('input[type=number],input[inputmode=numeric]')].filter(shown);
+    for (const inp of sole.slice(0, 1)) {
+      let box = inp;
+      for (let i = 0; i < 4 && box; i++, box = box.parentElement) {
+        const btns = [...box.querySelectorAll(BTN)].filter(shown);
+        if (btns.length >= 2 && btns.length <= 4) { row = { box, btns }; break; }
+      }
+    }
+  }
+  if (!row) return { ok: false, error: `no counter named “${word}” on screen` };
+  for (let i = 0; i < 14; i++) {
+    if (!row.box.isConnected) row = rowOf() || row; // keep the row found: a later search by name could pick another one
+    const cur = countOf(row.box);
+    if (cur === n) return { ok: true, count: cur };
+    const up = cur < n;
+    const sorted = [...row.btns].sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+    const byName = row.btns.find((b) => (up ? /plus|more|mas|add|agreg|aument|incre|sumar|\+/ : /minus|less|menos|remove|quit|dismin|decre|restar|[-−–]/).test(lab(b)));
+    const b = byName || (up ? sorted[sorted.length - 1] : sorted[0]);
+    if (b.disabled || b.getAttribute('aria-disabled') === 'true') return { ok: false, error: `“${word}” cannot go ${up ? 'above' : 'below'} ${cur}` };
+    b.click();
+    await sleep(160);
+  }
+  return { ok: false, error: `could not set “${word}” to ${n}: the counter reads ${countOf(row.box)} after pressing (${row.btns.length} buttons: ${row.btns.map((b) => lab(b).slice(0, 30)).join(' / ')})` };
 }
 
 export function clickEl(id) {
@@ -776,7 +1106,10 @@ export async function pickDateEl(id, y, m, d) {
     for (const n of cands) {
       const lab = labelOf(n);
       if (!lab) continue;
-      if (lab.includes(iso) || (lab.length < 80 && dayRe.test(lab) && yearOf(lab) === y && monthOf(lab) === m)) return n;
+      const numeric = lab.match(/^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$/);
+      const us = /^en-US\b/i.test(document.documentElement.lang || navigator.language || '');
+      const numericMatch = numeric && +numeric[3] === y && +(us ? numeric[1] : numeric[2]) === m + 1 && +(us ? numeric[2] : numeric[1]) === d;
+      if (!/outfocus|outside|other.month/i.test(String(n.className || '')) && (lab.includes(iso) || numericMatch || (lab.length < 80 && dayRe.test(lab) && yearOf(lab) === y && monthOf(lab) === m))) return n;
     }
     // Grids with only numbers: find the month heading, then the number inside the same grid.
     const heads = headings();
@@ -797,10 +1130,11 @@ export async function pickDateEl(id, y, m, d) {
   function headings() {
     const out = [];
     for (const n of document.querySelectorAll('h1,h2,h3,h4,h5,div,span,button,caption,th,[aria-live]')) {
-      if (n.children.length > 1) continue;
+      if (n.children.length > 6) continue;
       const t = (n.textContent || '').trim();
       if (t.length < 5 || t.length > 40 || !shown(n)) continue;
-      const mo = monthOf(t); const yy = yearOf(t);
+      const combined = n.children.length >= 2 ? [...n.children].map((c) => (c.textContent || '').trim()).join(' ') : t;
+      const mo = monthOf(combined); const yy = yearOf(combined);
       if (mo >= 0 && yy) out.push({ n, m: mo, y: yy });
     }
     return out;
@@ -846,9 +1180,17 @@ export async function pickDateEl(id, y, m, d) {
     const day = findDay();
     if (day) {
       if (off(day)) return { ok: false, error: `The calendar shows ${iso} but it is not selectable (past, sold out or outside the allowed range).` };
-      press(day);
+      press(day.querySelector?.('button,[role=button],[role=checkbox]') || day); // the handler sits on the button inside a day cell
       let v = '';
       for (let i = 0; i < 6 && !v; i++) { await sleep(200); v = el.value || (el.textContent || '').trim().slice(0, 40); }
+      const numbers = v.match(/^(\d{1,4})[/.\-](\d{1,2})[/.\-](\d{1,4})$/);
+      let matches = false;
+      if (numbers) {
+        const a = +numbers[1], b = +numbers[2], c = +numbers[3];
+        const us = /^en-US\b/i.test(document.documentElement.lang || navigator.language || '');
+        matches = numbers[1].length === 4 ? a === y && b === m + 1 && c === d : c === y && (us ? a === m + 1 && b === d : a === d && b === m + 1);
+      } else matches = yearOf(v) === y && monthOf(v) === m && dayRe.test(v);
+      if (!matches) return { ok: false, error: `The requested date is not confirmed in the field. Check the field before submitting.` };
       return { ok: true, value: v, steps };
     }
     const seen = monthsOnScreen();
@@ -862,7 +1204,13 @@ export async function pickDateEl(id, y, m, d) {
     const b = arrow(dir);
     if (!b) return { ok: false, error: `Found no ${dir > 0 ? 'next' : 'previous'}-month button in the calendar. Look at the page and step it yourself.` };
     press(b);
-    await sleep(250);
+    let changed = false;
+    for (let i = 0; i < 12; i++) {
+      await sleep(150);
+      const now = monthsOnScreen();
+      if (now.length && now.join(',') !== seen.join(',')) { changed = true; break; }
+    }
+    if (!changed) return { ok: false, error: 'The calendar month did not visibly change after clicking its arrow; check the calendar before continuing.' };
   }
   return { ok: false, error: `Stepped the calendar ${steps} months without reaching ${iso}.` };
 }

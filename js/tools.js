@@ -3,7 +3,7 @@
 
 import { getMemories, saveMemories, saveRoutine, getRoutines, deleteRoutine, getReads, addRead } from './storage.js';
 import { normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
-import { snapshotPage, describeEl, clickEl, findByLabel, findNextMonth, typeEl, pickDateEl, pressKeyEl, scrollEl, runInPage, drawMarks, armDialogs, takeDialogs, pointToEl, clearPoint, collectList, settleDom } from './page.js';
+import { snapshotPage, describeEl, clickEl, findByLabel, findField, readField, pickOption, setCount, dateLabelFor, panelInputs, typeEl, pickDateEl, pressKeyEl, scrollEl, runInPage, drawMarks, armDialogs, takeDialogs, pointToEl, clearPoint, collectList, settleDom } from './page.js';
 import { SKILLS, getSkill, skillText } from './skills.js';
 import { BROWSER, INTERNAL_URL, browserName } from './compat.js';
 import { loadPdf, pdfReading, pdfFind, isPdfUrl, pdfPageImages } from './pdf.js';
@@ -2539,41 +2539,180 @@ const int = (description) => ({ type: 'integer', description });
 const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 
 const TAB_ID = int("Tab id (omit, or 0, for the user's current tab).");
-// The id of the visible control with this name or text, for clicks that name something instead of
-// using an id. A date that is not on the opened calendar yet: steps to the following months until it shows.
-// Some date pickers shut when their month arrow gets a script click but stay open for a real mouse
-// click: use the mouse when the debugger is allowed, the script click otherwise.
-async function stepClick(tabId, ctx, id) {
-  if (ctx?.computer) {
-    try {
-      const tab = await controlTab(tabId, ctx);
-      const c = await injectAt(tab.id, 0, centerOfId, [id, true]);
-      if (c) {
-        await mouse(tab.id, 'mouseMoved', c.x, c.y);
-        await mouse(tab.id, 'mousePressed', c.x, c.y, { button: 'left', buttons: 1, clickCount: 1 });
-        await mouse(tab.id, 'mouseReleased', c.x, c.y, { button: 'left', buttons: 0, clickCount: 1 });
-        return;
-      }
-    } catch {}
-  }
-  await injectAt(tabId, 0, clickEl, [id]);
+// Fills ONE form field by the name a person would give it, whatever kind of control it is: a text box
+// (types, then takes the matching suggestion if a list opens), a <select>, a checkbox or radio, a
+// date field or calendar (YYYY-MM-DD, or two dates for a range), a counter panel ("2 adults, 1
+// child") or a custom dropdown (opens it, picks the item). Returns one line saying what the field
+// shows afterwards, so the model checks the result instead of looking at the page again.
+async function clickPicked(tabId, id) {
+  const r = await injectAt(tabId, 0, clickEl, [id]);
+  if (!r?.ok) throw new Error(r?.error || 'failed');
+  await sleep(150);
 }
+async function fillField(tabId, ctx, field, value) {
+  const text = String(value ?? '').trim();
+  const dates = (text.match(/\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}/g) || []).map(parseDateText).filter(Boolean);
+  const onlyDates = dates.length && !text.replace(/\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}/g, '').replace(/\b(to|a|al|hasta|and|y)\b/gi, '').replace(/[\s,;–—/>→-]/g, '');
+  // "2 adults, 1 child" / "adultos 2" / "2": counts for a counter panel.
+  const counts = [];
+  if (!dates.length) {
+    for (const part of text.split(/,|;|\by\b|\band\b|&|\+/i)) {
+      const m = /^\s*(\d{1,2})\s*([^\d]*?)\s*$/.exec(part) || /^\s*([^\d]*?)\s*[:x=]?\s*(\d{1,2})\s*$/.exec(part);
+      if (!m) { counts.length = 0; break; }
+      const [n, w] = /^\d/.test(part.trim()) ? [+m[1], m[2]] : [+m[2], m[1]];
+      counts.push([n, w.trim()]);
+    }
+  }
+  const readBack = async (id) => {
+    await sleep(150);
+    const v = await injectAt(tabId, 0, readField, [id]);
+    return v ? ` (field shows “${v}”)` : '';
+  };
+  const f = await injectAt(tabId, 0, findField, [field, /^(true|false|yes|no|on|off|si|sí)$/i.test(text) ? 'bool' : 'other']);
+  if (!f?.ok) {
+    // A counter row ("Adults") is not a control until its panel is open: set it if one is showing.
+    if (counts.length === 1 && !counts[0][1]) {
+      const c = await injectAt(tabId, 0, setCount, [field, counts[0][0]]);
+      if (c?.ok) return `${field}: set to ${c.count}`;
+    }
+    throw new Error(f?.error || `no field named “${field}”`);
+  }
+  const done = async (what) => {
+    await settle(tabId, 250, 1800);
+    return `${field}: ${what}${await readBack(f.id)}`;
+  };
+  if (f.kind === 'select') {
+    const r = await injectAt(tabId, 0, typeEl, [f.id, text, false, false]);
+    if (!r?.ok) throw new Error(r?.error || 'failed');
+    return done(`chose “${r.chose}”`);
+  }
+  if (f.kind === 'check') {
+    const on = !/^(false|no|off|0|unchecked|uncheck|desmarc\w*)$/i.test(text);
+    if (f.checked === on) return `${field}: already ${on ? 'on' : 'off'}`;
+    const r = await injectAt(tabId, 0, clickEl, [f.id]);
+    if (!r?.ok) throw new Error(r?.error || 'failed');
+    return done(on ? 'selected' : 'cleared');
+  }
+  if (f.kind === 'text') {
+    let v = text;
+    // A date typed into a day/month/year-masked box goes in the order the box asks for.
+    if (dates.length === 1 && onlyDates && f.type !== 'date') {
+      const [y, m, d] = dates[0];
+      const p = (n) => String(n).padStart(2, '0');
+      if (/dd|d\/m|d-m|d\.m|d[ií]a/i.test(f.placeholder)) v = `${p(d)}/${p(m + 1)}/${y}`;
+      else if (/mm\/dd|m\/d/i.test(f.placeholder)) v = `${p(m + 1)}/${p(d)}/${y}`;
+      else v = `${y}-${p(m + 1)}-${p(d)}`;
+    }
+    const r = await injectAt(tabId, 0, typeEl, [f.id, v, false, false]);
+    if (!r?.ok) throw new Error(r?.error || 'failed');
+    // A place or search box lists suggestions as you type: take the one that matches.
+    if (f.tag !== 'textarea' && !dates.length && !/^(number|email|tel|date|time|month|week|datetime-local)$/.test(f.type) && /[\p{L}]/u.test(v)) {
+      const p = await injectAt(tabId, 0, pickOption, [f.id, v, f.ac ? 2400 : 600]);
+      if (p?.ok) { await clickPicked(tabId, p.id); return done(`typed “${v}” and chose “${p.chose}”`); }
+      if (p?.options?.length) return done(`typed “${v}”; the suggestions are ${p.options.map((o) => `“${o}”`).join(', ')}: none matched, so the text stays as typed`);
+    }
+    return done(`typed “${v}”`);
+  }
+  // A button-like or read-only field.
+  // Dates: write each in the calendar's own way of naming its days and click it (the calendar moves
+  // to the month by itself); a calendar that names days only by number is picked from its grid.
+  if (dates.length && onlyDates) {
+    let last = '';
+    const open = async () => {
+      const o = await injectAt(tabId, 0, clickEl, [f.id]);
+      if (!o?.ok) throw new Error(o?.error || 'failed');
+      await sleep(200);
+      await settle(tabId, 250, 1800);
+    };
+    // Always press this field first: the calendar of another field (departure) may still be showing,
+    // and a day clicked there would go to that field.
+    await open();
+    for (const dt of dates.slice(0, 2)) {
+      let ok = false;
+      let nm = await injectAt(tabId, 0, dateLabelFor, [...dt]);
+      // The press closed a calendar that was already open: open it again.
+      if (!nm) { await open(); nm = await injectAt(tabId, 0, dateLabelFor, [...dt]); }
+      if (nm) { try { await clickPicked(tabId, await idByLabel(tabId, ctx, nm.label)); ok = true; } catch {} }
+      if (!ok) {
+        const p = await injectAt(tabId, 0, pickDateEl, [f.id, ...dt]);
+        if (!p?.ok) throw new Error(p?.error || 'could not pick the date');
+        last = p.value;
+      }
+      await settle(tabId, 200, 1500);
+    }
+    const shownDates = dates.slice(0, 2).map((d) => `${d[0]}-${String(d[1] + 1).padStart(2, '0')}-${String(d[2]).padStart(2, '0')}`).join(' and ');
+    // Say so when the field does not show the day that was asked for: a pick that did not take is not "done".
+    let shown = last;
+    if (!shown) { await sleep(300); shown = (await injectAt(tabId, 0, readField, [f.id])) || ''; }
+    const days = dates.slice(0, 2).map((d) => d[2]);
+    if (shown && /\d/.test(shown) && ![days[0]].every((d) => new RegExp(`(?:^|\\D)0?${d}(?!\\d)`).test(shown))) {
+      throw new Error(`${field} shows “${shown}” after picking ${shownDates}: the date did not take. Look at the calendar (screenshot) and pick it by hand.`);
+    }
+    return `${field}: picked ${shownDates}${shown ? ` (field shows “${shown}”)` : ''}`;
+  }
+  let countErr = '';
+  // A lone number ("2") for a field that is itself a stepper: press its plus or minus.
+  if (counts.length === 1 && !counts[0][1]) {
+    const c = await injectAt(tabId, 0, setCount, [field, counts[0][0], f.id]);
+    if (c?.ok) return `${field}: set to ${c.count}`;
+    countErr = c?.error || '';
+  }
+  const press = async () => {
+    const open = await injectAt(tabId, 0, clickEl, [f.id]);
+    if (!open?.ok) throw new Error(open?.error || 'failed');
+    await sleep(150);
+    await settle(tabId, 250, 1800);
+  };
+  if (counts.length && counts.every(([, w]) => w)) {
+    await press();
+    const out = [];
+    for (const [n, w] of counts) {
+      const c = await injectAt(tabId, 0, setCount, [w, n]);
+      if (!c?.ok) throw new Error(c?.error || 'failed');
+      out.push(`${w} ${c.count}`);
+    }
+    return `${field}: ${out.join(', ')}${await readBack(f.id)}`;
+  }
+  // Open it and pick the item. A list that did not open (or a click that closed a list the page had
+  // already opened) gets one more press, then one more.
+  let p = null;
+  await injectAt(tabId, 0, panelInputs, [true]);
+  for (let tries = 0; tries < 3 && !p?.ok; tries++) {
+    await press();
+    // The counter may only exist once the field is open (a popover with minus and plus).
+    if (counts.length === 1 && !counts[0][1]) {
+      const c = await injectAt(tabId, 0, setCount, [field, counts[0][0], f.id]);
+      if (c?.ok) return `${field}: set to ${c.count}${await readBack(f.id)}`;
+      countErr = c?.error || '';
+    }
+    p = await injectAt(tabId, 0, pickOption, [f.id, text, tries ? 1500 : 1000]);
+  }
+  // A route field ("Colonia - Buenos Aires") that opened a from box and a to box: fill them in turn.
+  if (!p?.ok) {
+    const parts = text.split(/\s+(?:-|–|—|>|→|to|a|hasta)\s+/i).map((s) => s.trim()).filter(Boolean);
+    const box = parts.length >= 2 ? await injectAt(tabId, 0, panelInputs, [false]) : null;
+    if (box?.ids?.length) {
+      const out = [];
+      for (let i = 0; i < Math.min(parts.length, box.ids.length); i++) {
+        const r = await injectAt(tabId, 0, typeEl, [box.ids[i], parts[i], false, false]);
+        if (!r?.ok) throw new Error(r?.error || 'failed');
+        const q = await injectAt(tabId, 0, pickOption, [box.ids[i], parts[i], 2000]);
+        if (!q?.ok) throw new Error(`“${parts[i]}” (part ${i + 1} of the route) is not among the suggestions${q?.options?.length ? `: ${q.options.map((o) => `“${o}”`).join(', ')}` : ''}`);
+        await clickPicked(tabId, q.id);
+        out.push(q.chose);
+        await settle(tabId, 250, 1500);
+      }
+      return `${field}: ${out.join(' → ')}${await readBack(f.id)}`;
+    }
+  }
+  if (!p?.ok) throw new Error(`${countErr ?`${countErr}; and ` : ''}“${text}” is not in the list that opened${p?.options?.length ? `. It offers: ${p.options.map((o) => `“${o}”`).join(', ')}` : ' (no list appeared; use get_page_elements to see what the field opened)'}`);
+  await clickPicked(tabId, p.id);
+  return done(`chose “${p.chose}”`);
+}
+// Resolve a visible control without guessing or advancing the page.
 async function idByLabel(tabId, ctx, label, log = []) {
   let f = await injectAt(tabId, 0, findByLabel, [label]);
-  let moved = 0;
-  for (let m = 0; !f?.ok && m < 14 && /[0-9]/.test(label); m++) {
-    const nx = await injectAt(tabId, 0, findNextMonth);
-    if (!nx?.ok) { if (!m) throw new Error(`nothing visible is named “${label}” and no next-month button is showing: open the date field first`); break; }
-    await stepClick(tabId, ctx, nx.id);
-    moved++;
-    // The new month draws a moment after the click: wait for the page to go quiet, then look again.
-    await sleep(150);
-    await settle(tabId, 300, 2500);
-    f = await injectAt(tabId, 0, findByLabel, [label]);
-    if (!f?.ok) { await sleep(500); f = await injectAt(tabId, 0, findByLabel, [label]); }
-    if (f?.ok) log.push(`(moved the calendar ${m + 1} month${m ? 's' : ''} forward)`);
-  }
-  if (!f?.ok) throw new Error(`${f?.error || `nothing named “${label}”`}${moved ? ` (moved the calendar ${moved} month${moved > 1 ? 's' : ''} forward, then the next-month button was gone: the calendar may have closed)` : ''}`);
+  if (!f?.ok) throw new Error(`${f?.error || `nothing visible is named “${label}”`}. For a date, use type_text with YYYY-MM-DD on the date field; check the field before submitting.`);
   return f.id;
 }
 // A date picker that just opened lists only the days of the month it shows. Say so at that moment, so
@@ -2583,10 +2722,11 @@ function calendarTip(text) {
   const days = String(text).match(/"[0-9]{1,2} [^\W\d_]+\.? [0-9]{4}"/gu) || [];
   if (days.length < 20 || !/(next month|mes siguiente|siguiente mes|pr[oó]ximo mes)/i.test(text)) return '';
   const last = days[days.length - 1].replace(/"/g, '');
-  return `\n[A calendar is open: it lists days only up to “${last}”. Click the wanted day by its name, written like the listed ones (e.g. label="${last.replace(/^[0-9]+/, '15')}"): it moves the calendar to that month by itself. Do not click the date field again: that closes the calendar.]`;
+  return `\n[A calendar is open: it lists days only up to “${last}”. Use type_text on the date field with YYYY-MM-DD and check its displayed value before submitting.]`;
 }
 const EL_ID = str('Element id from get_page_elements, e.g. "12", or "f3:7" for an element inside a frame.');
 const DECLINED = 'The user did not approve this. Do not retry it; ask them how to proceed.';
+const savedFiles = new Map(); // name -> text saved earlier by Rold: a re-save of the same name replaces it instead of piling up "x (1).csv" copies
 const MIME = {
   csv: 'text/csv', tsv: 'text/tab-separated-values', md: 'text/markdown', json: 'application/json', html: 'text/html', htm: 'text/html',
   txt: 'text/plain', ics: 'text/calendar', xml: 'application/xml', svg: 'image/svg+xml', yaml: 'text/yaml', yml: 'text/yaml', js: 'text/javascript', css: 'text/css',
@@ -3186,7 +3326,10 @@ export const TOOLS = [
       if (v.error) return { content: v.error, isError: true };
       const type = await inject(tab.id, readPageType).catch(() => '');
       const warning = type === 'unavailable' || type === 'security' ? `\n${readBarrierResult(tab.url, type).content}` : '';
-      return { content: `Tab id=${tab.id} | ${v.title} | ${v.url}${warning}\n${v.text}`, detail: `${v.count} elements`, url: v.url };
+      // A form with several fields: say there is a one-call way, at the moment the model would start clicking.
+      const nFields = (v.text.match(/^\s*\[[^\]]+\] (?:textbox|combobox|searchbox|spinbutton|radio|checkbox|select|input)\b|\((?:collapsed|expanded)\)/gm) || []).length;
+      const tip = nFields >= 4 && !selector ? '\n[This page has a form: fill_form fills all its fields by name (and presses the search button) in one call: no ids, no clicking field by field.]' : '';
+      return { content: `Tab id=${tab.id} | ${v.title} | ${v.url}${warning}${tip}\n${v.text}`, detail: `${v.count} elements`, url: v.url };
     },
   },
   {
@@ -3227,7 +3370,7 @@ export const TOOLS = [
     name: 'click_element',
     kind: 'click',
     browserControl: true,
-    description: 'Click an element by its id from get_page_elements, or by its visible name (label) when it has no id yet. A label with a date, like "15 enero 2027", moves an opened calendar forward to that month first. Returns what changed on the page afterwards. Set consequential=true for clicks that send, post, pay, buy, delete or submit.',
+    description: 'Click an element by its id from get_page_elements, or by its visible name (label) when it has no id yet. For a date, use type_text on the date field with YYYY-MM-DD. Returns what changed on the page afterwards. Set consequential=true for clicks that send, post, pay, buy, delete or submit.',
     parameters: obj({ tab_id: TAB_ID, element_id: str('Element id from get_page_elements. Leave empty when giving a label.'), label: str('Visible name or text of the element, when it has no id yet.'), consequential: CONSEQUENTIAL, ...DIALOG }, []),
     label: (a) => a.label ? `Clicking “${a.label}”` : `Clicking element ${a.element_id}`,
     async run(args, ctx) {
@@ -3361,6 +3504,34 @@ export const TOOLS = [
     },
   },
   {
+    name: 'fill_form',
+    kind: 'click',
+    browserControl: true,
+    description:
+      'Fill a whole form (a search for trips, stays, flights, rentals; a filter panel) in ONE call, by field name: no element ids, no get_page_elements first. Each field is {field, value}: field is what a person would call it ("Origin", "Destino", "Check-in", "Adults"); value is the text for a box (a place box takes the matching suggestion by itself), the option for a dropdown or select, true/false for a checkbox or radio, dates as YYYY-MM-DD (two dates for a range field: "2027-01-15 2027-01-20"), or counts for a passenger/guest panel ("2 adultos, 1 menor"). Fields are filled in order. submit is the button to press at the end ("Buscar"). Returns what each field shows afterwards. Stops at the first field that fails and lists what is available.',
+    parameters: obj(
+      {
+        tab_id: TAB_ID,
+        fields: {
+          type: 'array',
+          description: 'Fields in order (up to 15).',
+          items: obj({ field: str('The field name as shown on the page.'), value: str('The value to set.') }, ['field', 'value']),
+        },
+        submit: str('Optional: the name of the button to press after the last field, e.g. "Buscar". Leave out to check the fields first.'),
+        consequential: CONSEQUENTIAL,
+      },
+      ['fields'],
+    ),
+    label: (a) => `Filling ${(a.fields || []).length} fields`,
+    async run({ tab_id, fields, submit, consequential }, ctx) {
+      const list = (Array.isArray(fields) ? fields : []).filter((f) => f && f.field).slice(0, 15);
+      if (!list.length) return { content: 'No fields given.', isError: true };
+      const actions = list.map((f) => ({ action: 'fill', label: String(f.field), text: String(f.value ?? '') }));
+      if (submit) actions.push({ action: 'click', label: String(submit) });
+      return TOOLS.find((t) => t.name === 'batch_actions').run({ tab_id, actions, consequential }, ctx);
+    },
+  },
+  {
     name: 'batch_actions',
     kind: 'click',
     browserControl: true,
@@ -3374,9 +3545,9 @@ export const TOOLS = [
           description: 'Steps in order (up to 20).',
           items: obj(
             {
-              action: { type: 'string', enum: ['click', 'type', 'key', 'scroll', 'wait', 'navigate'] },
+              action: { type: 'string', enum: ['click', 'type', 'key', 'scroll', 'wait', 'navigate', 'fill'] },
               element_id: str('For click, type, and optionally key or scroll.'),
-              label: str('For click when the element has no id yet: its visible name or text, e.g. "Montevideo" or "15 enero 2027".'),
+              label: str('For click when the element has no id yet: its visible name or text, e.g. "Montevideo" or "15 enero 2027". For fill: the field name.'),
               text: str('For type: the text (for a <select>, the option).'),
               append: { type: 'boolean', description: 'For type: add instead of replace.' },
               submit: { type: 'boolean', description: 'For type: press Enter / submit after typing.' },
@@ -3397,7 +3568,7 @@ export const TOOLS = [
       const tab = await targetTab(tab_id);
       const steps = (Array.isArray(actions) ? actions : []).slice(0, 20);
       if (!steps.length) return { content: 'No actions given.', isError: true };
-      if (steps.some((s) => s?.action === 'type')) keepTab(ctx, tab);
+      if (steps.some((s) => s?.action === 'type' || s?.action === 'fill')) keepTab(ctx, tab);
       const crucialStep = (s, d) =>
         s.action === 'click' ? crucialClick(d)
         : s.action === 'type' ? !!s.submit && !d.search
@@ -3437,6 +3608,11 @@ export const TOOLS = [
         if (ctx.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         const n = `${i + 1}.`;
         try {
+          if (s.action === 'fill') {
+            if (!s.label) throw new Error('fill needs label (the field name) and text (its value)');
+            log.push(`${n} ${await fillField(tab.id, ctx, String(s.label), s.text ?? '')}`);
+            continue;
+          }
           if (s.action === 'click' && (s.element_id == null || s.element_id === '') && s.label) {
             s.element_id = await idByLabel(tab.id, ctx, String(s.label), log);
           }
@@ -4195,7 +4371,7 @@ export const TOOLS = [
     kind: 'file',
     available: () => !!chrome.downloads,
     description:
-      "Save content you produced as a file in the user's Downloads folder (in a Rold subfolder): CSV for spreadsheets, Markdown, JSON, HTML, TXT, ICS calendar files, and so on. Use it when the user wants a file or an export, or the output is too long to read in chat.",
+      "Save content you produced as a file in the user's Downloads folder (in a Rold subfolder): CSV for spreadsheets, Markdown, JSON, HTML, TXT, ICS calendar files, and so on. Use it when the user wants a file or an export, or the output is too long to read in chat. Save once, after you have read the data: values must come from the pages you read, never from memory.",
     parameters: obj({ filename: str('File name with extension, e.g. prices.csv.'), content: str('The full file content.') }, ['filename', 'content']),
     label: (a) => `Saving ${String(a.filename || 'a file').slice(0, 60)}`,
     async run({ filename, content }) {
@@ -4203,11 +4379,14 @@ export const TOOLS = [
       const ext = (name.match(/\.([a-z0-9]+)$/i)?.[1] || 'txt').toLowerCase();
       const mime = MIME[ext] || 'text/plain';
       const text = String(content ?? '');
+      const before = savedFiles.get(name);
+      if (before === text) return { content: `Already saved as Downloads/Rold/${name} with this exact content. Do not save it again.`, detail: name };
       const blob = new Blob([ext === 'csv' ? '﻿' + text : text], { type: `${mime};charset=utf-8` });
       const url = URL.createObjectURL(blob);
       try {
-        const id = await chrome.downloads.download({ url, filename: `Rold/${name}`, conflictAction: 'uniquify', saveAs: false });
-        return { content: `Saved as Downloads/Rold/${name} (${blob.size.toLocaleString()} bytes, download id ${id}).`, detail: name };
+        const id = await chrome.downloads.download({ url, filename: `Rold/${name}`, conflictAction: before === undefined ? 'uniquify' : 'overwrite', saveAs: false });
+        savedFiles.set(name, text);
+        return { content: `Saved as Downloads/Rold/${name} (${blob.size.toLocaleString()} bytes, download id ${id}). Tell the user the file is in their Downloads/Rold folder; do not write a link to it.`, detail: name };
       } finally {
         setTimeout(() => URL.revokeObjectURL(url), 60000);
       }

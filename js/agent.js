@@ -9,6 +9,7 @@ import { BROWSER, CAN_RUN_VISUALS } from './compat.js';
 import { userPlace } from './place.js';
 
 const MAX_ITERATIONS = 100; // model turns per task
+const HELPER_MS = 100000; // after this a helper wraps up with what it has
 const HELPER_ITERATIONS = 25; // turns per helper agent (delegate)
 const BUDGET_WARN = 10; // start warning when this many turns are left
 
@@ -37,7 +38,8 @@ function timeNote(ctx) {
     ? `[Time: the user has been waiting ${min} minutes. If you are researching and already have enough for a useful answer, answer now and say what you didn't get to check. If you are partway through doing something on a page, carry on.]`
     : `[Time: the user has been waiting ${min} minutes. Unless you are partway through an action on a page, answer now with what you have, and say what is left and how to continue.]`;
 }
-const isLastTurn = (i, max, ctx) => i === max - 1 || ctx.quickReadDone;
+// Helpers also stop researching once their time is up, so one slow helper can't hold the answer back.
+const isLastTurn = (i, max, ctx) => i === max - 1 || ctx.quickReadDone || (ctx.deadline && Date.now() > ctx.deadline);
 const OUT_OF_STEPS = '_(I ran out of steps before writing an answer. Ask me to continue and I will pick up from here.)_';
 const ZEN = 'https://opencode.ai/inference';
 const ZEN_GO = 'https://opencode.ai/inference/go';
@@ -257,6 +259,8 @@ const dataUrl = (img) => `data:${img.mediaType};base64,${img.data}`;
 const resultImages = (r) => r.images || (r.image ? [r.image] : []);
 
 // The ChatGPT backend only streams. Keep the output items in case the final event leaves them out.
+const STALLED = 'The model stopped responding.';
+const STREAM_IDLE_MS = 90000;
 async function readSse(stream, onEvent) {
   let final = null;
   let failure = '';
@@ -273,8 +277,15 @@ async function readSse(stream, onEvent) {
     else if (ev.type === 'response.failed' || ev.type === 'error') failure = ev.response?.error?.message || ev.error?.message || ev.message || failure;
   };
   let pending = '';
-  for await (const chunk of stream.pipeThrough(new TextDecoderStream())) {
-    const lines = (pending + chunk).split('\n');
+  // A request that goes quiet (no bytes at all) would otherwise hang the whole chat for minutes.
+  const reader = stream.pipeThrough(new TextDecoderStream()).getReader();
+  for (;;) {
+    let timer;
+    const quiet = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(STALLED)), STREAM_IDLE_MS); });
+    let step;
+    try { step = await Promise.race([reader.read(), quiet]); } catch (e) { reader.cancel().catch(() => {}); throw e; } finally { clearTimeout(timer); }
+    if (step.done) break;
+    const lines = (pending + step.value).split('\n');
     pending = lines.pop();
     lines.forEach(lineEvent);
   }
@@ -292,7 +303,13 @@ async function postJSON(url, headers, body, signal, opts = {}) {
       body: JSON.stringify(body),
       signal,
     });
-    if (res.ok && opts.sse) return readSse(res.body, opts.onEvent);
+    if (res.ok && opts.sse) {
+      try { return await readSse(res.body, opts.onEvent); } catch (e) {
+        // Nothing came back for a while: ask again once instead of waiting for ever.
+        if (e.message === STALLED && attempt < 1) continue;
+        throw e;
+      }
+    }
     const text = await res.text();
     let data = null;
     try { data = JSON.parse(text); } catch {}
@@ -483,7 +500,7 @@ Current date: ${nowText()}.${placeText()}${instructionsSection(instructions)}`;
   const version = chrome.runtime.getManifest().version;
   const acts = `
 - Tabs you open go into your "Rold" tab group, in the background unless the user wants to watch. Act on the user's other tabs only when the task is about them.
-- Pages: get_page_elements lists headings, areas and controls with ids and state. Act with click_element, type_text, press_key and scroll_page; each reports what changed, so look again only when the page changed a lot. Do several known steps in one batch_actions call. Search forms (trips, stays, availability): fill the site's own form instead of guessing a URL, the whole form in one batch_actions call: type the place and click the suggestion by its visible name (label); for a date type_text YYYY-MM-DD (calendar-only fields are picked for you) or click the day by label, e.g. "15 enero 2027" steps the calendar to that month. Check what each field shows, submit, and quote the fares on the results list; stop there: never click a fare, class or Select/Choose button (a round trip lists return fares only after the outbound one is chosen: give the outbound fares and say so), never enter traveler data or pay.
+- Pages: get_page_elements lists headings, areas and controls with ids and state. Act with click_element, type_text, press_key and scroll_page; each reports what changed, so look again only when the page changed a lot. Do several known steps in one batch_actions call. Search forms (trips, stays, availability): fill the site's own form instead of guessing a URL, the whole form with ONE fill_form call (fields by name, no ids: places pick their suggestion, dates as YYYY-MM-DD, counts like "2 adultos", plus submit); if it fails it lists the fields and options. Check what each field shows (verify every requested date in the fields before claiming no results), then quote the fares on the results list; stop there: never click a fare, class or Select/Choose button (a round trip lists return fares only after the outbound one is chosen: give the outbound fares and say so), never enter traveler data or pay.
 - Prefer direct URLs (search results, filtered lists, compose links) over click paths. run_js pulls data out in bulk or drives pages that ignore normal clicks (consequential=true if it changes anything). It is not for finding your way around: look with get_page_elements, read_tab find${computer ? ' or a screenshot' : ''} first, and switch to them after one script comes back empty.
 - Code editors (Monaco, CodeMirror) add indentation and closing brackets as you type: select all and type the code without leading spaces, then read the editor back to check it.${
     computer
@@ -536,7 +553,7 @@ Current date: ${nowText()}.${placeText()}${instructionsSection(instructions)}`;
 - Never do arithmetic over more than a few numbers in your head: compute totals, averages and counts ${acting ? "with run_js" : "step by step in writing"} (or use the figure the page shows).
 - [User follow-up] messages arrive mid-task: adjust right away. Earlier turns may start with a [Tool log] recorded by the app (never write one yourself). On long tasks old tool results may be cleared; re-run a tool if you need one again.
 - You have about ${maxIter} turns. Plan the shortest path and answer once you have what the user asked for.
-- For shopping, search locally, then call read_urls to check 2–4 promising offer pages together. Do not call an offer the cheapest unless its price is on a page you read; search snippets alone do not verify price or availability. Skip store homepages and closed stores. Compare full prices by condition and state payment and stock limits. If the seller page cannot be checked, label the offer unconfirmed. Link directly to the offers you recommend and stop once you have enough.
+- For shopping, search locally, then call read_urls to check 2–4 promising offer pages together. Do not call an offer the cheapest unless its price is on a page you read; search snippets alone do not verify price or availability. Skip store homepages and closed stores. Compare full prices by condition and state payment and stock limits. If the seller page cannot be checked, label the offer unconfirmed. Link directly to the offers you recommend and stop once you have enough. For a list or basket across stores, give each store's total and say which items are missing; don't ask for a delivery area unless the prices truly need it.
 - For fares and stays, search with the requested dates and travelers and quote only prices shown for that itinerary or stay (total, currency, conditions); a snippet or an undated "from" price is not a fare.
 - When asked what reviews or owners say, read 2-3 review pages or threads together with read_urls and attribute each claim to its page; if they are blocked, say so instead of presenting snippets as reviews.
 - Currency: give each price in the currency the source shows. Convert only when the user asks or when prices you compare are in different currencies; then state the rate once instead of converting every figure, and convert the same offers rather than switching to another market.
@@ -1099,7 +1116,7 @@ async function runHelpers({ tasks, route, settings, ui, ctx, signal, loop, useHi
     const subCtx = {
       ...ctx, sub: true, headless: true, permission: 'read', computer: false,
       ask: null, delegate: null, confirm: async () => false,
-      takeSteer: () => [], recentCalls: [], skillsSeen: new Set(),
+      takeSteer: () => [], recentCalls: [], skillsSeen: new Set(), deadline: Date.now() + HELPER_MS,
     };
     try {
       const out = await loop({
