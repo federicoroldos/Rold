@@ -3,7 +3,7 @@
 
 import { getMemories, saveMemories, saveRoutine, getRoutines, deleteRoutine, getReads, addRead } from './storage.js';
 import { normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
-import { snapshotPage, describeEl, clickEl, findByLabel, findField, readField, pickOption, setCount, dateLabelFor, panelInputs, typeEl, pickDateEl, pressKeyEl, scrollEl, runInPage, drawMarks, armDialogs, takeDialogs, pointToEl, clearPoint, collectList, settleDom } from './page.js';
+import { snapshotPage, describeEl, clickEl, findByLabel, findField, readField, findNextMonth, pickOption, setCount, dateLabelFor, panelInputs, typeEl, pickDateEl, pressKeyEl, scrollEl, runInPage, drawMarks, armDialogs, takeDialogs, pointToEl, clearPoint, collectList, settleDom } from './page.js';
 import { SKILLS, getSkill, skillText } from './skills.js';
 import { BROWSER, INTERNAL_URL, browserName } from './compat.js';
 import { loadPdf, pdfReading, pdfFind, isPdfUrl, pdfPageImages } from './pdf.js';
@@ -2539,6 +2539,24 @@ const int = (description) => ({ type: 'integer', description });
 const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 
 const TAB_ID = int("Tab id (omit, or 0, for the user's current tab).");
+// Some date pickers shut or ignore a month arrow that gets a script click but work with a real mouse
+// click: use the mouse when the debugger is allowed, the script click otherwise.
+async function stepClick(tabId, ctx, id) {
+  if (ctx?.computer) {
+    try {
+      const tab = await controlTab(tabId, ctx);
+      const c = await injectAt(tab.id, 0, centerOfId, [id, true]);
+      if (c) {
+        await mouse(tab.id, 'mouseMoved', c.x, c.y);
+        await mouse(tab.id, 'mousePressed', c.x, c.y, { button: 'left', buttons: 1, clickCount: 1 });
+        await mouse(tab.id, 'mouseReleased', c.x, c.y, { button: 'left', buttons: 0, clickCount: 1 });
+        return true;
+      }
+    } catch {}
+  }
+  const r = await injectAt(tabId, 0, clickEl, [id]);
+  return !!r?.ok;
+}
 // Fills ONE form field by the name a person would give it, whatever kind of control it is: a text box
 // (types, then takes the matching suggestion if a list opens), a <select>, a checkbox or radio, a
 // date field or calendar (YYYY-MM-DD, or two dates for a range), a counter panel ("2 adults, 1
@@ -2634,7 +2652,14 @@ async function fillField(tabId, ctx, field, value) {
       if (!nm) { await open(); nm = await injectAt(tabId, 0, dateLabelFor, [...dt]); }
       if (nm) { try { await clickPicked(tabId, await idByLabel(tabId, ctx, nm.label)); ok = true; } catch {} }
       if (!ok) {
-        const p = await injectAt(tabId, 0, pickDateEl, [f.id, ...dt]);
+        let p = await injectAt(tabId, 0, pickDateEl, [f.id, ...dt]);
+        // The month arrow ignored the script click: press it like a person (real mouse) and go on.
+        for (let n = 0; n < 14 && !p?.ok && /did not visibly change/.test(p?.error || ''); n++) {
+          const nx = p.arrow ? { ok: true, id: p.arrow } : await injectAt(tabId, 0, findNextMonth);
+          if (!nx?.ok || !(await stepClick(tabId, ctx, nx.id))) break;
+          await settle(tabId, 300, 2000);
+          p = await injectAt(tabId, 0, pickDateEl, [f.id, ...dt]);
+        }
         if (!p?.ok) throw new Error(p?.error || 'could not pick the date');
         last = p.value;
       }

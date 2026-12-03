@@ -1181,16 +1181,26 @@ export async function pickDateEl(id, y, m, d) {
     if (day) {
       if (off(day)) return { ok: false, error: `The calendar shows ${iso} but it is not selectable (past, sold out or outside the allowed range).` };
       press(day.querySelector?.('button,[role=button],[role=checkbox]') || day); // the handler sits on the button inside a day cell
+      // The field may update a moment after the click (or show both dates of a range): look again
+      // for up to two seconds before saying it does not hold the day.
       let v = '';
-      for (let i = 0; i < 6 && !v; i++) { await sleep(200); v = el.value || (el.textContent || '').trim().slice(0, 40); }
-      const numbers = v.match(/^(\d{1,4})[/.\-](\d{1,2})[/.\-](\d{1,4})$/);
       let matches = false;
-      if (numbers) {
-        const a = +numbers[1], b = +numbers[2], c = +numbers[3];
-        const us = /^en-US\b/i.test(document.documentElement.lang || navigator.language || '');
-        matches = numbers[1].length === 4 ? a === y && b === m + 1 && c === d : c === y && (us ? a === m + 1 && b === d : a === d && b === m + 1);
-      } else matches = yearOf(v) === y && monthOf(v) === m && dayRe.test(v);
-      if (!matches) return { ok: false, error: `The requested date is not confirmed in the field. Check the field before submitting.` };
+      for (let i = 0; i < 9 && !matches; i++) {
+        await sleep(i ? 250 : 200);
+        // The page may redraw the field after the pick: look it up again.
+        if (!el.isConnected) el = document.querySelector(`[data-rold-id="${id}"]`) || el;
+        v = el.value || (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+        if (!v) continue;
+        const numbers = v.match(/^(\d{1,4})[/.\-](\d{1,2})[/.\-](\d{1,4})$/);
+        if (numbers) {
+          const a = +numbers[1], b = +numbers[2], c = +numbers[3];
+          const us = /^en-US\b/i.test(document.documentElement.lang || navigator.language || '');
+          matches = numbers[1].length === 4 ? a === y && b === m + 1 && c === d : c === y && (us ? a === m + 1 && b === d : a === d && b === m + 1);
+        } else matches = dayRe.test(v) && (!yearOf(v) || yearOf(v) === y) && (monthOf(v) === m || (monthOf(v) < 0 && /[0-9]/.test(v)));
+      }
+      // A field that cannot be read at all is left to the caller's own check; one that shows a different date is an error.
+      // A caption with no date in it ("Ida") says nothing either way: only a different date is an error.
+      if (!matches && /[0-9]/.test(v)) return { ok: false, error: `The requested date is not confirmed: the field shows “${v}”. Look at it before submitting.` };
       return { ok: true, value: v, steps };
     }
     const seen = monthsOnScreen();
@@ -1203,6 +1213,12 @@ export async function pickDateEl(id, y, m, d) {
     }
     const b = arrow(dir);
     if (!b) return { ok: false, error: `Found no ${dir > 0 ? 'next' : 'previous'}-month button in the calendar. Look at the page and step it yourself.` };
+    // Give the arrow an id so the caller can press it with a real mouse if the script click is ignored.
+    const S = (window.__rold ||= { ids: new WeakMap(), els: new Map(), next: 1, prev: null });
+    let aid = S.ids.get(b);
+    if (!aid) { aid = String(S.next++); S.ids.set(b, aid); }
+    S.els.set(aid, new WeakRef(b));
+    b.setAttribute('data-rold-id', aid);
     press(b);
     let changed = false;
     for (let i = 0; i < 12; i++) {
@@ -1210,7 +1226,7 @@ export async function pickDateEl(id, y, m, d) {
       const now = monthsOnScreen();
       if (now.length && now.join(',') !== seen.join(',')) { changed = true; break; }
     }
-    if (!changed) return { ok: false, error: 'The calendar month did not visibly change after clicking its arrow; check the calendar before continuing.' };
+    if (!changed) return { ok: false, arrow: aid, error: 'The calendar month did not visibly change after clicking its arrow; check the calendar before continuing.' };
   }
   return { ok: false, error: `Stepped the calendar ${steps} months without reaching ${iso}.` };
 }
