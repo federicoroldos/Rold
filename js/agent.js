@@ -1524,6 +1524,12 @@ export async function claudeHello() {
 export const CLAUDE_MODELS = ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'];
 const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
+// Claude Code shows Rold's tools with the MCP server's prefix.
+const TOOL_NAMES = `
+
+## Tool names here
+Rold's tools are named mcp__rold__<name> in this app: when these instructions name a tool (read_url, open_tab, fill_form...), call mcp__rold__read_url, mcp__rold__open_tab, mcp__rold__fill_form and so on.`;
+
 const FILES_SECTION = `
 
 ## Files and terminal (this chat)
@@ -1582,7 +1588,7 @@ function claudeAdapter({ route, tools, system, history, userText, images, ui, ct
         port = claudePort();
         port.post({
           type: 'start', model: route.model, effort: route.effort || '', files: !!route.files, folder: route.folder || '',
-          nativeSearch: !!route.native, system: system + (route.files ? FILES_SECTION : ''),
+          nativeSearch: !!route.native, system: system + TOOL_NAMES + (route.files ? FILES_SECTION : ''),
           tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.parameters })),
         });
         port.post({ type: 'user', content: first });
@@ -1669,7 +1675,7 @@ function claudeAdapter({ route, tools, system, history, userText, images, ui, ct
     keep() {}, // Claude Code keeps its own conversation
     // Claude Code keeps every reply it wrote, so a hidden draft is described instead of removed.
     retry(note, hideDraft) {
-      notes.push(hideDraft ? `${note}\n(The user will not see your previous reply: write the complete answer again, without mentioning it.)` : note);
+      notes.push(hideDraft ? `${note}\n(The user never saw your previous reply. Write the complete answer as your first one: don't mention a previous answer, draft or correction.)` : note);
     },
     results(calls, rs, extra) {
       results = calls.map((c, k) => {
