@@ -1074,6 +1074,15 @@ ${pageText}` }];
       }
     }
 
+    // A latest-event answer without a year cannot establish that it is current.
+    if (!calls.length && !last && !ctx.latestRetried && /\b(?:latest|last|most recent|[uú]ltim[oa]s?|m[aá]s reciente)\b/i.test(userText) && !/\b(?:19|20)\d{2}\b/.test(text) && (nativeCalls || ctx.pageReads)) {
+      ctx.latestRetried = true;
+      timer?.finish(requestEnd, 0, nativeCalls);
+      preview?.clear();
+      input = [...input, ...replay(resp.output), { role: 'user', content: 'Verify the newest event against a dated source, link it and include its full date; if you cannot verify it, say so.' }];
+      continue;
+    }
+
     if (!calls.length || last) {
       timer?.finish(requestEnd, calls.length, nativeCalls, false, preview?.firstTextMs);
       if (resp.status === 'incomplete') text += '\n\n_(Response incomplete: ' + (resp.incomplete_details?.reason || 'unknown') + ')_';
