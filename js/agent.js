@@ -135,7 +135,7 @@ const ACTION = /\b(?:open|click|press|type|fill|send|email|reply|post|publish|su
 // Live quotes and scores: the figure must come from the page that publishes it, with its date.
 const LIVE_FIGURE = /\b(?:d[oó]lar(?:es)?|euros?|reales|pesos? (?:argentinos?|chilenos?)|cotizaci[oó]n(?:es)?|tipo de cambio|exchange rates?|bitcoin|btc|ethereum|eth|crypto|cripto\w*|stocks?|share price|nasdaq|s&p|acci[oó]n(?:es)? de|resultado|marcador|score|standings?|tabla de posiciones|posiciones)\b/i;
 // Current offer comparisons need page prices rather than search snippets.
-const OFFER_FIGURE = /\b(?:precios?|prices?|costos?|costs?|cu[aá]nto|cheapest|m[aá]s barat[oa]s?|presupuesto|budget|planes? (?:de |m[oó]vil|celular)|basket|canasta)\b/i;
+export const OFFER_FIGURE = /\b(?:precios?|prices?|costos?|costs?|cu[aá]nto|cheapest|m[aá]s barat[oa]s?|presupuesto|budget|plan(?:es)? (?:de |m[oó]vil|celular)|basket|canasta)\b/i;
 // Pages worth checking, without tracking parameters, one per page, at most `n`: the pages the
 // answer cites, then pages the search opened (they may be absent from the citations), and only
 // when there are none, the search results. Different hosts come first, so a comparison checks

@@ -1364,6 +1364,7 @@ function shopText(d, url) {
     if (it.tax && !sameTax) bits.push(it.tax);
     if (it.ad) bits.push('sponsored');
     bits.push(...it.notes);
+    if (it.context?.length) bits.push(`card details: ${it.context.join('; ')}`);
     return `${i + 1}. ${it.title} | ${bits.join(' | ')}\n   ${it.url}`;
   });
   return [
@@ -1922,6 +1923,8 @@ function shopListings(docArg, pageUrl) {
         title, url,
         ...offers,
         notes: notes.slice(0, 3),
+        // Preserve the card's terms and price periods when compacting the listing.
+        context: [...new Set(text.filter((line) => line.length <= 140 && /\b(?:refund\w*|cancel\w*|reembols\w*|devoluci[oó]n|nightly|per night|por noche|total|sign in|iniciar sesi[oó]n)\b/i.test(line)))].slice(0, 8),
         tax,
         ad,
         // A percent in nearly every row that isn't a discount is a market table ("+1.2% today").
@@ -2018,6 +2021,7 @@ function shopListings(docArg, pageUrl) {
       was: x.was ? show(x.was) : '',
       ship: x.ship ? show(x.ship) : '',
       notes: x.notes || [],
+      context: x.context || [],
       tax: x.tax || '',
       ad: !!x.ad,
     });

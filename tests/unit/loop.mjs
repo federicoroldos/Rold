@@ -19,7 +19,7 @@ const deep = () => new Proxy(function () {}, {
   apply: () => deep(),
 });
 globalThis.chrome = deep();
-const { runAgent } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
+const { runAgent, OFFER_FIGURE } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
 
 const MODELS = {
   anthropic: ['claude-sonnet-5-5', 'messages'],
@@ -58,6 +58,12 @@ const msgs = (b) => b.messages || b.input;
 const hasTool = (b, pred) => (b.tools || []).some(pred);
 let passed = 0;
 const test = async (name, fn) => { await fn(); passed++; console.log('ok -', name); };
+
+await test('offer questions include singular and plural plans', async () => {
+  assert.ok(OFFER_FIGURE.test('mejor plan de celular prepago en Uruguay'));
+  assert.ok(OFFER_FIGURE.test('comparar planes de celular'));
+  assert.ok(!OFFER_FIGURE.test('cuál es la capital de Uruguay'));
+});
 
 // A tool call, its result, then an answer with no link after a search: the source check asks
 // again without the draft, and the final answer keeps its link.
