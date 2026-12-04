@@ -1055,6 +1055,7 @@ async function waitForText(tabId, ctx, timeout = 20000, needPrices = false) {
     // won't pass by itself: don't wait out the whole timeout.
     if (p?.bot) { botSince ||= Date.now(); if (Date.now() - botSince > 5000) return 'bot'; } else botSince = 0;
     // A visible loading message is stronger evidence than a stable page shell.
+    if (p?.failed) return; // An explicit error overrides a stale loading label.
     if (p?.loading && Date.now() - start < Math.min(timeout, 12000)) continue;
     const n = p ? p.n : -1;
     const done = t.status === 'complete';
@@ -1118,6 +1119,7 @@ function pageProgress(store) {
   return {
     n: text.length,
     shopping: /\b(?:agregar|añadir|comprar|add to cart|buy now)\b/i.test(text),
+    failed: /(?:something went wrong|unable to (?:complete|process|perform)|could(?: not|n't) (?:complete|process|perform)|algo sali[o\u00f3] mal|no (?:pudimos|se pudo) (?:completar|procesar|realizar))/i.test(text.slice(0, 20000)) && /\b(?:reload|retry|try again|reintentar|recargar|intenta(?:r)? de nuevo)\b/i.test(text.slice(0, 20000)),
     loading: /\b(?:loading|searching) (?:results|flights|properties|availability)\b|\b(?:cargando|buscando) (?:resultados|vuelos|alojamientos|disponibilidad)\b/i.test(text.slice(0, 20000)),
     res: performance.getEntriesByType('resource').length,
     bot: text.length < 300 && !!document.querySelector('iframe[title*="captcha" i], iframe[title*="security check" i]'),
