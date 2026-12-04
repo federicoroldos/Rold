@@ -146,7 +146,7 @@ const CRUCIAL = /\b(send|submit|post|publish|tweet|reply|comment|pay|buy|purchas
 // Clicks that only stage something (a cart, a wishlist) never need approval on their own.
 const HARMLESS = /^\s*(add to (cart|bag|basket|trolley|wishlist|wish list|favorites|favourites)|añadir al carrito|agregar al carrito|añadir a la cesta|añadir a favoritos)(?![a-z])/i;
 // A button that just runs a search (dates, places, filters) only looks things up, whatever the form around it.
-const SEARCHY = /^\s*(search|find|buscar|busca|consultar|cotizar|ver (resultados|horarios|disponibilidad|precios|ofertas|pasajes|vuelos|opciones)|show (results|flights|prices|fares|availability)|check availability|look up|rechercher|suchen|pesquisar|procurar)(?![a-z])/i;
+const SEARCHY = /^\s*(search|find|buscar|busca|consultar|cotizar|actualizar (?:búsqueda|busqueda|resultados)|update (?:search|results)|ver (resultados|horarios|disponibilidad|precios|ofertas|pasajes|vuelos|opciones)|show (results|flights|prices|fares|availability)|check availability|look up|rechercher|suchen|pesquisar|procurar)(?![a-z])/i;
 const searchy = (d) => SEARCHY.test(d.label || '') && !CRUCIAL.test(d.label || '');
 const crucialClick = (d) => !HARMLESS.test(d.label || '') && !searchy(d) && (CRUCIAL.test(d.label) || (d.submit && !d.search));
 
@@ -1073,6 +1073,24 @@ function searchResultProgress() {
   const explicit = /\b(?:no (?:results|matches|services|flights|se encontraron|encontramos|hay servicios|hay resultados|podemos ofrecer)|sin resultados|error|no disponible|unavailable)\b/i.test(document.body?.innerText || text);
   const price = /(?:US\$|U\$S|\$U|R\$|[$��]|\b(?:USD|UYU|ARS|EUR))\s*[\d.,]+/i.test(text);
   return { ready: explicit || price || text.length >= 600 };
+}
+
+// Search results often contain plain text rather than controls. Return that text with the
+// search action so the model does not need another round trip just to read the answer.
+async function searchPageText(tabId, ctx) {
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
+    if (ctx?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    const state = await inject(tabId, searchResultProgress).catch(() => null);
+    if (state?.ready) break;
+    await sleep(400);
+  }
+  await settle(tabId, 300, 1000);
+  const current = await chrome.tabs.get(tabId);
+  const page = await readTabText(current, '', ctx, 0);
+  if (page.error || page.pdf || !page.text || page.text === '(no text)') return null;
+  noteRead(ctx, page);
+  return { content: '\n\nPage text after search (' + page.url + '):\n' + page.text.slice(0, 16000), sources: [{ title: page.title || host(page.url), url: page.url }] };
 }
 
 // What waitForText looks at in the page. Self-contained: injected with chrome.scripting.
@@ -3533,7 +3551,14 @@ ${page.content}`, url: t.url };
       const after = await afterPageAction(tab.id, 900);
       const events = await pageEvents(tab.id, frameId, before, ctx);
       const warn = r.covered ? `\nWarning: ${r.covered} was on top of this element, so the page may not have received the click. Close that overlay first, or use click_at.` : '';
-      return { content: `Clicked ${d.tag} “${d.label}”.${warn}${events}\n${after.text}${calendarTip(after.text)}`, detail: d.label, url: after.tab.url };
+      const result = { content: `Clicked ${d.tag} “${d.label}”.${warn}${events}\n${after.text}${calendarTip(after.text)}`, detail: d.label, url: after.tab.url };
+      if (searchy(d) && !crucial) {
+        try {
+          const page = await searchPageText(tab.id, ctx);
+          if (page) { result.content += page.content; result.sources = page.sources; }
+        } catch (e) { if (e.name === 'AbortError') throw e; }
+      }
+      return result;
     },
   },
   {
