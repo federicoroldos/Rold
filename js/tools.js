@@ -6,7 +6,7 @@ import { normalizeSchedule, nextRunTime, describeSchedule } from './routines.js'
 import { snapshotPage, describeEl, clickEl, findByLabel, findField, readField, findNextMonth, pickOption, setCount, dateLabelFor, panelInputs, typeEl, pickDateEl, pressKeyEl, scrollEl, runInPage, drawMarks, armDialogs, takeDialogs, pointToEl, clearPoint, collectList, settleDom } from './page.js';
 import { SKILLS, getSkill, skillText } from './skills.js';
 import { BROWSER, INTERNAL_URL, browserName } from './compat.js';
-import { loadPdf, pdfReading, pdfFind, isPdfUrl, pdfPageImages } from './pdf.js';
+import { loadPdf, pdfReading, pdfFind, isPdfUrl, pdfPageImages, pdfSparsePages } from './pdf.js';
 import { searchRegion } from './place.js';
 
 const MAX_TEXT = 15000;
@@ -2118,20 +2118,21 @@ async function pdfResult(url, { find, pages, ctx, head = '', data, canFind = tru
   const pdf = await loadPdf(url, { data, signal: ctx?.signal });
   head = `${head}Title: ${pdf.title}\nURL: ${url}\n\n`;
   const sources = [{ title: pdf.title, url }];
-  if (pdf.scanned && ctx?.vision) {
-    // No text layer (a scan, a photo of a document): show the model the pages themselves.
+  const sparse = pdf.scanned || pdfSparsePages(pdf, pages || (find ? '' : '1'));
+  if (sparse && ctx?.vision) {
+    // Sparse text may be a caption over image-only content; show the page itself.
     try {
       const imgs = await pdfPageImages(pdf, pages || '1', { max: 2 });
       const list = imgs.map((i) => i.page).join(' and ');
       return {
-        content: `${head}This PDF (${pdf.numPages} page${pdf.numPages === 1 ? '' : 's'}) is scanned: it has no text layer${find ? ', so it can\'t be searched' : ''}. Here ${imgs.length === 1 ? 'is page' : 'are pages'} ${list} as ${imgs.length === 1 ? 'an image' : 'images'}: read the text from them, and say your reading came from a scan. ${pdf.numPages > imgs[imgs.length - 1].page ? `Pass pages="${imgs[imgs.length - 1].page + 1}" (two pages at most per call) for more.` : ''}`,
-        images: imgs, sources, detail: `Scanned PDF, page ${list}`, url,
+        content: `${head}This PDF (${pdf.numPages} page${pdf.numPages === 1 ? '' : 's'}) has little extractable text on the requested page; it may contain image-only content${find ? ', so text search can be incomplete' : ''}. Here ${imgs.length === 1 ? 'is page' : 'are pages'} ${list} as ${imgs.length === 1 ? 'an image' : 'images'}: read the text from them, and say your reading came from the page image. ${pdf.numPages > imgs[imgs.length - 1].page ? `Pass pages="${imgs[imgs.length - 1].page + 1}" (two pages at most per call) for more.` : ''}`,
+        images: imgs, sources, detail: `PDF image, page ${list}`, url,
       };
     } catch (e) {
       if (e.name === 'AbortError') throw e;
     }
   }
-  if (find && !pdf.scanned) {
+  if (find && !pdf.scanned && !sparse) {
     const { hits, byWords } = pdfFind(pdf, find);
     if (!hits.length) return { content: `${head}“${find}” does not appear in this PDF (${pdf.read} pages searched).`, detail: 'No matches', url };
     return {
@@ -2139,7 +2140,7 @@ async function pdfResult(url, { find, pages, ctx, head = '', data, canFind = tru
       sources, detail: `${hits.length} found`, url,
     };
   }
-  const text = pdfReading(pdf, MAX_TEXT, pages, canFind);
+  const text = pdfReading(pdf, MAX_TEXT, pages, canFind) + (sparse && !pdf.scanned ? '\n\n[Some requested pages have little extractable text; image-only content may be missing.]' : '');
   noteRead(ctx, { url, title: pdf.title, text });
   return { content: head + text, sources, detail: `PDF, ${pdf.numPages} page${pdf.numPages === 1 ? '' : 's'}`, url };
 }
