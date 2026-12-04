@@ -459,15 +459,20 @@ select option { background: var(--raised); color: var(--text); }
 .key-row input, .key-row select { flex: 1; min-width: 0; }
 .pane-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 4px; }
 .acct-row { min-height: 34px; }
-.acct-row [data-signin] { background: var(--bubble); color: var(--text); box-shadow: var(--shadow-xs); }
-.acct-row [data-signin]:hover { background: var(--hover); }
-.acct-row [data-signin]:disabled { opacity: 0.6; }
+.acct-row > .btn:not(.small) { background: var(--bubble); color: var(--text); box-shadow: var(--shadow-xs); }
+.acct-row > .btn:not(.small):hover { background: var(--hover); }
+.acct-row > .btn:not(.small):disabled { opacity: 0.6; }
 .acct-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .status { font-size: 13px; color: var(--text-3); word-break: break-word; }
 .cli-setup { display: contents; }
 .set-help { margin: 0 0 6px; font-size: 13px; line-height: 1.5; color: var(--text-3); }
 .set-help code { font-size: 12px; }
-.set-cmd { display: block; padding: 6px 8px; border-radius: 6px; background: var(--line); user-select: all; overflow-wrap: anywhere; }
+.cli-setup > .set-help { margin: -6px 0 14px; }
+.set-steps { margin: 2px 0 12px; padding-left: 20px; font-size: 13px; line-height: 1.6; color: var(--text-2); }
+.set-steps code { font-size: 12px; }
+/* A coding agent CLI that isn't connected shows only its setup and Connect (the status line stays). */
+.pane:has(.cli-setup[data-off]) .field:has([data-f="model"]),
+.pane:has(.cli-setup[data-off]) [data-use] { display: none; }
 .status.good { color: var(--text-2); }
 .status.bad { color: var(--bad); }
 .up-status { padding: 0 0 14px; }

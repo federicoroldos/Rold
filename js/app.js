@@ -754,7 +754,7 @@ function toggleEffortMenu(show) {
 function modelOptions(cfg) {
   const list = [...(cfg.models || [])];
   if (cfg.model && !list.includes(cfg.model)) list.unshift(cfg.model);
-  if (!list.length) return `<option value="" disabled selected>${hasCredentials(cfg) ? 'No models loaded yet' : 'oauth' in cfg ? 'Sign in to load models' : 'Add your API key to load models'}</option>`;
+  if (!list.length) return `<option value="" disabled selected>${hasCredentials(cfg) ? 'No models loaded yet' : 'oauth' in cfg ? 'Sign in to load models' : 'connected' in cfg ? 'Connect to load models' : 'Add your API key to load models'}</option>`;
   const none = cfg.model ? '' : '<option value="" disabled selected>Choose a model</option>';
   return none + list.map((m) => `<option value="${esc(m)}" ${m === cfg.model ? 'selected' : ''}>${esc(m)}</option>`).join('');
 }
@@ -1338,15 +1338,23 @@ function localField(key) {
   const cfg = settings.providers[key];
   const cli = PROVIDERS[key].cli;
   const name = CLI_NAMES[cli];
+  if (!cfg.connected) {
+    // Not connected yet: only the setup steps and Connect. Model, folder and Use come after.
+    return `<div class="cli-setup" data-off><div class="field"><span>${esc(name)} on this computer</span>
+      <p class="set-help">${CLI_HELP[cli].about}</p>
+      <ol class="set-steps">
+        <li>${CLI_HELP[cli].setup[0].toUpperCase()}${CLI_HELP[cli].setup.slice(1)}</li>
+        <li>In the Rold folder, right-click <code>native\\install.ps1</code> and choose Run with PowerShell.</li>
+        <li>Press Connect.</li>
+      </ol>
+      <div class="key-row acct-row"><button type="button" class="btn" data-loadmodels>Connect</button></div>
+    </div></div>`;
+  }
   return `<div class="cli-setup"><div class="field"><span>${esc(name)} on this computer</span>
-      <div class="key-row acct-row">${cfg.connected
-        ? `<span class="acct-name">Connected${cfg.version ? ` <span class="plan">(${esc(name)} ${esc(cfg.version)})</span>` : ''}</span>
-           <button type="button" class="btn small" data-loadmodels>Check again</button>`
-        : '<button type="button" class="btn" data-loadmodels>Connect</button>'}</div>
+      <div class="key-row acct-row"><span class="acct-name">Connected${cfg.version ? ` <span class="plan">(${esc(name)} ${esc(cfg.version)})</span>` : ''}</span>
+        <button type="button" class="btn small" data-loadmodels>Check again</button></div>
     </div>
-    <p class="set-help">${CLI_HELP[cli].about}${cfg.connected ? '' : ` Set up once: ${CLI_HELP[cli].setup} Then, in the Rold folder, right-click <code>native\\install.ps1</code> and choose Run with PowerShell, or run this there:</p>
-    <p class="set-help"><code class="set-cmd">powershell -ExecutionPolicy Bypass -File native\\install.ps1 -ExtensionId ${esc(chrome.runtime.id)}</code></p>
-    <p class="set-help">Then press Connect.`}</p>
+    <p class="set-help">${CLI_HELP[cli].about}</p>
     <label class="field"><span>Folder for Files and terminal</span>
       <input data-f="folder" value="${esc(cfg.folder || '')}" placeholder="Documents\\Rold" spellcheck="false" autocomplete="off">
     </label></div>`;
