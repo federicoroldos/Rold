@@ -136,8 +136,11 @@ const ACTION = /\b(?:open|click|press|type|fill|send|email|reply|post|publish|su
 const LIVE_FIGURE = /\b(?:d[oó]lar(?:es)?|euros?|reales|pesos? (?:argentinos?|chilenos?)|cotizaci[oó]n(?:es)?|tipo de cambio|exchange rates?|bitcoin|btc|ethereum|eth|crypto|cripto\w*|stocks?|share price|nasdaq|s&p|acci[oó]n(?:es)? de|resultado|marcador|score|standings?|tabla de posiciones|posiciones)\b/i;
 // Current offer comparisons need page prices rather than search snippets.
 const OFFER_FIGURE = /\b(?:precios?|prices?|costos?|costs?|cu[aá]nto|cheapest|m[aá]s barat[oa]s?|presupuesto|budget|planes? (?:de |m[oó]vil|celular)|basket|canasta)\b/i;
-// Addresses the search cited, without tracking parameters, one per page, at most `n`.
-function citedPages(items, n) {
+// Pages worth checking, without tracking parameters, one per page, at most `n`: the pages the
+// answer cites, then pages the search opened (they may be absent from the citations), and only
+// when there are none, the search results. Different hosts come first, so a comparison checks
+// more than one seller.
+function pickPages({ cited = [], opened = [], found = [] }, n) {
   const seen = new Set();
   const urls = [];
   const add = (u) => {
@@ -149,13 +152,9 @@ function citedPages(items, n) {
       if (!seen.has(key)) { seen.add(key); urls.push(x.href); }
     } catch { /* not an address */ }
   };
-  for (const item of items) {
-    if (item.type === 'message') for (const c of item.content || []) (c.annotations || []).forEach((a) => a.type === 'url_citation' && add(a.url));
-  }
-  // Native search may have opened useful pages that are absent from the answer's citations.
-  // Include those pages and favor different hosts so a comparison checks more than one seller.
-  for (const item of items) if (item.type === 'web_search_call' && item.action?.type === 'open_page') add(item.action.url);
-  if (!urls.length) for (const item of items) if (item.type === 'web_search_call') (item.action?.sources || []).forEach((src) => add(src.url));
+  cited.forEach(add);
+  opened.forEach(add);
+  if (!urls.length) found.forEach(add);
   const hosts = new Set();
   const diverse = [], rest = [];
   for (const url of urls) {
@@ -165,6 +164,7 @@ function citedPages(items, n) {
   }
   return [...diverse, ...rest].slice(0, n);
 }
+const textLinks = (text) => [...String(text || '').matchAll(/https?:\/\/[^\s<>()[\]"'`]+/g)].map((m) => m[0].replace(/[.,;:!?*_]+$/, ''));
 
 const PRIOR_CHOICE = /^(?:which(?: (?:one|of (?:these|those)))? would you (?:buy|choose|pick|recommend)|which of (?:these|those) is cheapest|(?:cual|cual de (?:estos|esos|estas|esas)) (?:comprarias|elegirias|recomendarias))[?!.]*$/i;
 
@@ -706,7 +706,7 @@ async function execTool(tools, name, args, ctx, ui) {
   // Models sometimes send the same page read twice in one turn. The second waits for the first
   // instead of loading the page again, and points to it instead of repeating the text.
   const dedupe = name === 'read_url';
-  if (/^read_(?:url|urls|tab)$/.test(name)) ctx.pageReads = (ctx.pageReads || 0) + 1;
+  if (/^(?:read_(?:url|urls|tab)|open_tab)$/.test(name)) ctx.pageReads = (ctx.pageReads || 0) + 1;
   ctx.inflight ||= new Map();
   if (dedupe && ctx.inflight.has(sig)) {
     await ctx.inflight.get(sig);
@@ -762,6 +762,12 @@ async function execTool(tools, name, args, ctx, ui) {
       } catch { /* Ignore invalid source addresses. */ }
     }
   }
+  // Rold's own web search (models without a built-in one): the reply checks treat it like a
+  // built-in search, so every model's answers go through the same checks.
+  if (!r.isError && name === 'web_search') {
+    ctx.searches = (ctx.searches || 0) + 1;
+    ctx.searchUrls = [...(ctx.searchUrls || []), ...(r.sources || []).map((s) => s.url)].slice(-40);
+  }
   (r.sources || []).forEach((s) => ui.source(tool.kind === 'search' ? s : { ...s, read: true }));
   if (r.todos) ui.todos?.(r.todos);
   if (r.showUser && r.image) ui.image?.(r.image);
@@ -774,6 +780,7 @@ async function execTool(tools, name, args, ctx, ui) {
 
 // A turn's calls run together when every one of them is a read-only tool; otherwise in order.
 async function runCalls(tools, calls, ctx, ui) {
+  if (calls.length && calls.every((c) => READ_TOOLS.test(c.name))) allowReadBatch(ctx);
   if (ctx.quick) {
     let reads = ctx.quickReadDone ? 0 : 2;
     return Promise.all(calls.map((c) => {
@@ -800,6 +807,89 @@ function parseArgs(s) {
   if (!s) return {};
   if (typeof s === 'object') return s;
   try { return JSON.parse(s); } catch { return {}; }
+}
+
+// ---------------------------------------------------------------------------
+// Shared by every API loop, so each model gets the same checks on its answers.
+
+const READ_TOOLS = /^(?:read_url|read_urls|read_tab|web_search|get_page_elements)$/;
+const LATEST = /(?:^|[^\p{L}])(?:latest|last|most recent|[uú]ltim[oa]s?|m[aá]s reciente)\b/iu;
+
+// Checks on a reply that calls no tools. Returns null to accept it as the answer, or
+// { message, hideDraft, reads } to send `message` back and ask again. With hideDraft, the loop
+// leaves the draft reply out, so the next answer reads as a first answer.
+// `pages` = { cited, opened, found } from the reply's own citations and built-in searches.
+async function replyCheck({ text, pages = {}, nativeCalls = 0, last, userText, tools, ctx, ui }) {
+  if (last) return null;
+  const searched = nativeCalls > 0 || (ctx.searches || 0) > 0;
+  const all = {
+    cited: [...(pages.cited || []), ...textLinks(text)],
+    opened: pages.opened || [],
+    found: [...(pages.found || []), ...(ctx.searchUrls || [])],
+  };
+  // A search widget can give an answer without a link or any page behind it.
+  if (searched && !ctx.sourceRetried && !pickPages(all, 1).length && !/https?:\/\//i.test(text)) {
+    ctx.sourceRetried = true;
+    return { hideDraft: true, message: 'Find and link a public source page for this answer, verifying changing facts against it.' };
+  }
+  // A search can answer from snippets alone; check the cited pages in parallel.
+  const offerCheck = OFFER_FIGURE.test(userText);
+  const canRead = tools.some((t) => t.name === 'read_url');
+  if (canRead && (!ctx.quick || offerCheck) && !ctx.liveChecked && searched && !ctx.pageReads && (LIVE_FIGURE.test(userText) || offerCheck)) {
+    ctx.liveChecked = true;
+    const urls = pickPages(all, offerCheck ? 4 : 2);
+    // Quote widgets cite no page: have the model open the site that publishes the figure itself.
+    if (!urls.length) return { hideDraft: true, message: 'Research the original request using public source pages, verify changing figures there, and answer all requested parts.' };
+    allowReadBatch(ctx);
+    const pages = urls.length > 1 && tools.some((t) => t.name === 'read_urls')
+      ? [await execTool(tools, 'read_urls', { urls }, ctx, ui)]
+      : await Promise.all(urls.map((url) => execTool(tools, 'read_url', { url }, ctx, ui)));
+    const pageText = pages.length === 1 && urls.length > 1
+      ? String(pages[0].content).split(/(?=^## Page \d+: )/m).map((page) => page.slice(0, 5000)).join('')
+      : pages.map((r, k) => `## ${urls[k]}\n${String(r.content).slice(0, 5000)}`).join('\n\n');
+    return { hideDraft: true, reads: urls.length, message:
+      offerCheck ? `[App verification: the assistant retrieved these pages; the user did not provide them.] Use these pages to verify prices, and continue searching for missing requested items if time allows.\n\n${pageText}` :
+      `[App verification: the assistant retrieved these pages; the user did not provide them.] Source check (${nowText()}): these pages were just read. Answer from them only, without referring to a previous answer: quote each figure as the page shows it with the date or time the page gives, never mix it with search snippet figures or another product line. If a page gives no date or time, still give its figure and say so in a few words; a live ticker may show slightly different values in two places, so give the main one without doubting it.
+
+${pageText}` };
+  }
+  // A latest-event answer without a year cannot establish that it is current.
+  if (!ctx.latestRetried && LATEST.test(userText) && !/\b(?:19|20)\d{2}\b/.test(text) && (searched || ctx.pageReads)) {
+    ctx.latestRetried = true;
+    return { hideDraft: false, message: 'Verify the newest event against a dated source, link it and include its full date; if you cannot verify it, say so.' };
+  }
+  return null;
+}
+
+// Do not invent claim-level attribution: label these as pages consulted, and only use
+// successful reads when the answer otherwise has no links at all.
+function withPageLinks(text, ctx) {
+  if (/https?:\/\//i.test(text) || !ctx.answerPages?.size) return text;
+  const links = [...ctx.answerPages].slice(0, 8).map(([url, title]) =>
+    `[${String(title).replace(/[\[\]\r\n]/g, ' ').slice(0, 100)}](${url.replace(/[()]/g, (c) => c === '(' ? '%28' : '%29')})`);
+  return `${text}\n\n🔗 ${links.join(' · ')}`;
+}
+
+// Adds a user text, joined to the previous message when that is already the user's (some APIs
+// reject two user messages in a row).
+function addUserText(msgs, text, block) {
+  const prev = msgs[msgs.length - 1];
+  if (prev?.role !== 'user') { msgs.push({ role: 'user', content: text }); return; }
+  prev.content = typeof prev.content === 'string' ? `${prev.content}\n\n${text}` : [...prev.content, { type: block, text }];
+}
+
+// Timings for the live harness, for loops that don't stream.
+function turnTimer(timing, turn, effort) {
+  if (!timing) return null;
+  const start = performance.now();
+  let end = 0;
+  return {
+    got() { end = performance.now(); },
+    finish(calls) {
+      const now = performance.now();
+      timing({ turn, effort: effort ?? 'default', requestMs: Math.round((end || now) - start), calls, nativeCalls: 0, nativeMs: 0, toolMs: end ? Math.round(now - end) : 0 });
+    },
+  };
 }
 
 // The first user message, with any attached images, in each API's format.
@@ -832,29 +922,51 @@ async function runAnthropic({ route, tools, system, history, userText, images = 
   let answer = '';
   for (let i = 0; i < maxIter; i++) {
     const last = isLastTurn(i, maxIter, ctx);
-    if (last && ctx.deadline && Date.now() >= ctx.deadline - 6000) messages.push({ role: 'user', content: BUDGET_MESSAGE });
+    if (last && ctx.deadline && Date.now() >= ctx.deadline - 6000) addUserText(messages, BUDGET_MESSAGE, 'text');
     compact(messages);
+    const timer = turnTimer(ui.timing, i + 1, route.effort);
     const resp = await post(route, { ...base, ...(last && toolDefs.length ? { tool_choice: { type: 'none' } } : {}), messages }, messages, signal);
+    timer?.got();
     const content = resp.content || [];
     let text = '';
+    const pages = { cited: [], opened: [], found: [] };
+    let nativeCalls = 0;
     for (const b of content) {
       if (b.type === 'server_tool_use') {
+        nativeCalls++;
         const q = b.input?.query || b.input?.url || '';
         ui.step({ kind: b.name === 'web_search' ? 'search' : 'read', label: b.name === 'web_search' ? `Searched “${q}”` : `Fetched ${q}`, status: 'done' });
+        if (b.name !== 'web_search' && b.input?.url) pages.opened.push(b.input.url);
       } else if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) {
-        b.content.forEach((r) => r.url && ui.source({ title: r.title, url: r.url }));
+        b.content.forEach((r) => r.url && (ui.source({ title: r.title, url: r.url }), pages.found.push(r.url)));
       } else if (b.type === 'text') {
         text += b.text;
-        (b.citations || []).forEach((c) => c.url && ui.source({ title: c.title, url: c.url, read: true }));
+        (b.citations || []).forEach((c) => c.url && (ui.source({ title: c.title, url: c.url, read: true }), pages.cited.push(c.url)));
       }
     }
     // Pass the assistant content back unchanged (thinking + server tool blocks included).
     messages.push({ role: 'assistant', content });
 
+    if (resp.stop_reason === 'end_turn') {
+      const check = await replyCheck({ text: answer + text, pages, nativeCalls, last, userText, tools, ctx, ui });
+      if (check) {
+        timer?.finish(check.reads || 0);
+        if (check.hideDraft) {
+          messages.pop();
+          const kept = content.filter((b) => b.type !== 'text' && !/thinking/.test(b.type));
+          if (kept.length) messages.push({ role: 'assistant', content: kept });
+        }
+        addUserText(messages, check.message, 'text');
+        answer = '';
+        continue;
+      }
+    }
+
     if (resp.stop_reason === 'tool_use' && !last) {
       if (text.trim()) ui.step({ kind: 'think', label: tidy(text).trim(), status: 'done' });
       const uses = content.filter((x) => x.type === 'tool_use');
-      const rs = await runCalls(tools, uses.map((b) => ({ name: b.name, args: b.input })), ctx, ui);
+      const rs = await runCalls(tools, uses.map((b) => ({ name: b.name, args: b.input })), ctx, ui)
+        .finally(() => timer?.finish(uses.length));
       const results = uses.map((b, k) => {
         const r = rs[k];
         const imgs = resultImages(r);
@@ -871,13 +983,17 @@ async function runAnthropic({ route, tools, system, history, userText, images = 
       continue;
     }
 
+    timer?.finish(0);
     answer += text;
+    if (resp.stop_reason === 'pause_turn' && !last) { // long server-side search turn: resume
+      ui.text(tidy(answer));
+      continue;
+    }
     if (last && !answer.trim()) answer = OUT_OF_STEPS;
-    answer = tidy(answer);
-    ui.text(answer);
-    if (resp.stop_reason === 'pause_turn' && !last) continue; // long server-side search turn: resume
+    answer = withPageLinks(tidy(answer), ctx);
     if (resp.stop_reason === 'refusal') answer += '\n\n_The model declined to continue this request._';
     if (resp.stop_reason === 'max_tokens') answer += '\n\n_(Response cut off at the length limit.)_';
+    ui.text(answer);
     return answer;
   }
   return answer || OUT_OF_STEPS;
@@ -1027,72 +1143,32 @@ async function runResponses({ route, tools, system, history, userText, images = 
     const calls = [];
     let nativeCalls = 0;
     let text = '';
+    const pages = { cited: [], opened: [], found: [] };
     for (const item of resp.output || []) {
       if (item.type === 'web_search_call') {
         nativeCalls++;
         const q = item.action?.query || (item.action?.queries || [])[0];
-        if (item.action?.type === 'open_page' && item.action.url) ui.step({ kind: 'read', label: `Opened ${item.action.url}`, status: 'done' });
-        else ui.step({ kind: 'search', label: q ? `Searched “${q}”` : 'Searched the web', status: 'done' });
-        (item.action?.sources || []).forEach((s) => s.url && ui.source({ title: s.title || s.url, url: s.url }));
+        if (item.action?.type === 'open_page' && item.action.url) {
+          ui.step({ kind: 'read', label: `Opened ${item.action.url}`, status: 'done' });
+          pages.opened.push(item.action.url);
+        } else ui.step({ kind: 'search', label: q ? `Searched “${q}”` : 'Searched the web', status: 'done' });
+        (item.action?.sources || []).forEach((s) => s.url && (ui.source({ title: s.title || s.url, url: s.url }), pages.found.push(s.url)));
       } else if (item.type === 'message') {
         for (const c of item.content || []) {
           if (c.type === 'output_text') {
             text += c.text;
-            (c.annotations || []).forEach((a) => a.type === 'url_citation' && ui.source({ title: a.title, url: a.url, read: true }));
+            (c.annotations || []).forEach((a) => a.type === 'url_citation' && (ui.source({ title: a.title, url: a.url, read: true }), pages.cited.push(a.url)));
           } else if (c.type === 'refusal') text += c.refusal;
         }
       } else if (item.type === 'function_call') calls.push(item);
     }
 
-    // A search widget can give an answer without a link or any page behind it.
-    if (!calls.length && !last && nativeCalls && !ctx.sourceRetried && !citedPages(resp.output || [], 1).length && !/https?:\/\//i.test(text)) {
-      ctx.sourceRetried = true;
-      timer?.finish(requestEnd, 0, nativeCalls);
+    const check = !calls.length && await replyCheck({ text, pages, nativeCalls, last, userText, tools, ctx, ui });
+    if (check) {
+      timer?.finish(requestEnd, check.reads || 0, nativeCalls);
       preview?.clear();
-      input = [...input, ...replay(resp.output.filter((item) => item.type !== 'message')), { role: 'user', content:
-        'Find and link a public source page for this answer, verifying changing facts against it.' }];
-      continue;
-    }
-
-    // Built-in search can answer from snippets alone; check cited pages in parallel.
-    const offerCheck = OFFER_FIGURE.test(userText);
-    if (!calls.length && !last && (!ctx.quick || offerCheck) && !ctx.liveChecked && nativeCalls && !ctx.pageReads && (LIVE_FIGURE.test(userText) || offerCheck)) {
-      const urls = citedPages(resp.output || [], offerCheck ? 4 : 2);
-      if (!urls.length && tools.some((t) => t.name === 'read_url')) {
-        // Quote widgets cite no page: have the model open the site that publishes the figure itself.
-        ctx.liveChecked = true;
-        timer?.finish(requestEnd, 0, nativeCalls);
-        preview?.clear();
-        input = [...input, ...replay(resp.output.filter((item) => item.type !== 'message')), { role: 'user', content:
-          'Research the original request using public source pages, verify changing figures there, and answer all requested parts.' }];
-        continue;
-      }
-      if (urls.length && tools.some((t) => t.name === 'read_url')) {
-        ctx.liveChecked = true;
-        preview?.clear();
-        allowReadBatch(ctx);
-        const pages = urls.length > 1 && tools.some((t) => t.name === 'read_urls')
-          ? [await execTool(tools, 'read_urls', { urls }, ctx, ui)]
-          : await Promise.all(urls.map((url) => execTool(tools, 'read_url', { url }, ctx, ui)));
-        timer?.finish(requestEnd, urls.length, nativeCalls);
-        const pageText = pages.length === 1 && urls.length > 1
-          ? String(pages[0].content).split(/(?=^## Page \d+: )/m).map((page) => page.slice(0, 5000)).join('')
-          : pages.map((r, k) => `## ${urls[k]}\n${String(r.content).slice(0, 5000)}`).join('\n\n');
-        input = [...input, ...replay(resp.output.filter((item) => item.type !== 'message')), { role: 'user', content:
-          offerCheck ? `[App verification: the assistant retrieved these pages; the user did not provide them.] Use these pages to verify prices, and continue searching for missing requested items if time allows.\n\n${pageText}` :
-          `[App verification: the assistant retrieved these pages; the user did not provide them.] Source check (${nowText()}): these pages were just read. Answer from them only, without referring to a previous answer: quote each figure as the page shows it with the date or time the page gives, never mix it with search snippet figures or another product line. If a page gives no date or time, still give its figure and say so in a few words; a live ticker may show slightly different values in two places, so give the main one without doubting it.
-
-${pageText}` }];
-        continue;
-      }
-    }
-
-    // A latest-event answer without a year cannot establish that it is current.
-    if (!calls.length && !last && !ctx.latestRetried && /(?:^|[^\p{L}])(?:latest|last|most recent|[uú]ltim[oa]s?|m[aá]s reciente)\b/iu.test(userText) && !/\b(?:19|20)\d{2}\b/.test(text) && (nativeCalls || ctx.pageReads)) {
-      ctx.latestRetried = true;
-      timer?.finish(requestEnd, 0, nativeCalls);
-      preview?.clear();
-      input = [...input, ...replay(resp.output), { role: 'user', content: 'Verify the newest event against a dated source, link it and include its full date; if you cannot verify it, say so.' }];
+      const out = resp.output || [];
+      input = [...input, ...replay(check.hideDraft ? out.filter((item) => item.type !== 'message') : out), { role: 'user', content: check.message }];
       continue;
     }
 
@@ -1100,21 +1176,13 @@ ${pageText}` }];
       timer?.finish(requestEnd, calls.length, nativeCalls, false, preview?.firstTextMs);
       if (resp.status === 'incomplete') text += '\n\n_(Response incomplete: ' + (resp.incomplete_details?.reason || 'unknown') + ')_';
       if (last && !text.trim()) text = OUT_OF_STEPS;
-      text = tidy(text);
-      // Do not invent claim-level attribution: label these as pages consulted, and only use
-      // successful reads when the answer otherwise has no links at all.
-      if (!/https?:\/\//i.test(text) && ctx.answerPages?.size) {
-        const links = [...ctx.answerPages].slice(0, 8).map(([url, title]) =>
-          `[${String(title).replace(/[\[\]\r\n]/g, ' ').slice(0, 100)}](${url.replace(/[()]/g, (c) => c === '(' ? '%28' : '%29')})`);
-        text += `\n\n🔗 ${links.join(' · ')}`;
-      }
+      text = withPageLinks(tidy(text), ctx);
       ui.text(text);
       return text;
     }
     preview?.clear();
     if (text.trim()) ui.step({ kind: 'think', label: tidy(text).trim(), status: 'done' });
 
-    if (calls.every((c) => /^(?:read_url|read_urls|read_tab|web_search|get_page_elements)$/.test(c.name))) allowReadBatch(ctx);
     const rs = await runCalls(tools, calls.map((c) => ({ name: c.name, args: parseArgs(c.arguments) })), ctx, ui)
       .finally(() => timer?.finish(requestEnd, calls.length, nativeCalls));
     const outputs = [];
@@ -1146,27 +1214,40 @@ async function runChat({ route, tools, system, history, userText, images = [], u
 
   for (let i = 0; i < maxIter; i++) {
     const last = isLastTurn(i, maxIter, ctx);
+    if (last && ctx.deadline && Date.now() >= ctx.deadline - 6000) addUserText(messages, BUDGET_MESSAGE, 'text');
     compact(messages);
     const body = {
       model: route.model, messages,
       ...(toolDefs.length ? { tools: toolDefs, ...(last ? { tool_choice: 'none' } : {}) } : {}),
       ...(route.effort ? { reasoning_effort: route.effort } : {}),
     };
+    const timer = turnTimer(ui.timing, i + 1, route.effort);
     const resp = await post(route, body, messages, signal);
+    timer?.got();
     const choice = resp.choices?.[0];
     const msg = choice?.message;
     if (!msg) throw new Error('Empty response from the model.');
     const calls = msg.tool_calls || [];
     const text = typeof msg.content === 'string' ? msg.content : (msg.content || []).map((c) => c.text || '').join('');
 
+    const check = !calls.length && choice.finish_reason !== 'length' && await replyCheck({ text, last, userText, tools, ctx, ui });
+    if (check) {
+      timer?.finish(check.reads || 0);
+      if (!check.hideDraft) messages.push({ ...msg, role: 'assistant' });
+      addUserText(messages, check.message, 'text');
+      continue;
+    }
+
     if (!calls.length || last) {
-      const out = tidy(last && !text.trim() ? OUT_OF_STEPS : text) + (choice.finish_reason === 'length' ? '\n\n_(Response cut off at the length limit.)_' : '');
+      timer?.finish(0);
+      const out = withPageLinks(tidy(last && !text.trim() ? OUT_OF_STEPS : text), ctx) + (choice.finish_reason === 'length' ? '\n\n_(Response cut off at the length limit.)_' : '');
       ui.text(out);
       return out;
     }
     messages.push({ ...msg, role: 'assistant' }); // keep reasoning_content etc. for thinking models
     if (text.trim()) ui.step({ kind: 'think', label: tidy(text).trim(), status: 'done' });
-    const rs = await runCalls(tools, calls.map((tc) => ({ name: tc.function?.name, args: parseArgs(tc.function?.arguments) })), ctx, ui);
+    const rs = await runCalls(tools, calls.map((tc) => ({ name: tc.function?.name, args: parseArgs(tc.function?.arguments) })), ctx, ui)
+      .finally(() => timer?.finish(calls.length));
     const shots = [];
     calls.forEach((tc, k) => {
       const r = rs[k];
