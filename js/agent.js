@@ -749,6 +749,17 @@ async function execTool(tools, name, args, ctx, ui) {
   if (repeats >= 3) {
     r.content += `\n\n[Note: you have made this exact call ${repeats} times in your last few steps. If it is not getting you closer, try a different approach, or answer with what you have.]`;
   }
+  // Keep successfully read pages available if the model omits links in its final answer.
+  if (!r.isError && /^(?:read_url|read_urls|read_tab)$/.test(name)) {
+    ctx.answerPages ||= new Map();
+    for (const source of r.sources || []) {
+      try {
+        const url = new URL(source.url);
+        const title = String(source.title || url.hostname);
+        if (/^https?:$/.test(url.protocol) && !/bot or not|captcha|access denied|verify (?:you|your)|security check|just a moment/i.test(title)) ctx.answerPages.set(url.href, title);
+      } catch { /* Ignore invalid source addresses. */ }
+    }
+  }
   (r.sources || []).forEach((s) => ui.source(tool.kind === 'search' ? s : { ...s, read: true }));
   if (r.todos) ui.todos?.(r.todos);
   if (r.showUser && r.image) ui.image?.(r.image);
@@ -1079,6 +1090,13 @@ ${pageText}` }];
       if (resp.status === 'incomplete') text += '\n\n_(Response incomplete: ' + (resp.incomplete_details?.reason || 'unknown') + ')_';
       if (last && !text.trim()) text = OUT_OF_STEPS;
       text = tidy(text);
+      // Do not invent claim-level attribution: label these as pages consulted, and only use
+      // successful reads when the answer otherwise has no links at all.
+      if (!/https?:\/\//i.test(text) && ctx.answerPages?.size) {
+        const links = [...ctx.answerPages].slice(0, 8).map(([url, title]) =>
+          `[${String(title).replace(/[\[\]\r\n]/g, ' ').slice(0, 100)}](${url.replace(/[()]/g, (c) => c === '(' ? '%28' : '%29')})`);
+        text += `\n\n🔗 ${links.join(' · ')}`;
+      }
       ui.text(text);
       return text;
     }
