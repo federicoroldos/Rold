@@ -999,7 +999,9 @@ export function clickEl(id) {
   const a = el.closest?.('a[href]');
   const target = (a?.getAttribute('target') || '').toLowerCase();
   if (a && target && !['_self', '_parent', '_top'].includes(target) && /^https?:/.test(a.href)) return { ok: true, covered, newTab: a.href };
-  el.click();
+  // Some custom comboboxes put the opening handler on their visible child, not the ARIA wrapper.
+  const trigger = el.getAttribute('role') === 'combobox' ? [...el.children].find((c) => !c.matches('[role=listbox],[role=option]') && !c.querySelector('[role=listbox]') && c.getBoundingClientRect().height > 0) : null;
+  (trigger || el).click();
   return { ok: true, covered };
 }
 
