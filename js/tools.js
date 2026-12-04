@@ -3731,7 +3731,14 @@ ${page.content}`, url: t.url };
       if (close) await clickAtId(tab.id, 0, close[1]);
       const actions = list.map((f) => ({ action: 'fill', label: String(f.field), text: String(f.value ?? '') }));
       if (submit) actions.push({ action: 'click', label: String(submit) });
-      const result = await TOOLS.find((t) => t.name === 'batch_actions').run({ tab_id, actions, consequential }, ctx);
+      const batch = TOOLS.find((t) => t.name === 'batch_actions');
+      let result = await batch.run({ tab_id, actions, consequential }, ctx);
+      // Pages that re-render while loading (a framework hydrating, a consent banner closing) drop
+      // the elements a fill was using. That is not a real failure: let it settle and fill once more.
+      if (result.isError && /Element not found \(the page changed\)/.test(result.content || '')) {
+        await settle(tab.id, 500, 3000);
+        result = await batch.run({ tab_id, actions, consequential }, ctx);
+      }
       // After a successful search, include the actual page text as well as the control diff:
       // result rows are often plain text and do not appear in the interactive snapshot.
       if (submit && !result.isError && result.detail === `${actions.length}/${actions.length} steps` && !/Stopped here|not approved/.test(result.content)) {

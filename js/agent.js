@@ -692,6 +692,10 @@ Current date and time: ${nowText()}.${placeText()}`;
 
 const HELPER_TOOLS = new Set(['web_search', 'read_url', 'read_urls', 'read_tab', 'list_tabs', 'read_skill', 'search_history', 'search_past_reads']);
 const QUICK_TOOLS = new Set(['web_search', 'read_url']);
+// Within the ~60 s budget these only take Rold off the direct path (a checklist turn, helpers that
+// start from zero), and runs of the same question then diverge. Deep and scheduled work keeps them.
+const DETOUR_TOOLS = new Set(['update_todos', 'delegate']);
+const DEEP = /\b(?:a fondo|in depth|in-depth|detailed|thorough|comprehensive|detallad[oa]s?|exhaustiv[oa]s?)\b/i;
 
 function helperPrompt() {
   return `You are a research helper for Rold, an AI agent in the user's web browser (${BROWSER}). Rold gave you one job. Do it with your tools, then reply with a report for Rold (the user does not see it directly).
@@ -1533,10 +1537,11 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
   if (!seesImages) route.noVision = true;
   const computer = settings.computerUse !== false && !!globalThis.chrome?.debugger && seesImages;
   route.native = !priorChoice && settings.nativeSearch !== false && (route.format === 'responses' || route.format === 'anthropic');
+  const deep = mode === 'routine' || DEEP.test(userText.normalize('NFD').replace(/\p{M}/gu, ''));
   const tools = priorChoice ? [] : selectTools({
     nativeSearch: route.native, permission, memory: true, history: useHistory, headless, computer, vision: seesImages,
     extras: settings.extras, reads: mem.reads !== false,
-  }).filter((t) => (!quick || QUICK_TOOLS.has(t.name)) &&
+  }).filter((t) => (!quick || QUICK_TOOLS.has(t.name)) && (deep || !DETOUR_TOOLS.has(t.name)) &&
     !(t.name === 'delegate' && OFFER_FIGURE.test(userText)));
   const skillsSeen = new Set();
   const siteNotesSeen = new Set();
@@ -1560,7 +1565,7 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
   const ctx = {
     signal, mode, permission, headless, settings, computer, skillsSeen, siteNotesSeen, startedAt: Date.now(),
     vision: seesImages, memories: memList, quick,
-    deadline: mode === 'routine' || /\b(?:a fondo|in depth|in-depth|detailed|thorough|comprehensive|detallad[oa]s?|exhaustiv[oa]s?)\b/i.test(userText.normalize('NFD').replace(/\p{M}/gu, '')) ? 0 : Date.now() + RESEARCH_MS,
+    deadline: deep ? 0 : Date.now() + RESEARCH_MS,
     chatId: sessionId,
     run: run || { agentTabs: new Set(), lastAgentFocus: 0 },
     confirm: ui.confirm,
