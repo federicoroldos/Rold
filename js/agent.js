@@ -1062,7 +1062,7 @@ async function runResponses({ route, tools, system, history, userText, images = 
         timer?.finish(requestEnd, 0, nativeCalls);
         preview?.clear();
         input = [...input, ...replay(resp.output.filter((item) => item.type !== 'message')), { role: 'user', content:
-          'Live-figure check: that quote came from search results, not a page. Open the page that publishes it (read_url), then answer with the figure it shows (and its time, if the page gives one).' }];
+          'Research the original request using public source pages, verify changing figures there, and answer all requested parts.' }];
         continue;
       }
       if (urls.length && tools.some((t) => t.name === 'read_url')) {
