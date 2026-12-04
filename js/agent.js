@@ -726,7 +726,7 @@ async function execTool(tools, name, args, ctx, ui) {
     let timer;
     // Apply the shorter deadline only to reads; actions keep their existing timeout.
     const read = /^(?:read_url|read_urls|read_tab|web_search|get_page_elements)$/.test(name);
-    const limit = read && ctx.deadline ? Math.max(1, Math.min(120000, ctx.deadline - Date.now())) : 120000;
+    const limit = !ctx.deadline ? 120000 : read ? Math.max(1, Math.min(120000, ctx.deadline - Date.now())) : Math.max(25000, Math.min(120000, ctx.deadline - Date.now() + 15000));
     const cap = new Promise((resolve) => { timer = setTimeout(() => resolve({ content: 'The step timed out; its result is unverified.', isError: true, detail: 'timed out' }), limit); });
     try { return await Promise.race([work, cap]); } finally { clearTimeout(timer); }
   })();
