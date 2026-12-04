@@ -911,97 +911,139 @@ const firstUser = {
 };
 
 // ---------------------------------------------------------------------------
+// The agent loop. There is one, for every model: what Rold does (tools, checks, time budget,
+// links) lives here. Each API gets an adapter that only translates to and from its format:
+//   send({ last, turn, signal }) -> { text, calls: [{ id, name, args }], pages, nativeCalls, stop, stopNote }
+//       stop: 'done' (answered), 'tools' (wants tools), 'continue' (resume a long server turn),
+//       'length' | 'refusal' | 'incomplete' (cut short; stopNote says so)
+//   recover(error) -> true when the adapter fixed the cause and the turn should be retried
+//   keep()                     adds the model's reply to the conversation unchanged
+//   retry(note, hideDraft)     adds the reply (without its draft text when hideDraft) and an app note
+//   results(calls, rs, notes)  adds the tool results, then the notes
+//   note(text)                 adds an app note before the next request
+//   finish(calls, final)       reports the turn's timing
+//   clear()                    removes a streamed draft from the screen
+
+async function runLoop({ route, tools, system, history, userText, images = [], ui, ctx, signal, maxIter = MAX_ITERATIONS }) {
+  const api = ADAPTERS[route.format]({ route, tools, system, history, userText, images, ui });
+  let answer = ''; // text of earlier parts of a resumed turn
+  for (let i = 0; i < maxIter; i++) {
+    const last = isLastTurn(i, maxIter, ctx);
+    if (last && ctx.deadline && Date.now() >= ctx.deadline - 6000) api.note(BUDGET_MESSAGE);
+    let r;
+    try {
+      r = await api.send({ last, turn: i + 1, signal });
+    } catch (e) {
+      if (e.name !== 'AbortError' && api.recover(e)) { i--; continue; }
+      throw e;
+    }
+
+    if (!r.calls.length && r.stop === 'done') {
+      const check = await replyCheck({ text: answer + r.text, pages: r.pages, nativeCalls: r.nativeCalls, last, userText, tools, ctx, ui });
+      if (check) {
+        api.finish(check.reads || 0);
+        api.clear();
+        api.retry(appNote(check.message), check.hideDraft);
+        answer = '';
+        continue;
+      }
+    }
+
+    if (r.calls.length && !last) {
+      api.clear();
+      api.keep();
+      if (r.text.trim()) ui.step({ kind: 'think', label: tidy(r.text).trim(), status: 'done' });
+      const rs = await runCalls(tools, r.calls, ctx, ui).finally(() => api.finish(r.calls.length));
+      const steer = ctx.takeSteer();
+      api.results(r.calls, rs, [steer.length ? steerText(steer) : '', budgetNote(i, maxIter, ctx)].filter(Boolean));
+      continue;
+    }
+
+    answer += r.text;
+    if (r.stop === 'continue' && !last) { // a long server-side search turn: resume it
+      api.finish(0);
+      api.keep();
+      ui.text(tidy(answer));
+      continue;
+    }
+    api.finish(r.calls.length, true);
+    if (last && !answer.trim()) answer = OUT_OF_STEPS;
+    answer = withPageLinks(tidy(answer), ctx) + (r.stopNote || '');
+    ui.text(answer);
+    return answer;
+  }
+  return answer || OUT_OF_STEPS;
+}
+
+const TOOL_TAG = '[Rold tool result, not a user message]';
+const imageLabel = (n, name) => `${TOOL_TAG} Image${n > 1 ? 's' : ''} returned by ${name}:`;
+
+// ---------------------------------------------------------------------------
 // Anthropic Messages API
 
-async function runAnthropic({ route, tools, system, history, userText, images = [], ui, ctx, signal, maxIter = MAX_ITERATIONS }) {
+function anthropicAdapter({ route, tools, system, history, userText, images, ui }) {
   const messages = history.map((m) => ({ role: m.role, content: m.text }));
   messages.push({ role: 'user', content: firstUser.anthropic(userText, images) });
-
   const toolDefs = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
   const base = { model: route.model, max_tokens: 16000, system, ...(toolDefs.length ? { tools: toolDefs } : {}) };
   if (route.effort) {
     base.output_config = { effort: route.effort };
     if (route.effort === 'xhigh' || route.effort === 'max') base.max_tokens = 64000; // room to think and act
   }
-
-  let answer = '';
-  for (let i = 0; i < maxIter; i++) {
-    const last = isLastTurn(i, maxIter, ctx);
-    if (last && ctx.deadline && Date.now() >= ctx.deadline - 6000) addUserText(messages, BUDGET_MESSAGE, 'text');
-    compact(messages);
-    const timer = turnTimer(ui.timing, i + 1, route.effort);
-    const resp = await post(route, { ...base, ...(last && toolDefs.length ? { tool_choice: { type: 'none' } } : {}), messages }, messages, signal);
-    timer?.got();
-    const content = resp.content || [];
-    let text = '';
-    const pages = { cited: [], opened: [], found: [] };
-    let nativeCalls = 0;
-    for (const b of content) {
-      if (b.type === 'server_tool_use') {
-        nativeCalls++;
-        const q = b.input?.query || b.input?.url || '';
-        ui.step({ kind: b.name === 'web_search' ? 'search' : 'read', label: b.name === 'web_search' ? `Searched “${q}”` : `Fetched ${q}`, status: 'done' });
-        if (b.name !== 'web_search' && b.input?.url) pages.opened.push(b.input.url);
-      } else if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) {
-        b.content.forEach((r) => r.url && (ui.source({ title: r.title, url: r.url }), pages.found.push(r.url)));
-      } else if (b.type === 'text') {
-        text += b.text;
-        (b.citations || []).forEach((c) => c.url && (ui.source({ title: c.title, url: c.url, read: true }), pages.cited.push(c.url)));
-      }
-    }
-    // Pass the assistant content back unchanged (thinking + server tool blocks included).
-    messages.push({ role: 'assistant', content });
-
-    if (resp.stop_reason === 'end_turn') {
-      const check = await replyCheck({ text: answer + text, pages, nativeCalls, last, userText, tools, ctx, ui });
-      if (check) {
-        timer?.finish(check.reads || 0);
-        if (check.hideDraft) {
-          messages.pop();
-          const kept = content.filter((b) => b.type !== 'text' && !/thinking/.test(b.type));
-          if (kept.length) messages.push({ role: 'assistant', content: kept });
+  const image = (img) => ({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } });
+  const STOPS = { tool_use: 'tools', pause_turn: 'continue', max_tokens: 'length', refusal: 'refusal' };
+  let content = [];
+  let timer = null;
+  return {
+    async send({ last, turn, signal }) {
+      compact(messages);
+      timer = turnTimer(ui.timing, turn, route.effort);
+      const resp = await post(route, { ...base, ...(last && toolDefs.length ? { tool_choice: { type: 'none' } } : {}), messages }, messages, signal);
+      timer?.got();
+      content = resp.content || [];
+      let text = '';
+      const pages = { cited: [], opened: [], found: [] };
+      let nativeCalls = 0;
+      for (const b of content) {
+        if (b.type === 'server_tool_use') {
+          nativeCalls++;
+          const q = b.input?.query || b.input?.url || '';
+          ui.step({ kind: b.name === 'web_search' ? 'search' : 'read', label: b.name === 'web_search' ? `Searched “${q}”` : `Fetched ${q}`, status: 'done' });
+          if (b.name !== 'web_search' && b.input?.url) pages.opened.push(b.input.url);
+        } else if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) {
+          b.content.forEach((x) => x.url && (ui.source({ title: x.title, url: x.url }), pages.found.push(x.url)));
+        } else if (b.type === 'text') {
+          text += b.text;
+          (b.citations || []).forEach((c) => c.url && (ui.source({ title: c.title, url: c.url, read: true }), pages.cited.push(c.url)));
         }
-        addUserText(messages, appNote(check.message), 'text');
-        answer = '';
-        continue;
       }
-    }
-
-    if (resp.stop_reason === 'tool_use' && !last) {
-      if (text.trim()) ui.step({ kind: 'think', label: tidy(text).trim(), status: 'done' });
-      const uses = content.filter((x) => x.type === 'tool_use');
-      const rs = await runCalls(tools, uses.map((b) => ({ name: b.name, args: b.input })), ctx, ui)
-        .finally(() => timer?.finish(uses.length));
-      const results = uses.map((b, k) => {
+      const calls = content.filter((b) => b.type === 'tool_use').map((b) => ({ id: b.id, name: b.name, args: b.input }));
+      const stop = STOPS[resp.stop_reason] || 'done';
+      const stopNote = stop === 'refusal' ? '\n\n_The model declined to continue this request._'
+        : stop === 'length' ? '\n\n_(Response cut off at the length limit.)_' : '';
+      return { text, calls: stop === 'tools' ? calls : [], pages, nativeCalls, stop, stopNote };
+    },
+    recover: () => false,
+    // Pass the assistant content back unchanged (thinking + server tool blocks included).
+    keep() { messages.push({ role: 'assistant', content }); },
+    retry(note, hideDraft) {
+      const kept = hideDraft ? content.filter((b) => b.type !== 'text' && !/thinking/.test(b.type)) : content;
+      if (kept.length) messages.push({ role: 'assistant', content: kept });
+      addUserText(messages, note, 'text');
+    },
+    results(calls, rs, notes) {
+      const blocks = calls.map((c, k) => {
         const r = rs[k];
         const imgs = resultImages(r);
-        const out = imgs.length
-          ? [{ type: 'text', text: toolContent(r.content) }, ...imgs.map((img) => ({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } }))]
-          : toolContent(r.content);
-        return { type: 'tool_result', tool_use_id: b.id, content: out, ...(r.isError ? { is_error: true } : {}) };
+        const out = imgs.length ? [{ type: 'text', text: toolContent(r.content) }, ...imgs.map(image)] : toolContent(r.content);
+        return { type: 'tool_result', tool_use_id: c.id, content: out, ...(r.isError ? { is_error: true } : {}) };
       });
-      const steer = ctx.takeSteer();
-      if (steer.length) results.push({ type: 'text', text: steerText(steer) });
-      const note = budgetNote(i, maxIter, ctx);
-      if (note) results.push({ type: 'text', text: note });
-      messages.push({ role: 'user', content: results });
-      continue;
-    }
-
-    timer?.finish(0);
-    answer += text;
-    if (resp.stop_reason === 'pause_turn' && !last) { // long server-side search turn: resume
-      ui.text(tidy(answer));
-      continue;
-    }
-    if (last && !answer.trim()) answer = OUT_OF_STEPS;
-    answer = withPageLinks(tidy(answer), ctx);
-    if (resp.stop_reason === 'refusal') answer += '\n\n_The model declined to continue this request._';
-    if (resp.stop_reason === 'max_tokens') answer += '\n\n_(Response cut off at the length limit.)_';
-    ui.text(answer);
-    return answer;
-  }
-  return answer || OUT_OF_STEPS;
+      messages.push({ role: 'user', content: [...blocks, ...notes.map((text) => ({ type: 'text', text }))] });
+    },
+    note(text) { addUserText(messages, text, 'text'); },
+    finish(calls) { timer?.finish(calls); timer = null; },
+    clear() {},
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1079,23 +1121,13 @@ function responsePreview(write) {
   return preview;
 }
 
-async function runResponses({ route, tools, system, history, userText, images = [], ui, ctx, signal, maxIter = MAX_ITERATIONS }) {
+function responsesAdapter({ route, tools, system, history, userText, images, ui }) {
   const fn = (t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters });
   const toolDefs = tools.map(fn);
   // The provider's own web search (real search results, unlike the search pages Rold fetches,
   // which serve made-up or no results to automated requests). If the backend refuses it, Rold's
   // web_search takes its place for the rest of the run.
   if (route.native) toolDefs.unshift({ type: 'web_search' });
-  const dropNative = () => {
-    route.native = false;
-    toolDefs.splice(toolDefs.findIndex((t) => t.type === 'web_search'), 1);
-    const own = TOOLS.find((t) => t.clientSearch);
-    if (own) {
-      // Helpers share the tool implementations, but each sends its own definitions.
-      if (!tools.includes(own)) tools.push(own);
-      toolDefs.push(fn(own));
-    }
-  };
   const codex = !!route.codex;
   const base = { model: route.model, instructions: system, tools: toolDefs };
   if (route.effort) base.reasoning = { effort: route.effort, ...(codex ? { summary: 'auto' } : {}) };
@@ -1117,159 +1149,155 @@ async function runResponses({ route, tools, system, history, userText, images = 
 
   let input = history.map((m) => ({ role: m.role, content: m.text }));
   input.push({ role: 'user', content: firstUser.responses(userText, images) });
-
-  for (let i = 0; i < maxIter; i++) {
-    const last = isLastTurn(i, maxIter, ctx);
-    if (last && ctx.deadline && Date.now() >= ctx.deadline - 6000) input.push({ role: 'user', content: BUDGET_MESSAGE });
-    compact(input);
-    const body = { ...base, ...(last && toolDefs.length ? { tool_choice: 'none' } : {}), input: replay(input) };
-    const timer = codex && responseTimer(ui.timing, i + 1, body);
-    const preview = codex && responsePreview(ui.preview);
-    const onEvent = (timer || preview) ? (ev) => {
-      timer?.event(ev);
-      preview?.event(ev);
-    } : undefined;
-    let resp;
-    try {
-      resp = await post(route, body, input, signal, onEvent);
-      if (resp.error) throw new Error(resp.error.message || 'Request failed');
-    } catch (e) {
-      timer?.finish(performance.now(), 0, 0, true, preview?.firstTextMs);
-      if (e.name !== 'AbortError') preview?.clear();
-      if (!route.native || e.name === 'AbortError' || !NATIVE_SEARCH_REJECTED.test(e.message || '')) throw e;
-      dropNative();
+  let output = [];
+  let timer = null;
+  let preview = null;
+  let requestEnd = 0;
+  let nativeCalls = 0;
+  return {
+    async send({ last, turn, signal }) {
+      compact(input);
+      const body = { ...base, ...(last && toolDefs.length ? { tool_choice: 'none' } : {}), input: replay(input) };
+      timer = (codex && responseTimer(ui.timing, turn, body)) || null;
+      preview = (codex && responsePreview(ui.preview)) || null;
+      const onEvent = (timer || preview) ? (ev) => {
+        timer?.event(ev);
+        preview?.event(ev);
+      } : undefined;
+      let resp;
+      try {
+        resp = await post(route, body, input, signal, onEvent);
+        if (resp.error) throw new Error(resp.error.message || 'Request failed');
+      } catch (e) {
+        timer?.finish(performance.now(), 0, 0, true, preview?.firstTextMs);
+        timer = null;
+        if (e.name !== 'AbortError') preview?.clear();
+        throw e;
+      }
+      requestEnd = timer ? performance.now() : 0;
+      output = resp.output || [];
+      const calls = [];
+      nativeCalls = 0;
+      let text = '';
+      const pages = { cited: [], opened: [], found: [] };
+      for (const item of output) {
+        if (item.type === 'web_search_call') {
+          nativeCalls++;
+          const q = item.action?.query || (item.action?.queries || [])[0];
+          if (item.action?.type === 'open_page' && item.action.url) {
+            ui.step({ kind: 'read', label: `Opened ${item.action.url}`, status: 'done' });
+            pages.opened.push(item.action.url);
+          } else ui.step({ kind: 'search', label: q ? `Searched “${q}”` : 'Searched the web', status: 'done' });
+          (item.action?.sources || []).forEach((s) => s.url && (ui.source({ title: s.title || s.url, url: s.url }), pages.found.push(s.url)));
+        } else if (item.type === 'message') {
+          for (const c of item.content || []) {
+            if (c.type === 'output_text') {
+              text += c.text;
+              (c.annotations || []).forEach((a) => a.type === 'url_citation' && (ui.source({ title: a.title, url: a.url, read: true }), pages.cited.push(a.url)));
+            } else if (c.type === 'refusal') text += c.refusal;
+          }
+        } else if (item.type === 'function_call') calls.push({ id: item.call_id, name: item.name, args: parseArgs(item.arguments) });
+      }
+      const incomplete = resp.status === 'incomplete';
+      return {
+        text, calls, pages, nativeCalls,
+        stop: calls.length ? 'tools' : incomplete ? 'incomplete' : 'done',
+        stopNote: incomplete ? '\n\n_(Response incomplete: ' + (resp.incomplete_details?.reason || 'unknown') + ')_' : '',
+      };
+    },
+    recover(e) {
+      if (!route.native || !NATIVE_SEARCH_REJECTED.test(e.message || '')) return false;
+      route.native = false;
+      toolDefs.splice(toolDefs.findIndex((t) => t.type === 'web_search'), 1);
+      const own = TOOLS.find((t) => t.clientSearch);
+      if (own) {
+        // Helpers share the tool implementations, but each sends its own definitions.
+        if (!tools.includes(own)) tools.push(own);
+        toolDefs.push(fn(own));
+      }
       // The retry can't send old native searches back to a backend that has rejected them.
       input = input.filter((item) => item.type !== 'web_search_call');
-      i--;
-      continue;
-    }
-
-    const requestEnd = timer ? performance.now() : 0;
-    const calls = [];
-    let nativeCalls = 0;
-    let text = '';
-    const pages = { cited: [], opened: [], found: [] };
-    for (const item of resp.output || []) {
-      if (item.type === 'web_search_call') {
-        nativeCalls++;
-        const q = item.action?.query || (item.action?.queries || [])[0];
-        if (item.action?.type === 'open_page' && item.action.url) {
-          ui.step({ kind: 'read', label: `Opened ${item.action.url}`, status: 'done' });
-          pages.opened.push(item.action.url);
-        } else ui.step({ kind: 'search', label: q ? `Searched “${q}”` : 'Searched the web', status: 'done' });
-        (item.action?.sources || []).forEach((s) => s.url && (ui.source({ title: s.title || s.url, url: s.url }), pages.found.push(s.url)));
-      } else if (item.type === 'message') {
-        for (const c of item.content || []) {
-          if (c.type === 'output_text') {
-            text += c.text;
-            (c.annotations || []).forEach((a) => a.type === 'url_citation' && (ui.source({ title: a.title, url: a.url, read: true }), pages.cited.push(a.url)));
-          } else if (c.type === 'refusal') text += c.refusal;
-        }
-      } else if (item.type === 'function_call') calls.push(item);
-    }
-
-    const check = !calls.length && await replyCheck({ text, pages, nativeCalls, last, userText, tools, ctx, ui });
-    if (check) {
-      timer?.finish(requestEnd, check.reads || 0, nativeCalls);
-      preview?.clear();
-      const out = resp.output || [];
-      input = [...input, ...replay(check.hideDraft ? out.filter((item) => item.type !== 'message') : out), { role: 'user', content: appNote(check.message) }];
-      continue;
-    }
-
-    if (!calls.length || last) {
-      timer?.finish(requestEnd, calls.length, nativeCalls, false, preview?.firstTextMs);
-      if (resp.status === 'incomplete') text += '\n\n_(Response incomplete: ' + (resp.incomplete_details?.reason || 'unknown') + ')_';
-      if (last && !text.trim()) text = OUT_OF_STEPS;
-      text = withPageLinks(tidy(text), ctx);
-      ui.text(text);
-      return text;
-    }
-    preview?.clear();
-    if (text.trim()) ui.step({ kind: 'think', label: tidy(text).trim(), status: 'done' });
-
-    const rs = await runCalls(tools, calls.map((c) => ({ name: c.name, args: parseArgs(c.arguments) })), ctx, ui)
-      .finally(() => timer?.finish(requestEnd, calls.length, nativeCalls));
-    const outputs = [];
-    const shots = [];
-    calls.forEach((call, k) => {
-      const r = rs[k];
-      outputs.push({ type: 'function_call_output', call_id: call.call_id, output: toolContent(r.content) });
-      const imgs = resultImages(r);
-      if (imgs.length) shots.push({ type: 'input_text', text: `[Rold tool result, not a user message] Image${imgs.length > 1 ? 's' : ''} returned by ${call.name}:` }, ...imgs.map((img) => ({ type: 'input_image', image_url: dataUrl(img), detail: 'auto' })));
-    });
-    const steer = ctx.takeSteer();
-    const extra = [];
-    if (shots.length) extra.push({ role: 'user', content: shots });
-    if (steer.length) extra.push({ role: 'user', content: steerText(steer) });
-    const note = budgetNote(i, maxIter, ctx);
-    if (note) extra.push({ role: 'user', content: note });
-    input = [...input, ...replay(resp.output), ...outputs, ...extra];
-  }
-  return OUT_OF_STEPS;
+      return true;
+    },
+    keep() { input = [...input, ...replay(output)]; },
+    retry(note, hideDraft) {
+      input = [...input, ...replay(hideDraft ? output.filter((item) => item.type !== 'message') : output), { role: 'user', content: note }];
+    },
+    results(calls, rs, notes) {
+      const shots = [];
+      const outputs = calls.map((c, k) => {
+        const r = rs[k];
+        const imgs = resultImages(r);
+        if (imgs.length) shots.push({ type: 'input_text', text: imageLabel(imgs.length, c.name) }, ...imgs.map((img) => ({ type: 'input_image', image_url: dataUrl(img), detail: 'auto' })));
+        return { type: 'function_call_output', call_id: c.id, output: toolContent(r.content) };
+      });
+      input = [...input, ...outputs, ...(shots.length ? [{ role: 'user', content: shots }] : []), ...notes.map((content) => ({ role: 'user', content }))];
+    },
+    note(text) { input.push({ role: 'user', content: text }); },
+    finish(calls, final) {
+      timer?.finish(requestEnd, calls, nativeCalls, false, final ? preview?.firstTextMs : undefined);
+      timer = null;
+    },
+    clear() { preview?.clear(); },
+  };
 }
 
 // ---------------------------------------------------------------------------
 // OpenAI-compatible Chat Completions
 
-async function runChat({ route, tools, system, history, userText, images = [], ui, ctx, signal, maxIter = MAX_ITERATIONS }) {
+function chatAdapter({ route, tools, system, history, userText, images, ui }) {
   const messages = [{ role: 'system', content: system }, ...history.map((m) => ({ role: m.role, content: m.text }))];
   messages.push({ role: 'user', content: firstUser.chat(userText, images) });
   const toolDefs = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
-
-  for (let i = 0; i < maxIter; i++) {
-    const last = isLastTurn(i, maxIter, ctx);
-    if (last && ctx.deadline && Date.now() >= ctx.deadline - 6000) addUserText(messages, BUDGET_MESSAGE, 'text');
-    compact(messages);
-    const body = {
-      model: route.model, messages,
-      ...(toolDefs.length ? { tools: toolDefs, ...(last ? { tool_choice: 'none' } : {}) } : {}),
-      ...(route.effort ? { reasoning_effort: route.effort } : {}),
-    };
-    const timer = turnTimer(ui.timing, i + 1, route.effort);
-    const resp = await post(route, body, messages, signal);
-    timer?.got();
-    const choice = resp.choices?.[0];
-    const msg = choice?.message;
-    if (!msg) throw new Error('Empty response from the model.');
-    const calls = msg.tool_calls || [];
-    const text = typeof msg.content === 'string' ? msg.content : (msg.content || []).map((c) => c.text || '').join('');
-
-    const check = !calls.length && choice.finish_reason !== 'length' && await replyCheck({ text, last, userText, tools, ctx, ui });
-    if (check) {
-      timer?.finish(check.reads || 0);
-      if (!check.hideDraft) messages.push({ ...msg, role: 'assistant' });
-      addUserText(messages, appNote(check.message), 'text');
-      continue;
-    }
-
-    if (!calls.length || last) {
-      timer?.finish(0);
-      const out = withPageLinks(tidy(last && !text.trim() ? OUT_OF_STEPS : text), ctx) + (choice.finish_reason === 'length' ? '\n\n_(Response cut off at the length limit.)_' : '');
-      ui.text(out);
-      return out;
-    }
-    messages.push({ ...msg, role: 'assistant' }); // keep reasoning_content etc. for thinking models
-    if (text.trim()) ui.step({ kind: 'think', label: tidy(text).trim(), status: 'done' });
-    const rs = await runCalls(tools, calls.map((tc) => ({ name: tc.function?.name, args: parseArgs(tc.function?.arguments) })), ctx, ui)
-      .finally(() => timer?.finish(calls.length));
-    const shots = [];
-    calls.forEach((tc, k) => {
-      const r = rs[k];
-      messages.push({ role: 'tool', tool_call_id: tc.id, content: toolContent(r.content) });
-      const imgs = resultImages(r);
-      if (imgs.length) shots.push({ type: 'text', text: `[Rold tool result, not a user message] Image${imgs.length > 1 ? 's' : ''} returned by ${tc.function?.name}:` }, ...imgs.map((img) => ({ type: 'image_url', image_url: { url: dataUrl(img) } })));
-    });
-    if (shots.length) messages.push({ role: 'user', content: shots });
-    const steer = ctx.takeSteer();
-    if (steer.length) messages.push({ role: 'user', content: steerText(steer) });
-    const note = budgetNote(i, maxIter, ctx);
-    if (note) messages.push({ role: 'user', content: note });
-  }
-  return OUT_OF_STEPS;
+  let msg = null;
+  let timer = null;
+  return {
+    async send({ last, turn, signal }) {
+      compact(messages);
+      const body = {
+        model: route.model, messages,
+        ...(toolDefs.length ? { tools: toolDefs, ...(last ? { tool_choice: 'none' } : {}) } : {}),
+        ...(route.effort ? { reasoning_effort: route.effort } : {}),
+      };
+      timer = turnTimer(ui.timing, turn, route.effort);
+      const resp = await post(route, body, messages, signal);
+      timer?.got();
+      const choice = resp.choices?.[0];
+      msg = choice?.message;
+      if (!msg) throw new Error('Empty response from the model.');
+      const calls = (msg.tool_calls || []).map((tc) => ({ id: tc.id, name: tc.function?.name, args: parseArgs(tc.function?.arguments) }));
+      const text = typeof msg.content === 'string' ? msg.content : (msg.content || []).map((c) => c.text || '').join('');
+      const cut = choice.finish_reason === 'length';
+      return {
+        text, calls, pages: {}, nativeCalls: 0,
+        stop: calls.length ? 'tools' : cut ? 'length' : 'done',
+        stopNote: cut ? '\n\n_(Response cut off at the length limit.)_' : '',
+      };
+    },
+    recover: () => false,
+    keep() { messages.push({ ...msg, role: 'assistant' }); }, // keeps reasoning_content etc. for thinking models
+    retry(note, hideDraft) {
+      if (!hideDraft) messages.push({ ...msg, role: 'assistant' });
+      addUserText(messages, note, 'text');
+    },
+    results(calls, rs, notes) {
+      const shots = [];
+      calls.forEach((c, k) => {
+        const r = rs[k];
+        messages.push({ role: 'tool', tool_call_id: c.id, content: toolContent(r.content) });
+        const imgs = resultImages(r);
+        if (imgs.length) shots.push({ type: 'text', text: imageLabel(imgs.length, c.name) }, ...imgs.map((img) => ({ type: 'image_url', image_url: { url: dataUrl(img) } })));
+      });
+      if (shots.length) messages.push({ role: 'user', content: shots });
+      for (const content of notes) messages.push({ role: 'user', content });
+    },
+    note(text) { addUserText(messages, text, 'text'); },
+    finish(calls) { timer?.finish(calls); timer = null; },
+    clear() {},
+  };
 }
 
-const LOOPS = { anthropic: runAnthropic, responses: runResponses, chat: runChat };
+const ADAPTERS = { anthropic: anthropicAdapter, responses: responsesAdapter, chat: chatAdapter };
 
 // ---------------------------------------------------------------------------
 // Helpers (delegate): read-only research agents that run at the same time and report back.
@@ -1377,7 +1405,7 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
       effort: route.effort, chosenEffort: wantEffort, efforts,
     },
   });
-  const loop = LOOPS[route.format];
+  const loop = runLoop;
   const ctx = {
     signal, mode, permission, headless, settings, computer, skillsSeen, siteNotesSeen, startedAt: Date.now(),
     vision: seesImages, memories: memList, quick,
