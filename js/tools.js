@@ -3100,7 +3100,7 @@ export const TOOLS = [
         if (ctx.signal?.aborted) stop();
         ctx.signal?.addEventListener('abort', stop, { once: true });
         let timer;
-        const limit = ctx.deadline ? Math.max(1, Math.min(12000, ctx.deadline - Date.now() - 500)) : 12000;
+        const limit = ctx.deadline ? Math.max(1, Math.min(16000, ctx.deadline - Date.now() - 500)) : 16000;
         const timeout = new Promise((resolve) => { timer = setTimeout(() => {
           ctl.abort();
           resolve({ content: `Could not read ${url} in time; its contents are unconfirmed.`, isError: true });
