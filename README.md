@@ -12,7 +12,7 @@
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-8b7bff?style=for-the-badge)](manifest.json)
 [![License: MIT](https://img.shields.io/badge/license-MIT-ff8a4c?style=for-the-badge)](LICENSE)
 
-An AI chat on every new tab that is also a browsing agent, for Chrome, Edge, Brave, Opera, Vivaldi and other Chromium browsers, and Firefox. It searches the web, reads pages, and opens, clicks and types in your tabs, with **OpenCode Zen** (pay per use), **OpenCode Go** (subscription) or your **ChatGPT** plan, for Claude, GPT, Kimi, GLM and more.
+An AI chat on every new tab that is also a browsing agent, for Chrome, Edge, Brave, Opera, Vivaldi and other Chromium browsers, and Firefox. It searches the web, reads pages, and opens, clicks and types in your tabs, with **OpenCode Zen** (pay per use), **OpenCode Go** (subscription), your **ChatGPT** plan or your **Claude** plan through Claude Code, for Claude, GPT, Kimi, GLM and more.
 
 </div>
 
@@ -113,11 +113,16 @@ To build both zips from the source, run `store/build.ps1` (they land in `dist/`)
 | **OpenCode Zen** | Pay per use | Key from [opencode.ai/zen](https://opencode.ai/zen) and a prepaid balance | Zen's paid models: Claude, GPT, Kimi, GLM, Qwen, DeepSeek… |
 | **OpenCode Go** | Subscription | Key from your [OpenCode Go](https://opencode.ai/console/go) subscription | Everything in Go, including its free models |
 | **ChatGPT** | Subscription | Sign in with a paid ChatGPT account (Plus, Pro, Business…). No API key | The GPT models your plan offers in Codex |
+| **Claude Code** | Subscription | [Claude Code](https://claude.com/claude-code) on this computer, signed in to your Claude plan (Pro, Max…), Node.js, and a one-time setup. No API key | Sonnet, Opus, Fable and Haiku |
 
-ChatGPT usage counts toward your plan's Codex limits. Under the chat box you switch provider, model and thinking effort.
+ChatGPT usage counts toward your plan's Codex limits, and Claude Code usage toward your Claude plan's limits. Under the chat box you switch provider, model and thinking effort.
+
+**Claude Code setup (Windows, once):** install Claude Code and run `claude` once to sign in. In the Rold folder, right-click `native\install.ps1` → Run with PowerShell. Then in Rold: Settings → Claude Code → Connect (the browser asks to let Rold talk to apps on this computer). Rold sends your messages to the `claude` command, and Claude uses Rold's browser tools. With Claude Code, a switch under the chat box picks:
+- **Default**: the browser and web search only. Claude Code runs from an empty folder with none of its own file or command tools.
+- **Files and terminal**: adds Claude Code's tools for files and commands in one folder (Documents\Rold, or the one you set). Every command or file change asks you first, and Read only refuses them all.
 
 > [!NOTE]
-> Claude models are used through OpenCode Zen or OpenCode Go. Anthropic accounts and OpenAI API keys aren't supported.
+> OpenAI API keys and Anthropic API keys aren't supported.
 
 <details>
 <summary><b>Everything the agent can do</b></summary>
@@ -181,6 +186,7 @@ js/place.js           the user's country from the time zone
 js/skills.js          built-in guides for popular sites
 js/update.js          Settings → Updates: checks GitHub and installs new versions
 js/oauth.js           ChatGPT sign-in
+native/               the bridge to Claude Code (host.mjs) and its setup script (install.ps1)
 js/compat.js          what differs between Chromium browsers and Firefox
 js/markdown.js        safe markdown renderer
 js/page.js            scripts run inside web pages: element snapshot, clicks, typing, highlights

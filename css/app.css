@@ -461,6 +461,9 @@ select option { background: var(--raised); color: var(--text); }
 .acct-row [data-signin]:disabled { opacity: 0.6; }
 .acct-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .status { font-size: 13px; color: var(--text-3); word-break: break-word; }
+.set-help { margin: 0 0 6px; font-size: 13px; line-height: 1.5; color: var(--text-3); }
+.set-help code { font-size: 12px; }
+.set-cmd { display: block; padding: 6px 8px; border-radius: 6px; background: var(--line); user-select: all; overflow-wrap: anywhere; }
 .status.good { color: var(--text-2); }
 .status.bad { color: var(--bad); }
 .up-status { padding: 0 0 14px; }

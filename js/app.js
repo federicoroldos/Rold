@@ -155,6 +155,10 @@ function shell() {
               <button type="button" class="tool-btn" id="permPill"></button>
               <div class="popover perm-menu" id="permMenu" hidden></div>
             </div>
+            <div class="tool-wrap" id="ccModeWrap" hidden>
+              <button type="button" class="tool-btn" id="ccModePill"></button>
+              <div class="popover perm-menu" id="ccModeMenu" hidden></div>
+            </div>
             <span class="spacer"></span>
             <div class="mode-switch" id="modeSwitch" role="radiogroup" aria-label="Send to" title="Switch with Tab">
               <span class="ms-thumb"></span>
@@ -676,6 +680,38 @@ function renderPermPill() {
   $('#permPill').innerHTML = `${ICONS.shield}<span class="t-label">${PERMISSIONS[p]}</span>`;
   $('#permPill').title = `Permissions: ${PERMISSIONS[p]}`;
   $('#permPill').dataset.level = p;
+  renderClaudeMode();
+}
+
+// Claude Code only: Default keeps it to the browser; Files and terminal adds Claude Code's own
+// tools in one folder, and each change or command asks first.
+const CLAUDE_MODES = {
+  default: { label: 'Default', sub: 'Browser and web search only', icon: 'globe' },
+  files: { label: 'Files and terminal', sub: 'Adds files and commands in your Rold folder; asks before each change', icon: 'file' },
+};
+function renderClaudeMode() {
+  const on = settings.provider === 'claudecli' && isConfigured(settings);
+  $('#ccModeWrap').hidden = !on;
+  if (!on) return;
+  const mode = settings.providers.claudecli.mode === 'files' ? 'files' : 'default';
+  $('#ccModePill').innerHTML = `${ICONS[CLAUDE_MODES[mode].icon]}<span class="t-label">${CLAUDE_MODES[mode].label}</span>`;
+  $('#ccModePill').title = `Claude Code: ${CLAUDE_MODES[mode].sub}`;
+  $('#ccModePill').dataset.level = mode === 'files' ? 'full' : 'guard';
+}
+
+function renderClaudeModeMenu() {
+  const cur = settings.providers.claudecli.mode === 'files' ? 'files' : 'default';
+  $('#ccModeMenu').innerHTML = Object.entries(CLAUDE_MODES)
+    .map(([v, m]) => `<button type="button" class="mm-item ${v === cur ? 'active' : ''}" data-ccmode="${v}">
+      <span class="mm-text"><span class="mm-name">${m.label}</span><span class="mm-sub">${m.sub}</span></span>${v === cur ? ICONS.check : ''}</button>`)
+    .join('');
+}
+
+function toggleClaudeModeMenu(show) {
+  const menu = $('#ccModeMenu');
+  const open = show ?? menu.hidden;
+  if (open) { closeMenus('ccModeMenu'); renderClaudeModeMenu(); }
+  menu.hidden = !open;
 }
 
 function renderPermMenu() {
@@ -692,7 +728,7 @@ function togglePermMenu(show) {
   menu.hidden = !open;
 }
 
-const MENUS = ['modelMenu', 'effortMenu', 'permMenu'];
+const MENUS = ['modelMenu', 'effortMenu', 'permMenu', 'ccModeMenu'];
 function closeMenus(except) {
   MENUS.forEach((id) => id !== except && ($('#' + id).hidden = true));
 }
@@ -1280,11 +1316,28 @@ function accountField(key) {
     </div>`;
 }
 
+// Claude Code: no key or sign-in here. Rold reaches the claude command through its native host.
+function localField(key) {
+  const cfg = settings.providers[key];
+  return `<div class="field"><span>Claude Code on this computer</span>
+      <div class="key-row acct-row">${cfg.connected
+        ? `<span class="acct-name">Connected${cfg.version ? ` <span class="plan">(Claude Code ${esc(cfg.version)})</span>` : ''}</span>
+           <button type="button" class="btn small" data-loadmodels>Check again</button>`
+        : '<button type="button" class="btn" data-loadmodels>Connect</button>'}</div>
+    </div>
+    <p class="set-help">Runs on your Claude plan through the <code>claude</code> command, with no API key.${cfg.connected ? '' : ` Set up once: install Claude Code and sign in by running <code>claude</code>. Then, in the Rold folder, right-click <code>native\\install.ps1</code> and choose Run with PowerShell, or run this there:</p>
+    <p class="set-help"><code class="set-cmd">powershell -ExecutionPolicy Bypass -File native\\install.ps1 -ExtensionId ${esc(chrome.runtime.id)}</code></p>
+    <p class="set-help">Then press Connect.`}</p>
+    <label class="field"><span>Folder for Files and terminal</span>
+      <input data-f="folder" value="${esc(cfg.folder || '')}" placeholder="Documents\\Rold" spellcheck="false" autocomplete="off">
+    </label>`;
+}
+
 function providerPane(key) {
   const p = PROVIDERS[key];
   const cfg = settings.providers[key];
   return `<div class="pane" data-pane="${key}">
-    ${p.oauth ? accountField(key) : `<label class="field"><span>API key</span>
+    ${p.local ? localField(key) : p.oauth ? accountField(key) : `<label class="field"><span>API key</span>
       <div class="key-row"><input data-f="apiKey" type="password" value="${esc(cfg.apiKey || '')}" placeholder="${esc(p.keyHint)}" spellcheck="false" autocomplete="off">
       <button type="button" class="btn small" data-showkey>Show</button></div>
     </label>`}
@@ -1640,7 +1693,7 @@ function refreshTabDots() {
 // Why a provider can't be used yet ('' when it can).
 function useBlock(key) {
   const cfg = settings.providers[key];
-  if (!hasCredentials(cfg)) return PROVIDERS[key].oauth ? 'Sign in first' : 'Add your API key first';
+  if (!hasCredentials(cfg)) return PROVIDERS[key].local ? 'Connect first' : PROVIDERS[key].oauth ? 'Sign in first' : 'Add your API key first';
   return cfg.model ? '' : 'Choose a model first';
 }
 
@@ -1693,9 +1746,9 @@ async function loadModels(key) {
     const s = pane() && $('[data-status]', pane());
     if (s) { s.className = `status ${cls}`; s.textContent = text; }
   };
-  if (!hasCredentials(cfg)) { setStatus('', ''); return false; }
+  if (!hasCredentials(cfg) && !PROVIDERS[key].local) { setStatus('', ''); return false; }
   const seq = (loadSeq[key] = (loadSeq[key] || 0) + 1);
-  setStatus('', 'Loading models');
+  setStatus('', PROVIDERS[key].local ? 'Connecting' : 'Loading models');
   let ok = false;
   try {
     const models = await listModels(key, cfg);
@@ -1712,6 +1765,13 @@ async function loadModels(key) {
   }
   await saveSettings(settings);
   const p = pane();
+  // The connection line (Connected / Connect) changes with the result.
+  if (p && PROVIDERS[key].local) {
+    const field = $('.field', p);
+    const tmp = document.createElement('div');
+    tmp.innerHTML = localField(key);
+    field.replaceWith(tmp.firstElementChild);
+  }
   if (p) {
     $('[data-f="model"]', p).innerHTML = modelOptions(cfg);
     refreshTabDots();
@@ -1918,7 +1978,19 @@ function bindSettings() {
       e.target.closest('[data-showkey]').textContent = inp.type === 'password' ? 'Show' : 'Hide';
       return;
     }
-    if (e.target.closest('[data-loadmodels]')) return loadModels(pane.dataset.pane);
+    if (e.target.closest('[data-loadmodels]')) {
+      const key = pane.dataset.pane;
+      if (PROVIDERS[key].local && !chrome.runtime.connectNative) {
+        const granted = await chrome.permissions.request({ permissions: ['nativeMessaging'] }).catch(() => false);
+        if (!granted) {
+          const s = $('[data-status]', pane);
+          s.className = 'status bad';
+          s.textContent = `${BROWSER} did not allow Rold to talk to Claude Code.`;
+          return;
+        }
+      }
+      return loadModels(key);
+    }
     if (e.target.closest('[data-signin]')) return signIn(pane);
     if (e.target.closest('[data-signout]')) return signOut(pane);
     if (e.target.closest('[data-use]')) {
@@ -1927,7 +1999,7 @@ function bindSettings() {
       if (!isConfigured(settings, key)) {
         const s = $('[data-status]', pane);
         s.className = 'status bad';
-        s.textContent = hasCredentials(cfg) ? 'Choose a model first.' : PROVIDERS[key].oauth ? 'Sign in first.' : 'Add your API key first.';
+        s.textContent = hasCredentials(cfg) ? 'Choose a model first.' : PROVIDERS[key].local ? 'Connect first.' : PROVIDERS[key].oauth ? 'Sign in first.' : 'Add your API key first.';
         return;
       }
       settings.provider = key;
@@ -2265,6 +2337,16 @@ function bind() {
     toggleEffortMenu(false);
   });
   $('#permPill').addEventListener('click', (e) => { e.stopPropagation(); togglePermMenu(); });
+  $('#ccModePill').addEventListener('click', (e) => { e.stopPropagation(); toggleClaudeModeMenu(); });
+  $('#ccModeMenu').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const item = e.target.closest('[data-ccmode]');
+    if (!item) return;
+    settings.providers.claudecli.mode = item.dataset.ccmode;
+    saveSettings(settings);
+    renderClaudeMode();
+    toggleClaudeModeMenu(false);
+  });
   $('#permMenu').addEventListener('click', (e) => {
     e.stopPropagation();
     const item = e.target.closest('[data-perm]');

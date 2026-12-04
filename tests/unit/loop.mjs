@@ -1,5 +1,5 @@
 // Offline check of the agent loop for every model API (Anthropic Messages, OpenAI Responses,
-// Chat Completions): a scripted model replies, and the test checks what Rold sends back and
+// Chat Completions, Claude Code): a scripted model replies, and the test checks what Rold sends back and
 // answers. It tests the conversation protocol only; no web page is involved.
 //   node tests/unit/loop.mjs
 import assert from 'node:assert/strict';
@@ -213,6 +213,105 @@ await test('chat: backend that ignores the stream request', async () => {
   ], { live: true });
   assert.match(answer, /Argentina/);
 });
+
+// ---- Claude Code (the claude command through Rold's native host): a scripted host replies.
+async function claudeChat(host, { mode = 'default', permission = 'guard', confirm = async () => false, userText = 'quién ganó el mundial 2022' } = {}) {
+  const posted = [];
+  const asked = [];
+  const base = globalThis.chrome;
+  const connect = () => {
+    const onMsg = [];
+    return {
+      onMessage: { addListener: (f) => onMsg.push(f) },
+      onDisconnect: { addListener() {} },
+      postMessage(m) { posted.push(m); setTimeout(() => host(m, (out) => onMsg.forEach((f) => f(out)))); },
+      disconnect() {},
+    };
+  };
+  const runtime = new Proxy({}, { get: (t, k) => (k === 'connectNative' ? connect : k === 'lastError' ? undefined : base.runtime[k]) });
+  globalThis.chrome = new Proxy({}, { get: (t, k) => (k === 'runtime' ? runtime : base[k]) });
+  try {
+    const model = 'claude-sonnet-5-5';
+    const ui = { step: () => 1, updateStep() {}, source() {}, text() {}, log() {}, confirm: async (t) => { asked.push(t); return confirm(t); } };
+    const settings = {
+      provider: 'claudecli', permission, memory: { enabled: false, reads: false }, computerUse: false,
+      providers: { claudecli: { connected: true, model, models: [model], efforts: { [model]: ['low'] }, mode } },
+      effortByModel: { [`claudecli:${model}`]: 'low' },
+    };
+    const answer = await runAgent({ settings, history: [], userText, ui, headless: true, mode: 'chat' });
+    await new Promise((r) => setTimeout(r, 10));
+    return { answer, posted, asked };
+  } finally {
+    globalThis.chrome = base;
+  }
+}
+const ev = (e) => ({ type: 'event', ev: e });
+const said = (text) => [
+  ev({ type: 'assistant', message: { content: [{ type: 'text', text }] } }),
+  ev({ type: 'stream_event', event: { type: 'message_delta', delta: { stop_reason: 'end_turn' } } }),
+  ev({ type: 'result', subtype: 'success', is_error: false, result: text }),
+];
+
+await test('claude code: Rold tool round through the host, then the answer', async () => {
+  const { answer, posted } = await claudeChat((m, emit) => {
+    if (m.type === 'user') {
+      emit(ev({ type: 'assistant', message: { content: [{ type: 'text', text: 'Checking.' }, { type: 'tool_use', id: 't1', name: 'mcp__rold__no_such_tool', input: { a: 1 } }] } }));
+      emit(ev({ type: 'stream_event', event: { type: 'message_delta', delta: { stop_reason: 'tool_use' } } }));
+      emit({ type: 'call', id: 't1', name: 'no_such_tool', args: { a: 1 } });
+    }
+    if (m.type === 'result') said('Argentina ([fifa.com](https://www.fifa.com/a)).').forEach(emit);
+  });
+  assert.match(answer, /Argentina/);
+  const start = posted.find((m) => m.type === 'start');
+  assert.equal(start.model, 'claude-sonnet-5-5');
+  assert.equal(start.effort, 'low');
+  assert.equal(start.files, false);
+  assert.ok(start.nativeSearch, "Claude's web search offered");
+  assert.ok(!start.tools.some((t) => t.name === 'web_search'), 'Rold search left out when Claude searches');
+  assert.ok(start.tools.every((t) => t.inputSchema), 'tools sent as MCP tools');
+  const result = posted.find((m) => m.type === 'result');
+  assert.equal(result.id, 't1');
+  assert.match(result.content[0].text, /^\[Rold tool result/);
+  assert.equal(posted.at(-1).type, 'stop', 'Claude Code stopped when the task ended');
+});
+
+await test('claude code: default mode refuses file and terminal tools without asking', async () => {
+  const { answer, posted, asked } = await claudeChat((m, emit) => {
+    if (m.type === 'user') emit({ type: 'permission', requestId: 'p1', tool: 'Bash', input: { command: 'del x' } });
+    if (m.type === 'permission') said('Argentina ([fifa.com](https://www.fifa.com/a)).').forEach(emit);
+  });
+  assert.match(answer, /Argentina/);
+  assert.equal(asked.length, 0);
+  assert.equal(posted.find((m) => m.type === 'permission').allow, false);
+});
+
+await test('claude code: files and terminal asks the user first', async () => {
+  const { posted, asked } = await claudeChat((m, emit) => {
+    if (m.type === 'user') emit({ type: 'permission', requestId: 'p1', tool: 'Write', input: { file_path: 'C:/x/a.txt' } });
+    if (m.type === 'permission') said('Saved a.txt ([fifa.com](https://www.fifa.com/a)).').forEach(emit);
+  }, { mode: 'files', confirm: async () => true });
+  const start = posted.find((m) => m.type === 'start');
+  assert.equal(start.files, true);
+  assert.match(start.system, /Files and terminal/);
+  assert.deepEqual(asked, ['Create or replace the file C:/x/a.txt']);
+  assert.equal(posted.find((m) => m.type === 'permission').allow, true);
+});
+
+await test('claude code: Read only denies even in files mode', async () => {
+  const { posted, asked } = await claudeChat((m, emit) => {
+    if (m.type === 'user') emit({ type: 'permission', requestId: 'p1', tool: 'Bash', input: { command: 'echo hi' } });
+    if (m.type === 'permission') said('Argentina ([fifa.com](https://www.fifa.com/a)).').forEach(emit);
+  }, { mode: 'files', permission: 'read', confirm: async () => true });
+  assert.equal(asked.length, 0);
+  assert.equal(posted.find((m) => m.type === 'permission').allow, false);
+});
+
+await test('claude code: an error from Claude Code reaches the user', async () => {
+  await assert.rejects(claudeChat((m, emit) => {
+    if (m.type === 'user') emit(ev({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'Claude usage limit reached' }));
+  }), /usage limit/);
+});
+
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${passed} passed`);

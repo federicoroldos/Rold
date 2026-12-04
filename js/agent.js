@@ -204,6 +204,10 @@ function resolveRoute(settings, sessionId) {
       },
     };
   }
+  if (key === 'claudecli') {
+    if (!cfg.connected) throw new Error(CLAUDE_SETUP);
+    return { format: 'claude', model, files: cfg.mode === 'files', folder: cfg.folder || '' };
+  }
   if (!isOpenCode(key)) throw new Error('Pick a provider in Settings first.');
   if (!modelAllowed(key, model)) throw new Error(`"${model}" is a free model, and OpenCode Zen's free models only work inside OpenCode's own app. Pick a paid model, or use OpenCode Go.`);
 
@@ -1008,9 +1012,18 @@ const firstUser = {
 //   note(text)                 adds an app note before the next request
 //   finish(calls, final)       reports the turn's timing
 //   clear()                    removes a streamed draft from the screen
+//   close()                    (optional) ends the adapter's own process or connection
 
-async function runLoop({ route, tools, system, history, userText, images = [], ui, ctx, signal, maxIter = MAX_ITERATIONS }) {
-  const api = ADAPTERS[route.format]({ route, tools, system, history, userText, images, ui });
+async function runLoop(opts) {
+  const api = ADAPTERS[opts.route.format]({ ...opts, images: opts.images || [] });
+  try {
+    return await runTurns(api, opts);
+  } finally {
+    api.close?.(); // adapters with a process or connection of their own end it here
+  }
+}
+
+async function runTurns(api, { tools, userText, ui, ctx, signal, maxIter = MAX_ITERATIONS }) {
   let answer = ''; // text of earlier parts of a resumed turn
   for (let i = 0; i < maxIter; i++) {
     const last = isLastTurn(i, maxIter, ctx);
@@ -1452,7 +1465,231 @@ function draftPreview(write) {
   };
 }
 
-const ADAPTERS = { anthropic: anthropicAdapter, responses: responsesAdapter, chat: chatAdapter };
+// ---------------------------------------------------------------------------
+// Claude Code: the `claude` command on this computer, billed to the user's Claude plan. Rold talks
+// to it through its native host (native/host.mjs). Claude runs its own turn loop there, and every
+// call to one of Rold's tools stops here: this adapter hands the calls to runLoop like any other
+// model's, so Rold's checks, time budget and notes apply the same way. Claude's own tools (web
+// search; files and terminal when the user picks that mode) run inside Claude Code and show as steps.
+
+const CLAUDE_HOST = 'com.rold.claude';
+const ROLD_TOOL = 'mcp__rold__';
+export const CLAUDE_SETUP = "Rold can't reach Claude Code on this computer. Install Claude Code and sign in (run claude once), then run Rold's setup: native\\install.ps1 in the Rold folder.";
+
+function claudePort() {
+  if (!globalThis.chrome?.runtime?.connectNative) throw new Error(`${CLAUDE_SETUP} (Allow Rold to talk to apps on this computer in Settings → Claude Code.)`);
+  const port = chrome.runtime.connectNative(CLAUDE_HOST);
+  const queue = [];
+  let wake = null;
+  let gone = '';
+  port.onMessage.addListener((m) => { queue.push(m); wake?.(); });
+  port.onDisconnect.addListener(() => { gone = chrome.runtime.lastError?.message || 'Claude Code stopped.'; wake?.(); });
+  return {
+    post(m) { if (!gone) port.postMessage(m); },
+    async next(signal) {
+      while (!queue.length) {
+        if (gone) throw new Error(/not found|forbidden|not registered/i.test(gone) ? CLAUDE_SETUP : `Claude Code stopped: ${gone}`);
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        await new Promise((r) => { wake = r; setTimeout(r, 1000); });
+        wake = null;
+      }
+      return queue.shift();
+    },
+    close() {
+      if (gone) return;
+      try { port.postMessage({ type: 'stop' }); } catch {}
+      gone = 'closed';
+      setTimeout(() => { try { port.disconnect(); } catch {} }, 500);
+    },
+  };
+}
+
+// Checks that the host and the claude command work: { claude: version } or throws.
+export async function claudeHello() {
+  const port = claudePort();
+  try {
+    const timeout = AbortSignal.timeout(30000);
+    port.post({ type: 'hello' });
+    for (;;) {
+      const m = await port.next(timeout).catch((e) => { throw e.name === 'AbortError' ? new Error('Claude Code did not answer.') : e; });
+      if (m.type !== 'hello') continue;
+      if (m.error || !m.claude) throw new Error(m.error || CLAUDE_SETUP);
+      return m;
+    }
+  } finally {
+    port.close();
+  }
+}
+
+export const CLAUDE_MODELS = ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'];
+const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+const FILES_SECTION = `
+
+## Files and terminal (this chat)
+The user turned on files and terminal: besides the browser you have Claude Code's tools for files and commands (Read, Write, Edit, Glob, Grep, Bash or PowerShell, Task) in your working folder (the current directory). Each command or file change asks the user first; if they deny one, don't retry it in another way, say what you couldn't do. Save files the user asks for in the working folder unless they name another place, and say where you saved them.`;
+
+const base = (p) => String(p || '').split(/[\\/]/).pop();
+function nativeStep(name, input = {}) {
+  const cut = (s, n = 90) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+  if (name === 'WebSearch') return { kind: 'search', label: `Searched “${cut(input.query, 70)}”` };
+  if (name === 'Bash' || name === 'PowerShell') return { kind: 'code', label: `Ran ${cut(input.description || input.command)}` };
+  if (name === 'Read') return { kind: 'file', label: `Read ${base(input.file_path)}` };
+  if (name === 'Write') return { kind: 'file', label: `Wrote ${base(input.file_path)}` };
+  if (name === 'Edit') return { kind: 'file', label: `Edited ${base(input.file_path)}` };
+  if (name === 'Glob' || name === 'Grep') return { kind: 'file', label: `Looked for ${cut(input.pattern, 60)}` };
+  if (name === 'Task' || name === 'Agent') return { kind: 'delegate', label: `Helper: ${cut(input.description, 70)}` };
+  if (name === 'TodoWrite') return { kind: 'todo', label: 'Updated the plan' };
+  return { kind: 'code', label: name };
+}
+
+// What the user approves before Claude changes a file or runs a command.
+function permissionText(tool, input = {}) {
+  if (tool === 'Bash' || tool === 'PowerShell') return `Run this ${tool === 'PowerShell' ? 'PowerShell' : 'terminal'} command: ${String(input.command || '').slice(0, 600)}`;
+  if (tool === 'Write') return `Create or replace the file ${input.file_path}`;
+  if (tool === 'Edit') return `Edit the file ${input.file_path}`;
+  if (tool === 'NotebookEdit') return `Edit the notebook ${input.notebook_path}`;
+  return `${tool}: ${JSON.stringify(input).slice(0, 400)}`;
+}
+
+function claudeAdapter({ route, tools, system, history, userText, images, ui, ctx }) {
+  const prior = history.map((m) => `${m.role === 'user' ? 'User' : 'You (Rold)'}: ${m.text}`).join('\n\n');
+  const text = prior ? `[Earlier in this chat]\n${prior}\n\n[New message from the user]\n${userText}` : userText;
+  const image = (img) => ({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } });
+  const first = images.length ? [{ type: 'text', text }, ...images.map(image)] : text;
+  const STOPS = { tool_use: 'tools', max_tokens: 'length', refusal: 'refusal', pause_turn: 'continue' };
+  let port = null;
+  let results = []; // Rold tool results, sent when the next turn starts (so notes can join them)
+  let notes = []; // app notes for a new message after Claude's turn ended
+  const steps = new Map(); // Claude's own tool calls → Rold step ids
+  let timer = null;
+  let preview = null;
+
+  async function permission(m, signal) {
+    let ok = false;
+    if (m.tool === 'WebSearch') ok = true; // searching changes nothing
+    else if (ctx.permission === 'read') ok = false;
+    else if (!route.files) ok = false; // the default mode has no file or terminal tools; never allow one
+    else ok = !!(await ctx.confirm?.(permissionText(m.tool, m.input)));
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    port.post({ type: 'permission', requestId: m.requestId, allow: ok, input: m.input,
+      message: ctx.permission === 'read' ? 'Rold is set to Read only, so this was not allowed.' : 'The user denied this action.' });
+  }
+
+  return {
+    async send({ turn, signal }) {
+      if (!port) {
+        port = claudePort();
+        port.post({
+          type: 'start', model: route.model, effort: route.effort || '', files: !!route.files, folder: route.folder || '',
+          nativeSearch: !!route.native, system: system + (route.files ? FILES_SECTION : ''),
+          tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.parameters })),
+        });
+        port.post({ type: 'user', content: first });
+      } else if (results.length) {
+        for (const r of results) port.post({ type: 'result', ...r });
+        results = [];
+      } else if (notes.length) {
+        port.post({ type: 'user', content: notes.join('\n\n') });
+        notes = [];
+      }
+      timer = turnTimer(ui.timing, turn, route.effort);
+      preview = draftPreview(ui.preview);
+      let text = '';
+      const calls = [];
+      const pages = { cited: [], opened: [], found: [] };
+      let nativeCalls = 0;
+      let stop = '';
+      for (;;) {
+        let m;
+        try { m = await port.next(signal); } catch (e) { if (e.name !== 'AbortError') preview?.clear(); throw e; }
+        if (m.type === 'error') throw new Error(m.message);
+        if (m.type === 'exit') throw new Error(`Claude Code stopped${m.code != null ? ` (code ${m.code})` : ''}${m.stderr ? `: ${m.stderr}` : '.'}`);
+        if (m.type === 'permission') { await permission(m, signal); continue; }
+        if (m.type !== 'event') continue;
+        const ev = m.ev;
+        if (ev.parent_tool_use_id) continue; // a Claude Code helper's own steps
+        if (ev.type === 'stream_event') {
+          const e = ev.event || {};
+          if (e.type === 'content_block_start' && e.content_block?.type === 'tool_use') preview?.tool();
+          else if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta') preview?.text(e.delta.text);
+          else if (e.type === 'message_delta' && e.delta?.stop_reason) {
+            timer?.got();
+            if (e.delta.stop_reason === 'tool_use' && calls.length) { stop = 'tools'; break; }
+            if (e.delta.stop_reason === 'tool_use') {
+              // Only Claude's own tools: they run inside Claude Code and its turn goes on.
+              if (text.trim()) ui.step({ kind: 'think', label: tidy(text).trim(), status: 'done' });
+              text = '';
+              preview?.clear();
+              preview = draftPreview(ui.preview);
+            } else stop = STOPS[e.delta.stop_reason] || 'done';
+          }
+          continue;
+        }
+        if (ev.type === 'assistant') {
+          if (ev.error && ev.error !== 'unknown') ui.log?.({ name: 'claude_error', args: '', result: String(ev.error), error: true });
+          for (const b of ev.message?.content || []) {
+            if (b.type === 'text') text += b.text;
+            else if (b.type === 'tool_use' && b.name.startsWith(ROLD_TOOL)) calls.push({ id: b.id, name: b.name.slice(ROLD_TOOL.length), args: b.input || {} });
+            else if (b.type === 'tool_use') {
+              nativeCalls++;
+              steps.set(b.id, { name: b.name, id: ui.step({ ...nativeStep(b.name, b.input), status: 'running' }) });
+              ui.log?.({ name: b.name, args: logArgs(b.input || {}), result: '' });
+            }
+          }
+          continue;
+        }
+        if (ev.type === 'user') {
+          for (const r of ev.message?.content || []) {
+            const s = steps.get(r.tool_use_id);
+            if (!s) continue;
+            steps.delete(r.tool_use_id);
+            if (s.id != null) ui.updateStep(s.id, { status: r.is_error ? 'error' : 'done', detail: r.is_error ? String(r.text || '').slice(0, 300) : '' });
+            if (s.name === 'WebSearch') {
+              for (const [, title, url] of String(r.text || '').matchAll(/"title":"((?:[^"\\]|\\.)*)","url":"(https?:[^"]+)"/g)) {
+                ui.source({ title: title.replace(/\\(.)/g, '$1'), url });
+                pages.found.push(url);
+              }
+            }
+          }
+          continue;
+        }
+        if (ev.type === 'result') {
+          if (ev.is_error) throw new Error(ev.result || `Claude Code: ${ev.subtype}`);
+          if (!text && ev.result && !calls.length) text = ev.result;
+          stop ||= 'done';
+          break;
+        }
+      }
+      const stopNote = stop === 'refusal' ? '\n\n_The model declined to continue this request._'
+        : stop === 'length' ? '\n\n_(Response cut off at the length limit.)_' : '';
+      return { text, calls: stop === 'tools' ? calls : [], pages, nativeCalls, stop: stop === 'continue' ? 'done' : stop, stopNote };
+    },
+    recover() { return false; },
+    keep() {}, // Claude Code keeps its own conversation
+    // Claude Code keeps every reply it wrote, so a hidden draft is described instead of removed.
+    retry(note, hideDraft) {
+      notes.push(hideDraft ? `${note}\n(The user will not see your previous reply: write the complete answer again, without mentioning it.)` : note);
+    },
+    results(calls, rs, extra) {
+      results = calls.map((c, k) => {
+        const r = rs[k];
+        return { id: c.id, isError: !!r.isError, content: [{ type: 'text', text: toolContent(r.content) },
+          ...resultImages(r).map((img) => ({ type: 'image', data: img.data, mimeType: img.mediaType }))] };
+      });
+      if (extra.length && results.length) results.at(-1).content[0].text += `\n\n${extra.join('\n\n')}`;
+    },
+    note(text) {
+      if (results.length) results.at(-1).content[0].text += `\n\n${text}`;
+      else notes.push(text);
+    },
+    finish(calls, final) { timer?.finish(calls, final ? preview?.firstTextMs : undefined); timer = null; },
+    clear() { preview?.clear(); },
+    close() { port?.close(); },
+  };
+}
+
+const ADAPTERS = { anthropic: anthropicAdapter, responses: responsesAdapter, chat: chatAdapter, claude: claudeAdapter };
 
 // ---------------------------------------------------------------------------
 // Helpers (delegate): read-only research agents that run at the same time and report back.
@@ -1536,7 +1773,7 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
   const seesImages = settings.providers[settings.provider]?.vision?.[route.model] !== false;
   if (!seesImages) route.noVision = true;
   const computer = settings.computerUse !== false && !!globalThis.chrome?.debugger && seesImages;
-  route.native = !priorChoice && settings.nativeSearch !== false && (route.format === 'responses' || route.format === 'anthropic');
+  route.native = !priorChoice && settings.nativeSearch !== false && ['responses', 'anthropic', 'claude'].includes(route.format);
   const deep = mode === 'routine' || DEEP.test(userText.normalize('NFD').replace(/\p{M}/gu, ''));
   const tools = priorChoice ? [] : selectTools({
     nativeSearch: route.native, permission, memory: true, history: useHistory, headless, computer, vision: seesImages,
@@ -1557,6 +1794,8 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
       plan: PROVIDERS[settings.provider]?.plan,
       via: settings.provider === 'chatgpt'
         ? "the user's ChatGPT account (chatgpt.com, the same backend the Codex CLI uses), billed to their ChatGPT plan"
+        : settings.provider === 'claudecli'
+        ? "Claude Code (the claude command) on the user's computer, billed to their Claude plan"
         : `the user's ${PROVIDERS[settings.provider]?.label || settings.provider} account (opencode.ai), which routes them to the model`,
       effort: route.effort, chosenEffort: wantEffort, efforts,
     },
@@ -1619,6 +1858,19 @@ async function listChatGPTModels(cfg) {
 
 export async function listModels(key, cfg) {
   if (key === 'chatgpt') return listChatGPTModels(cfg);
+  if (key === 'claudecli') {
+    try {
+      const hello = await claudeHello();
+      cfg.connected = true;
+      cfg.version = String(hello.claude).replace(/\s*\(Claude Code\)\s*$/, ''); // "2.1.334"
+    } catch (e) {
+      cfg.connected = false;
+      throw e;
+    }
+    cfg.efforts = Object.fromEntries(CLAUDE_MODELS.map((m) => [m, /haiku/.test(m) ? [] : CLAUDE_EFFORTS]));
+    cfg.vision = Object.fromEntries(CLAUDE_MODELS.map((m) => [m, true]));
+    return [...CLAUDE_MODELS];
+  }
   if (!isOpenCode(key)) throw new Error(`Unknown provider "${key}"`);
   const res = await fetch(`${key === 'opencodego' ? ZEN_GO : ZEN}/v1/models`, {
     headers: { authorization: `Bearer ${cfg.apiKey}` },

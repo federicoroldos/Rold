@@ -7,6 +7,9 @@
 //   PROFILE=<test profile dir> node e2e/live.mjs "question" ["question 2" ...]
 // Env: BROWSER (msedge.exe), EFFORT (high), PROVIDER and MODEL (keep the user's), OUT (json file),
 // HEADFUL=1, TZ_EMU, TIMING=1, READ_ONLY=1.
+// PROVIDER=claudecli uses Claude Code on this computer (run native/install.ps1 -ExtensionId <id> with
+// the id this prints first). CLAUDE_MODE=files turns on files and terminal in CLAUDE_FOLDER, and
+// AUTO_APPROVE=1 approves what Rold asks (only for test folders).
 // PROVIDER picks another provider the user has set up in their own Rold (opencode, opencodego,
 // chatgpt); its key comes with the copied settings and is never printed.
 import fs from 'node:fs';
@@ -14,7 +17,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const puppeteer = (await import('puppeteer-core')).default;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const EXT = path.resolve(HERE, '../..');
+const REPO = path.resolve(HERE, '../..');
+// Claude Code needs the native messaging permission, which Rold asks for on a click (optional).
+// Tests can't click the browser's prompt, so they load a copy that has it granted up front.
+const CLAUDE = process.env.PROVIDER === 'claudecli';
+let EXT = REPO;
+if (CLAUDE) {
+  EXT = `${process.env.PROFILE}-ext`;
+  fs.rmSync(EXT, { recursive: true, force: true });
+  fs.cpSync(REPO, EXT, { recursive: true, filter: (src) => !/^(?:tests|\.git|dist)(?:[\\/]|$)/.test(path.relative(REPO, src)) });
+  const m = JSON.parse(fs.readFileSync(path.join(EXT, 'manifest.json'), 'utf8'));
+  m.permissions.push('nativeMessaging');
+  fs.writeFileSync(path.join(EXT, 'manifest.json'), JSON.stringify(m, null, 2));
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const exe = process.env.BROWSER || [process.env['PROGRAMFILES(X86)'], process.env.PROGRAMFILES].map((p) => `${p}/Microsoft/Edge/Application/msedge.exe`).find((p) => fs.existsSync(p));
 const PROFILE = process.env.PROFILE;
@@ -48,17 +63,23 @@ if (SRC && !fs.existsSync(path.join(PROFILE, '.copied'))) {
 const sw = await swT.worker();
 const run = (fn, ...a) => sw.evaluate(fn, ...a);
 const base = `chrome-extension://${id}`;
+console.log('extension id', id);
 const results = [];
 let previousPermission;
 try {
-  const info = await run(async (effort, model, readOnly, provider) => {
+  const info = await run(async (effort, model, readOnly, provider, claude) => {
     const { settings: s } = await chrome.storage.local.get('settings');
+    if (provider === 'claudecli') {
+      const m = model || 'claude-sonnet-5-5';
+      s.providers.claudecli = { ...(s.providers.claudecli || {}), connected: true, model: m, models: [m], mode: claude.mode, folder: claude.folder,
+        efforts: { [m]: ['low', 'medium', 'high', 'xhigh', 'max'] }, vision: { [m]: true } };
+    }
     if (provider) {
       if (!s.providers?.[provider]) throw new Error(`No provider "${provider}" in the copied settings.`);
       s.provider = provider;
     }
     const p = s.providers?.[s.provider] || {};
-    if (!p.oauth && !p.apiKey) throw new Error(`${s.provider} has no API key in the copied settings: add it in your own Rold first.`);
+    if (!p.oauth && !p.apiKey && !p.connected) throw new Error(`${s.provider} has no API key in the copied settings: add it in your own Rold first.`);
     if (model) p.model = model;
     // This copy never refreshes the sign-in: OpenAI rotates refresh tokens, so a refresh here would
     // sign the user's real browser out. Without it, an expired token just fails the run.
@@ -68,7 +89,7 @@ try {
     s.effortByModel = { ...(s.effortByModel || {}), [`${s.provider}:${p.model}`]: effort };
     await chrome.storage.local.set({ settings: s });
     return { provider: s.provider, model: p.model, effort, hoursLeft: p.oauth?.expires ? Math.round((p.oauth.expires - Date.now()) / 36e5) : null, permission: s.permission, previousPermission };
-  }, EFFORT, process.env.MODEL || '', !!process.env.READ_ONLY, process.env.PROVIDER || '');
+  }, EFFORT, process.env.MODEL || '', !!process.env.READ_ONLY, process.env.PROVIDER || '', { mode: process.env.CLAUDE_MODE || 'default', folder: process.env.CLAUDE_FOLDER || '' });
   ({ previousPermission } = info);
   console.log('setup', JSON.stringify(info));
   if (info.hoursLeft != null && info.hoursLeft < 1) throw new Error('The copied ChatGPT sign-in is about to expire; not refreshing it here.');
@@ -93,6 +114,10 @@ try {
     let msg = null;
     while (Date.now() - started < TIMEOUT) {
       await sleep(3000);
+      if (process.env.AUTO_APPROVE) {
+        const ask = await chat.$eval('.confirm-card', (el) => el.innerText).catch(() => null);
+        if (ask) { console.log('approving:', ask.replace(/\s+/g, ' ').slice(0, 300)); await chat.click('.confirm-card [data-v="1"]').catch(() => {}); }
+      }
       const { chats = {} } = await run(() => chrome.storage.local.get('chats'));
       const c = Object.values(chats).sort((a, b) => b.updated - a.updated)[0];
       const done = (c?.messages || []).filter((m) => m.role === 'assistant' && m.status === 'done' && (m.text || m.error));

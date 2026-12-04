@@ -22,6 +22,13 @@ export const PROVIDERS = {
     oauth: true, // signs in with a ChatGPT account instead of an API key
     color: '#10a37f',
   },
+  claudecli: {
+    label: 'Claude Code',
+    plan: 'subscription',
+    vendor: 'Anthropic',
+    local: true, // the claude command on this computer, through Rold's native host
+    color: '#d97757',
+  },
 };
 
 const DEFAULTS = {
@@ -30,6 +37,8 @@ const DEFAULTS = {
     opencode: { apiKey: '', model: '', models: [], apis: {} },
     opencodego: { apiKey: '', model: '', models: [], apis: {} },
     chatgpt: { oauth: null, model: '', models: [] },
+    // mode: 'default' (browser only) | 'files' (adds Claude Code's files and terminal tools)
+    claudecli: { connected: false, model: '', models: [], mode: 'default', folder: '' },
   },
   effortByModel: {},
   nativeSearch: true,
@@ -89,7 +98,7 @@ export async function saveSettings(settings) {
 }
 
 export function hasCredentials(cfg) {
-  return !!(cfg?.apiKey || cfg?.oauth?.access);
+  return !!(cfg?.apiKey || cfg?.oauth?.access || cfg?.connected);
 }
 
 export function isConfigured(settings, key = settings.provider) {
