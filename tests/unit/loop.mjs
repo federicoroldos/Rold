@@ -142,6 +142,13 @@ await test('responses: tool round, source check, answer', async () => {
   assert.ok(!third.some((i) => i.type === 'message'), 'draft text hidden');
 });
 
+await test('citation marker cleanup preserves line breaks', async () => {
+  const { answer } = await chat('responses', [
+    () => json({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'First row\nciteturn0search0Second row ([source](https://example.com))' }] }] }),
+  ]);
+  assert.match(answer, /First row\nSecond row/);
+});
+
 await test('responses: refused built-in search falls back to Rold search', async () => {
   const { sent } = await chat('responses', [
     () => json({ error: { message: "Unsupported tool type: 'web_search'" } }, 400),
