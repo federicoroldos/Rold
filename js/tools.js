@@ -3078,6 +3078,14 @@ export const TOOLS = [
         return rememberBarrier(walled ? 'security' : emptyShell ? 'shell' : 'empty', page?.tabId);
       }
       if (emptyShell) return rememberBarrier('shell', page.tabId);
+      // A removed product or article may silently redirect to a store's home page. Its
+      // unrelated offers cannot verify a search result for the originally requested URL.
+      try {
+        const requested = new URL(url), landed = new URL(page.url || url);
+        if (requested.pathname !== '/' && landed.pathname === '/') {
+          return { content: `${url} redirected to the homepage ${landed.href}. The requested page and its figures are unverified; find another source.`, isError: true };
+        }
+      } catch { /* Keep the ordinary page result if either address cannot be parsed. */ }
       // An error page is not an answer: say so, so the model searches for the right address.
       if (gone || (/(^|[^0-9a-z])(404|not found|no encontrad[ao]|no existe)([^0-9a-z]|$)/i.test(page.title || '') && page.text.length < 1500)) {
         return { content: `${url} does not exist${gone ? ` (HTTP ${gone})` : ''}: the site shows "${(page.title || 'page not found').slice(0, 80)}". Its content is not an answer. Search for the current address of this page instead of guessing one.`, isError: true };
