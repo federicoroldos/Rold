@@ -1167,7 +1167,14 @@ export async function pickDateEl(id, y, m, d) {
       for (let i = 0; i < 5 && box; i++, box = box.parentElement) {
         const cells = [...box.querySelectorAll('button,[role=button],[role=gridcell],td,a,span,div')].filter((c) => shown(c) && !c.children.length && /^\d{1,2}$/.test((c.textContent || '').trim()));
         if (cells.length >= 28) {
-          const hit = cells.filter((c) => +c.textContent.trim() === d && !off(c) && !off(c.parentElement || c));
+          // A shared row of month labels can sit above multiple side-by-side grids.
+          let days = cells;
+          if (heads.some((other) => box.contains(other.n) && (other.y !== y || other.m !== m))) {
+            const r = h.n.getBoundingClientRect();
+            days = cells.filter((c) => { const b = c.getBoundingClientRect(); const x = (b.left + b.right) / 2; return x >= r.left && x <= r.right; });
+            if (days.length < 28) continue;
+          }
+          const hit = days.filter((c) => +c.textContent.trim() === d && !off(c) && !off(c.parentElement || c));
           if (hit.length) return (d >= 22 ? hit[hit.length - 1] : hit[0]).closest('button,[role=button]') || (d >= 22 ? hit[hit.length - 1] : hit[0]);
         }
       }
