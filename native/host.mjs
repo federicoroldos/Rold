@@ -144,7 +144,7 @@ async function handle(msg) {
 async function hello(cli) {
   const version = (await output(cli, ['--version']))?.trim().split(/\r?\n/).pop() || '';
   if (!version) {
-    send({ type: 'hello', host: HOST_VERSION, cli, error: `Couldn't run ${cli}. Install ${NAMES[cli] || cli} and sign in once from a terminal, then run Rold's install script again.` });
+    send({ type: 'hello', host: HOST_VERSION, cli, error: `Couldn't run ${cli}. Install ${NAMES[cli] || cli} and sign in once from a terminal, then run npx rold-bridge@latest again.` });
     return;
   }
   let models = null;

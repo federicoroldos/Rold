@@ -1,0 +1,141 @@
+#!/usr/bin/env node
+// Sets up Rold's bridge to the coding agent CLIs on this computer (Claude Code, OpenCode, Codex)
+// for the current user, with no admin rights:   npx rold-bridge@latest [Rold's extension id]
+//   --uninstall           remove the bridge
+// Rold's Settings shows the command with its id. Run again without one, it keeps the ids allowed before.
+// It copies the bridge (host.mjs) to a folder of its own, records where each CLI is installed and
+// registers the bridge with Edge, Chrome, Brave and Chromium.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const NAME = 'com.rold.claude';
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const HOME = os.homedir();
+const PLATFORM = process.platform;
+const IS_WIN = PLATFORM === 'win32';
+const LOCAL = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
+const MAC_SUPPORT = path.join(HOME, 'Library', 'Application Support');
+const XDG_CONFIG = process.env.XDG_CONFIG_HOME || path.join(HOME, '.config');
+const XDG_DATA = process.env.XDG_DATA_HOME || path.join(HOME, '.local', 'share');
+
+// Where each browser looks for native hosts: the registry on Windows (Vivaldi and Opera read
+// Chrome's key), a folder next to its profiles on macOS and Linux (only for browsers that are there).
+const BROWSERS = {
+  win32: [
+    { reg: 'Microsoft\\Edge' },
+    { reg: 'Google\\Chrome' },
+    { reg: 'BraveSoftware\\Brave-Browser' },
+    { reg: 'Chromium' },
+  ],
+  darwin: ['Microsoft Edge', 'Google/Chrome', 'BraveSoftware/Brave-Browser', 'Chromium', 'Vivaldi']
+    .map((d) => ({ root: path.join(MAC_SUPPORT, d), dir: path.join(MAC_SUPPORT, d, 'NativeMessagingHosts') })),
+  linux: ['microsoft-edge', 'google-chrome', 'BraveSoftware/Brave-Browser', 'chromium', 'vivaldi']
+    .map((d) => ({ root: path.join(XDG_CONFIG, d), dir: path.join(XDG_CONFIG, d, 'NativeMessagingHosts') })),
+}[PLATFORM];
+
+const DEST = IS_WIN ? path.join(LOCAL, 'Rold', 'claude-host')
+  : PLATFORM === 'darwin' ? path.join(MAC_SUPPORT, 'Rold', 'bridge')
+  : path.join(XDG_DATA, 'rold', 'bridge');
+const MANIFEST = path.join(DEST, `${NAME}.json`);
+const CLIS = { claude: 'Claude Code', opencode: 'OpenCode', codex: 'Codex CLI' };
+
+function fail(text) {
+  console.error(`\n${text}\n`);
+  process.exit(1);
+}
+
+const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+const writeJson = (file, data) => fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
+const reg = (...args) => spawnSync('reg', args, { encoding: 'utf8', windowsHide: true });
+
+// Where a command is installed, as the browser will need it (its PATH can be shorter than a terminal's).
+function which(cmd) {
+  if (IS_WIN) {
+    const r = spawnSync('where', [cmd], { encoding: 'utf8', windowsHide: true });
+    // npm puts an extensionless shell script next to the .cmd: only what Windows can start counts.
+    return (r.stdout || '').split(/\r?\n/).map((s) => s.trim()).find((p) => /\.(exe|cmd|bat)$/i.test(p)) || '';
+  }
+  const r = spawnSync('sh', ['-c', `command -v ${cmd}`], { encoding: 'utf8' });
+  return (r.stdout || '').trim().split('\n')[0] || '';
+}
+
+function uninstall() {
+  for (const b of BROWSERS) {
+    if (b.reg) reg('delete', `HKCU\\Software\\${b.reg}\\NativeMessagingHosts\\${NAME}`, '/f');
+    if (b.dir) fs.rmSync(path.join(b.dir, `${NAME}.json`), { force: true });
+  }
+  fs.rmSync(DEST, { recursive: true, force: true });
+  console.log("\nRemoved Rold's bridge to the coding agent CLIs.\n");
+}
+
+function install(extraIds) {
+  if (!BROWSERS) fail(`Rold's bridge doesn't run on ${PLATFORM} yet: Windows, macOS and Linux only.`);
+
+  const paths = {};
+  for (const cli of Object.keys(CLIS)) { const p = which(cli); if (p) paths[cli] = p; }
+  if (!Object.keys(paths).length) {
+    fail('No coding agent CLI was found. Install one and sign in once, then run this again:\n'
+      + '  Claude Code   https://claude.com/claude-code, then run: claude\n'
+      + '  OpenCode      npm i -g opencode-ai, then run: opencode\n'
+      + '  Codex CLI     npm i -g @openai/codex, then run: codex');
+  }
+
+  // The Rold copy given now, and the ones allowed before (another browser or folder).
+  const ids = new Set(extraIds);
+  for (const o of readJson(MANIFEST)?.allowed_origins || []) {
+    const m = /^chrome-extension:\/\/([a-p]{32})\/$/.exec(o);
+    if (m) ids.add(m[1]);
+  }
+  if (!ids.size) fail("Couldn't tell which Rold to allow. Copy the command from Rold's Settings, in the CLI's tab: it has Rold's id.");
+
+  fs.mkdirSync(DEST, { recursive: true });
+  fs.copyFileSync(path.join(HERE, 'host.mjs'), path.join(DEST, 'host.mjs'));
+  writeJson(path.join(DEST, 'config.json'), paths);
+
+  // The browser starts this launcher. Node's own path is fixed in it, and its folder is put first
+  // on PATH so CLIs installed with npm (Node scripts) start even with the browser's shorter PATH.
+  let launcher;
+  if (IS_WIN) {
+    launcher = path.join(DEST, 'rold-host.cmd');
+    fs.writeFileSync(launcher, `@echo off\r\nset "PATH=${path.dirname(process.execPath)};%PATH%"\r\n"${process.execPath}" "%~dp0host.mjs" %*\r\n`);
+  } else {
+    launcher = path.join(DEST, 'rold-host');
+    const q = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
+    fs.writeFileSync(launcher, `#!/bin/sh\nPATH=${q(path.dirname(process.execPath))}:"$PATH"\nexport PATH\nexec ${q(process.execPath)} "$(dirname "$0")/host.mjs" "$@"\n`);
+    fs.chmodSync(launcher, 0o755);
+  }
+
+  const manifest = {
+    name: NAME,
+    description: "Rold's bridge to coding agent CLIs",
+    path: launcher,
+    type: 'stdio',
+    allowed_origins: [...ids].sort().map((id) => `chrome-extension://${id}/`),
+  };
+  writeJson(MANIFEST, manifest);
+  for (const b of BROWSERS) {
+    if (b.reg) {
+      const r = reg('add', `HKCU\\Software\\${b.reg}\\NativeMessagingHosts\\${NAME}`, '/ve', '/t', 'REG_SZ', '/d', MANIFEST, '/f');
+      if (r.status !== 0) fail(`Couldn't register the bridge with ${b.reg.split('\\').pop()}: ${(r.stderr || r.stdout || '').trim()}`);
+    }
+    if (b.dir && fs.existsSync(b.root)) {
+      fs.mkdirSync(b.dir, { recursive: true });
+      writeJson(path.join(b.dir, `${NAME}.json`), manifest);
+    }
+  }
+
+  const found = Object.entries(paths).map(([cli, p]) => `  ${CLIS[cli].padEnd(12)}${p}`).join('\n');
+  console.log(`\nDone. Rold can now use:\n${found}\n\nIn Rold, open Settings, pick the CLI's tab and press Connect.`
+    + '\nIf you install another CLI later, run this again.\n');
+}
+
+const args = process.argv.slice(2);
+if (args.includes('--uninstall')) uninstall();
+else {
+  const bad = args.filter((a) => a !== '--id' && !/^[a-p]{32}$/.test(a));
+  if (bad.length) fail(`Not a Rold extension id: ${bad.join(' ')}. Copy the command from Rold's Settings, in the CLI's tab.`);
+  install(args.filter((a) => /^[a-p]{32}$/.test(a)));
+}

@@ -8,7 +8,7 @@
 // Env: BROWSER (msedge.exe), EFFORT (high), PROVIDER and MODEL (keep the user's), OUT (json file),
 // HEADFUL=1, TZ_EMU, TIMING=1, READ_ONLY=1.
 // PROVIDER=claudecli, opencodecli or codexcli uses that coding agent CLI on this computer (run
-// native/install.ps1 -ExtensionId <id> with the id this prints first). CLAUDE_MODE=files turns on
+// npx rold-bridge --id <id> with the id this prints first). CLAUDE_MODE=files turns on
 // files and terminal in CLAUDE_FOLDER, and AUTO_APPROVE=1 approves what Rold asks (only for test
 // folders).
 // PROVIDER picks another provider the user has set up in their own Rold (opencodego, chatgpt); its

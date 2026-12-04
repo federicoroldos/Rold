@@ -3,7 +3,7 @@ import {
   getMemories, saveMemories, getRoutines, saveRoutine, deleteRoutine,
 } from './storage.js';
 import { renderMarkdown, esc } from './markdown.js';
-import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, CLI_NAMES } from './agent.js';
+import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, CLI_NAMES, bridgeCmd } from './agent.js';
 import { clearPoint, setBlockedSites } from './tools.js';
 import { connectChatGPT } from './oauth.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
@@ -1321,15 +1321,15 @@ function accountField(key) {
 const CLI_HELP = {
   claude: {
     about: 'Runs on your Claude plan through the <code>claude</code> command, with no API key.',
-    setup: 'install Claude Code and sign in by running <code>claude</code>.',
+    setup: 'Install Claude Code and sign in by running <code>claude</code>.',
   },
   opencode: {
     about: "Runs through the <code>opencode</code> command, with OpenCode's free models and no API key in Rold. Free models have usage limits, and their providers may use what you send to improve them.",
-    setup: 'install OpenCode (<code>npm i -g opencode-ai</code>) and run <code>opencode</code> once.',
+    setup: 'Install OpenCode (<code>npm i -g opencode-ai</code>) and run <code>opencode</code> once.',
   },
   codex: {
     about: 'Runs on your ChatGPT plan through the <code>codex</code> command, with no API key.',
-    setup: 'install Codex CLI (<code>npm i -g @openai/codex</code>) and sign in by running <code>codex</code>.',
+    setup: 'Install Codex CLI (<code>npm i -g @openai/codex</code>) and sign in by running <code>codex</code>.',
   },
 };
 
@@ -1343,8 +1343,9 @@ function localField(key) {
     return `<div class="cli-setup" data-off><div class="field"><span>${esc(name)} on this computer</span>
       <p class="set-help">${CLI_HELP[cli].about}</p>
       <ol class="set-steps">
-        <li>${CLI_HELP[cli].setup[0].toUpperCase()}${CLI_HELP[cli].setup.slice(1)}</li>
-        <li>In the Rold folder, right-click <code>native\\install.ps1</code> and choose Run with PowerShell.</li>
+        <li>${CLI_HELP[cli].setup}</li>
+        <li>Run this in a terminal:
+          <div class="set-cmd"><code>${esc(bridgeCmd())}</code><button type="button" class="btn small" data-copycmd>Copy</button></div></li>
         <li>Press Connect.</li>
       </ol>
       <div class="key-row acct-row"><button type="button" class="btn" data-loadmodels>Connect</button></div>
@@ -1999,6 +2000,14 @@ function bindSettings() {
     }
 
     const pane = e.target.closest('.pane');
+    const copyCmd = e.target.closest('[data-copycmd]');
+    if (copyCmd) {
+      navigator.clipboard.writeText(bridgeCmd()).then(() => {
+        copyCmd.textContent = 'Copied';
+        setTimeout(() => { copyCmd.textContent = 'Copy'; }, 1500);
+      }).catch(() => toast("Couldn't copy. Select the command and copy it."));
+      return;
+    }
     if (e.target.closest('[data-showkey]')) {
       const inp = $('[data-f="apiKey"]', pane);
       inp.type = inp.type === 'password' ? 'text' : 'password';

@@ -362,7 +362,7 @@ await test('opencode: tools asked for on the last turn come back unrun, and the 
 await test("the bridge's first version asks to run the installer again", async () => {
   await assert.rejects(cliChat((m, emit) => {
     if (m.type === 'user') emit({ type: 'event', ev: { type: 'system', subtype: 'init' } });
-  }), /out of date.*install\.ps1 again/);
+  }), /out of date.*Run the command from Settings/);
 });
 
 await test('a bridge that stops says so', async () => {

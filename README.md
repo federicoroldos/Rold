@@ -118,7 +118,7 @@ To build both zips from the source, run `store/build.ps1` (they land in `dist/`)
 
 ChatGPT and Codex CLI usage counts toward your plan's Codex limits, and Claude Code usage toward your Claude plan's limits. OpenCode's free models have their own usage limits, and their providers may use what you send to improve them. Under the chat box you switch provider, model and thinking effort.
 
-**Coding agent CLIs: Claude Code, OpenCode CLI, Codex CLI (Windows, setup once):** install the CLI and run it once to sign in (`claude`, `opencode` or `codex`). In the Rold folder, right-click `native\install.ps1` → Run with PowerShell; it finds every CLI you have. Then in Rold: Settings → the CLI's tab → Connect (the browser asks to let Rold talk to apps on this computer). Rold sends your messages to the CLI, which works with Rold's browser tools. If you install another CLI later, run `install.ps1` again. With a CLI, a switch under the chat box picks:
+**Coding agent CLIs: Claude Code, OpenCode CLI, Codex CLI (setup once):** install the CLI and run it once to sign in (`claude`, `opencode` or `codex`). Then copy the command from Settings → the CLI's tab (`npx rold-bridge@latest` and Rold's id) and run it in a terminal; it finds every CLI you have (Windows, macOS and Linux). Then in Rold: Settings → the CLI's tab → Connect (the browser asks to let Rold talk to apps on this computer). Rold sends your messages to the CLI, which works with Rold's browser tools. If you install another CLI later, run `npx rold-bridge@latest` again. With a CLI, a switch under the chat box picks:
 - **Default**: the browser and web search only. The CLI runs from an empty folder, and its own file and command tools are off or refused.
 - **Files and terminal**: adds the CLI's tools for files and commands in one folder (Documents\Rold, or the one you set). Every command or file change asks you first, and Read only refuses them all.
 
@@ -187,7 +187,7 @@ js/place.js           the user's country from the time zone
 js/skills.js          built-in guides for popular sites
 js/update.js          Settings → Updates: checks GitHub and installs new versions
 js/oauth.js           ChatGPT sign-in
-native/               the bridge to the coding agent CLIs (host.mjs) and its setup script (install.ps1)
+native/               the bridge to the coding agent CLIs (host.mjs) and its setup (install.mjs), published to npm as rold-bridge
 js/compat.js          what differs between Chromium browsers and Firefox
 js/markdown.js        safe markdown renderer
 js/page.js            scripts run inside web pages: element snapshot, clicks, typing, highlights

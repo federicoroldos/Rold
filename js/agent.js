@@ -209,7 +209,7 @@ function resolveRoute(settings, sessionId) {
   }
   const cli = PROVIDERS[key]?.cli;
   if (cli) {
-    if (!cfg.connected) throw new Error(cliSetup(cli));
+    if (!cfg.connected) throw new Error(`Connect ${CLI_NAMES[cli]} in Settings first.`);
     return { format: 'cli', cli, model, files: cfg.mode === 'files', folder: cfg.folder || '' };
   }
   if (!isOpenCode(key)) throw new Error('Pick a provider in Settings first.');
@@ -1505,11 +1505,13 @@ function draftPreview(write) {
 const AGENT_HOST = 'com.rold.claude'; // the bridge's registered name (kept from 0.13 setups)
 export const CLI_NAMES = { claude: 'Claude Code', opencode: 'OpenCode', codex: 'Codex' };
 // Rold 1.0.2 and later speak the bridge's second version, for every CLI.
-const BRIDGE_OLD = "Rold's bridge to the coding agent CLIs is out of date. In the Rold folder, run native\\install.ps1 again, then press Connect in Settings.";
-export const cliSetup = (cli) => `Rold can't reach ${CLI_NAMES[cli] || cli} on this computer. Install it and sign in once from a terminal, then run Rold's setup: native\\install.ps1 in the Rold folder.`;
+// Sets up the bridge (the rold-bridge package on npm) for this Rold copy: its id goes in the command.
+export const bridgeCmd = () => `npx rold-bridge@latest ${globalThis.chrome?.runtime?.id || ''}`.trim();
+const BRIDGE_OLD = "Rold's bridge to the coding agent CLIs is out of date. Run the command from Settings (the CLI's tab) in a terminal, then press Connect.";
+export const cliSetup = () => "Rold's bridge isn't set up on this computer yet. Run the command from Settings (the CLI's tab) in a terminal, then press Connect.";
 
 function agentPort(cli) {
-  if (!globalThis.chrome?.runtime?.connectNative) throw new Error(`${cliSetup(cli)} (Then press Connect in Settings, and allow Rold to talk to apps on this computer.)`);
+  if (!globalThis.chrome?.runtime?.connectNative) throw new Error('Rold needs your permission to talk to apps on this computer. Press Connect and allow it.');
   const port = chrome.runtime.connectNative(AGENT_HOST);
   const queue = [];
   let wake = null;

@@ -1,0 +1,26 @@
+{
+  "name": "rold-bridge",
+  "version": "1.0.0",
+  "description": "Lets the Rold browser extension use Claude Code, OpenCode and Codex CLI on your computer.",
+  "type": "module",
+  "bin": {
+    "rold-bridge": "install.mjs"
+  },
+  "files": [
+    "install.mjs",
+    "host.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": ["rold", "browser-agent", "claude-code", "opencode", "codex", "native-messaging"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/federicoroldos/Rold.git",
+    "directory": "native"
+  },
+  "homepage": "https://github.com/federicoroldos/Rold#readme",
+  "license": "MIT"
+}
