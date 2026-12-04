@@ -80,7 +80,8 @@ export async function loadPdf(url, { data, signal } = {}) {
       read,
       scanned: chars < 30 * read, // little or no text layer: a scan or images of text
     };
-    if (pdf.scanned) pdf.bytes = copy;
+    // Sparse pages can contain image-only content alongside a short text layer.
+    if (pdf.scanned || pages.some((p) => p.replace(/\s/g, '').length < 150)) pdf.bytes = copy;
     if (url) {
       cache.set(url, pdf);
       while (cache.size > 6) cache.delete(cache.keys().next().value);
@@ -98,6 +99,12 @@ function pageRange(spec, n) {
   const a = Math.max(1, Number(m[1] || 1));
   const b = m[2] ? (m[3] ? Number(m[3]) : n) : a;
   return [Math.min(a, n), Math.min(Math.max(a, b), n)];
+}
+
+// Sparse text can be only a caption on an otherwise image-based page.
+export function pdfSparsePages(pdf, spec) {
+  const [a, b] = pageRange(spec, pdf.read);
+  return pdf.pages.slice(a - 1, b).some((p) => p.replace(/\s/g, '').length < 150);
 }
 
 // The PDF's text with page markers, up to maxLen characters.
