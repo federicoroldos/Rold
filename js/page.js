@@ -999,6 +999,8 @@ export function clickEl(id) {
   const a = el.closest?.('a[href]');
   const target = (a?.getAttribute('target') || '').toLowerCase();
   if (a && target && !['_self', '_parent', '_top'].includes(target) && /^https?:/.test(a.href)) return { ok: true, covered, newTab: a.href };
+  // JavaScript links need the page's world: an isolated-world click cannot execute their URL.
+  if (a && /^javascript:/i.test(a.getAttribute('href') || '')) return { ok: true, covered, pageWorldClick: true };
   el.click();
   return { ok: true, covered };
 }
