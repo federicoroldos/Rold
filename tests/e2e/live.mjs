@@ -7,20 +7,22 @@
 //   PROFILE=<test profile dir> node e2e/live.mjs "question" ["question 2" ...]
 // Env: BROWSER (msedge.exe), EFFORT (high), PROVIDER and MODEL (keep the user's), OUT (json file),
 // HEADFUL=1, TZ_EMU, TIMING=1, READ_ONLY=1.
-// PROVIDER=claudecli uses Claude Code on this computer (run native/install.ps1 -ExtensionId <id> with
-// the id this prints first). CLAUDE_MODE=files turns on files and terminal in CLAUDE_FOLDER, and
-// AUTO_APPROVE=1 approves what Rold asks (only for test folders).
-// PROVIDER picks another provider the user has set up in their own Rold (opencode, opencodego,
-// chatgpt); its key comes with the copied settings and is never printed.
+// PROVIDER=claudecli, opencodecli or codexcli uses that coding agent CLI on this computer (run
+// native/install.ps1 -ExtensionId <id> with the id this prints first). CLAUDE_MODE=files turns on
+// files and terminal in CLAUDE_FOLDER, and AUTO_APPROVE=1 approves what Rold asks (only for test
+// folders).
+// PROVIDER picks another provider the user has set up in their own Rold (opencodego, chatgpt); its
+// key comes with the copied settings and is never printed.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const puppeteer = (await import('puppeteer-core')).default;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '../..');
-// Claude Code needs the native messaging permission, which Rold asks for on a click (optional).
+// The coding agent CLIs need the native messaging permission, which Rold asks for on a click (optional).
 // Tests can't click the browser's prompt, so they load a copy that has it granted up front.
-const CLAUDE = process.env.PROVIDER === 'claudecli';
+const CLI_MODELS = { claudecli: 'claude-sonnet-5-5', opencodecli: 'opencode/deepseek-v4.1-flash-free', codexcli: '' };
+const CLAUDE = process.env.PROVIDER in CLI_MODELS;
 let EXT = REPO;
 if (CLAUDE) {
   EXT = `${process.env.PROFILE}-ext`;
@@ -69,10 +71,12 @@ let previousPermission;
 try {
   const info = await run(async (effort, model, readOnly, provider, claude) => {
     const { settings: s } = await chrome.storage.local.get('settings');
-    if (provider === 'claudecli') {
-      const m = model || 'claude-sonnet-5-5';
-      s.providers.claudecli = { ...(s.providers.claudecli || {}), connected: true, model: m, models: [m], mode: claude.mode, folder: claude.folder,
-        efforts: { [m]: ['low', 'medium', 'high', 'xhigh', 'max'] }, vision: { [m]: true } };
+    if (claude.cli) {
+      const m = model || claude.model;
+      if (!m) throw new Error(`Set MODEL for ${provider}.`);
+      const efforts = provider === 'opencodecli' ? [] : ['low', 'medium', 'high', 'xhigh', 'max'];
+      s.providers[provider] = { ...(s.providers[provider] || {}), connected: true, model: m, models: [m], mode: claude.mode, folder: claude.folder,
+        efforts: { [m]: efforts }, vision: { [m]: provider !== 'opencodecli' } };
     }
     if (provider) {
       if (!s.providers?.[provider]) throw new Error(`No provider "${provider}" in the copied settings.`);
@@ -89,7 +93,7 @@ try {
     s.effortByModel = { ...(s.effortByModel || {}), [`${s.provider}:${p.model}`]: effort };
     await chrome.storage.local.set({ settings: s });
     return { provider: s.provider, model: p.model, effort, hoursLeft: p.oauth?.expires ? Math.round((p.oauth.expires - Date.now()) / 36e5) : null, permission: s.permission, previousPermission };
-  }, EFFORT, process.env.MODEL || '', !!process.env.READ_ONLY, process.env.PROVIDER || '', { mode: process.env.CLAUDE_MODE || 'default', folder: process.env.CLAUDE_FOLDER || '' });
+  }, EFFORT, process.env.MODEL || '', !!process.env.READ_ONLY, process.env.PROVIDER || '', { cli: CLAUDE, model: CLI_MODELS[process.env.PROVIDER] || '', mode: process.env.CLAUDE_MODE || 'default', folder: process.env.CLAUDE_FOLDER || '' });
   ({ previousPermission } = info);
   console.log('setup', JSON.stringify(info));
   if (info.hoursLeft != null && info.hoursLeft < 1) throw new Error('The copied ChatGPT sign-in is about to expire; not refreshing it here.');

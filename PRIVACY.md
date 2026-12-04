@@ -21,8 +21,8 @@ Rold only sends data when you ask it to do something, or when one of your routin
 
 | Service | What is sent | Why |
 | :-- | :-- | :-- |
-| The AI provider you choose: OpenCode (Zen or Go), OpenAI (ChatGPT), or Anthropic through Claude Code on your computer | Your messages; the text of pages and tabs the agent reads; screenshots of tabs when a page shows something that isn't text (a chart, a scan), when Computer use is on, or when you ask it to read a browser-internal page; your instructions and saved facts; your API key or ChatGPT sign-in token | To generate answers and decide on the agent's next steps |
-| Claude Code on your computer, only if you use it | The same as for any provider; it goes to Rold's bridge on your computer, then from Claude Code to Anthropic with your Claude Code sign-in. Rold never sees that sign-in | To use your Claude plan without an API key |
+| The AI provider you choose: OpenCode (Go, or OpenCode CLI on your computer), OpenAI (ChatGPT, or Codex CLI on your computer), or Anthropic through Claude Code on your computer | Your messages; the text of pages and tabs the agent reads; screenshots of tabs when a page shows something that isn't text (a chart, a scan), when Computer use is on, or when you ask it to read a browser-internal page; your instructions and saved facts; your API key or ChatGPT sign-in token | To generate answers and decide on the agent's next steps |
+| A coding agent CLI on your computer (Claude Code, OpenCode CLI or Codex CLI), only if you use it | The same as for any provider; it goes to Rold's bridge on your computer, then from the CLI to its provider (Anthropic, OpenCode and the model's provider, or OpenAI) with the CLI's own sign-in. Rold never sees that sign-in. OpenCode's free models may use what you send to improve them | To use your plan, or OpenCode's free models, without an API key |
 | OpenAI sign-in (auth.openai.com), only if you sign in with ChatGPT | The sign-in itself, which happens on OpenAI's page, and later requests to keep the sign-in fresh | To use your ChatGPT plan without an API key |
 | DuckDuckGo or Bing | Search queries | Web search |
 | The websites the agent opens | Normal page requests, like any visit from your browser | To read pages and act on them |
@@ -44,7 +44,7 @@ How each AI provider handles what it receives is governed by that provider's own
 - **Browsing history:** read only if you turn on *Use browsing history* in Settings. You can turn it off at any time.
 - **Debugger:** used only while a task is running, to take screenshots and send mouse and keyboard input. The browser shows a bar while it's active, and Rold detaches when the task ends. This is only in Chromium browsers: Firefox has no debugger for extensions, so Rold doesn't use one there.
 - **Sensitive fields:** the agent never types into password, one-time-code or payment card fields.
-- **Apps on this computer (native messaging):** asked for only when you connect Claude Code in Settings. Rold talks only to its own bridge (`com.rold.claude`), which you install yourself, and only while a Claude Code task runs. In the Default mode Claude Code gets none of its file or command tools; with *Files and terminal* on, every command or file change asks you first.
+- **Apps on this computer (native messaging):** asked for only when you connect a coding agent CLI in Settings. Rold talks only to its own bridge (`com.rold.claude`), which you install yourself, and only while a task with that CLI runs. In the Default mode the CLI's file and command tools are off or refused; with *Files and terminal* on, every command or file change asks you first. In both, the MCP servers you set up in OpenCode or Codex stay off.
 
 ## Analytics and tracking
 

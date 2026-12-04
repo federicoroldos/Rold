@@ -126,6 +126,7 @@ svg { flex: none; }
 
 .sb-head { display: flex; align-items: center; justify-content: space-between; height: 40px; padding: 0 2px 0 10px; }
 .brand { font-weight: 600; font-size: 15px; letter-spacing: -0.01em; }
+.brand-ver { margin-left: 5px; font-size: 10.5px; font-weight: 400; letter-spacing: 0; color: var(--text-3); }
 .sb-nav { display: flex; flex-direction: column; margin-top: 10px; }
 .row-btn {
   display: flex; align-items: center; gap: 10px; width: 100%;
@@ -435,9 +436,11 @@ select option { background: var(--raised); color: var(--text); }
 .set-card > .field.row select:hover { color: var(--text); }
 .set-card > .r-new { margin: 4px 0 8px -10px; }
 .dlg-body h3 svg { color: var(--text-3); }
-.tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+/* Scrolls sideways when the accounts don't fit; the line under them is a shadow so the active
+   tab's underline isn't clipped. */
+.tabs { display: flex; gap: 20px; box-shadow: inset 0 -1px var(--line); margin-bottom: 4px; overflow-x: auto; scrollbar-width: none; }
 /* Account tabs: the name (and a check once connected) on top, the plan underneath. */
-.tab { display: inline-grid; grid-template-columns: auto auto; justify-content: start; align-items: center; gap: 2px 6px; border: 0; background: none; padding: 6px 0 8px; margin-bottom: -1px; border-bottom: 2px solid transparent; font-size: 14px; color: var(--text-3); white-space: nowrap; }
+.tab { display: inline-grid; grid-template-columns: auto auto; justify-content: start; align-items: center; gap: 2px 6px; border: 0; background: none; padding: 6px 0 8px; border-bottom: 2px solid transparent; flex: none; font-size: 14px; color: var(--text-3); white-space: nowrap; }
 .tab:hover { color: var(--text); }
 .tab.active { color: var(--text); border-bottom-color: var(--text); font-weight: 500; }
 .tab .ok { color: var(--text-3); display: inline-flex; order: 1; }
@@ -461,6 +464,7 @@ select option { background: var(--raised); color: var(--text); }
 .acct-row [data-signin]:disabled { opacity: 0.6; }
 .acct-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .status { font-size: 13px; color: var(--text-3); word-break: break-word; }
+.cli-setup { display: contents; }
 .set-help { margin: 0 0 6px; font-size: 13px; line-height: 1.5; color: var(--text-3); }
 .set-help code { font-size: 12px; }
 .set-cmd { display: block; padding: 6px 8px; border-radius: 6px; background: var(--line); user-select: all; overflow-wrap: anywhere; }

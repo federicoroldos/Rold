@@ -12,7 +12,7 @@
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-8b7bff?style=for-the-badge)](manifest.json)
 [![License: MIT](https://img.shields.io/badge/license-MIT-ff8a4c?style=for-the-badge)](LICENSE)
 
-An AI chat on every new tab that is also a browsing agent, for Chrome, Edge, Brave, Opera, Vivaldi and other Chromium browsers, and Firefox. It searches the web, reads pages, and opens, clicks and types in your tabs, with **OpenCode Zen** (pay per use), **OpenCode Go** (subscription), your **ChatGPT** plan or your **Claude** plan through Claude Code, for Claude, GPT, Kimi, GLM and more.
+An AI chat on every new tab that is also a browsing agent, for Chrome, Edge, Brave, Opera, Vivaldi and other Chromium browsers, and Firefox. It searches the web, reads pages, and opens, clicks and types in your tabs, with OpenCode's **free models** through OpenCode CLI, **OpenCode Go** (subscription), your **ChatGPT** plan (directly or through Codex CLI) or your **Claude** plan through Claude Code, for Claude, GPT, DeepSeek, Kimi, GLM and more.
 
 </div>
 
@@ -51,7 +51,7 @@ Ask *"how do I…?"* and it points at each button or field on your page, one ste
 Password and card fields are always off-limits.
 
 <p align="center">
-  <img src=".github/assets/settings.png" alt="Settings: the OpenCode Zen account with its model, and the agent options: permissions, messages sent while it works, Computer use and web search." width="100%">
+  <img src=".github/assets/settings.png" alt="Settings: an account with its model, and the agent options: permissions, messages sent while it works, Computer use and web search." width="100%">
 </p>
 
 ### 💬 Talk to it while it works
@@ -82,7 +82,7 @@ Download the zip for your browser from the [latest release](../../releases/lates
 2. Open the extensions page (`chrome://extensions`, `edge://extensions`, `brave://extensions`…) and turn on **Developer mode**.
 3. Click **Load unpacked** and pick the folder with `manifest.json` in it.
 4. Open a new tab. If the browser asks about the changed new tab page, choose **Keep changes** (or **Keep it**).
-5. Settings opens by itself: paste an OpenCode key or sign in with ChatGPT, then pick a model.
+5. Settings opens by itself: connect a coding agent CLI (see below), paste an OpenCode Go key or sign in with ChatGPT, then pick a model.
 
 To update, open **Settings → Updates** and click **Check for updates**, then **Install**: Rold downloads the new version, writes it into its folder (you pick the folder once) and reloads. Or extract the new version over the old folder and click **↻** on Rold in the extensions page. If you cloned the repo, use `git pull` instead.
 
@@ -110,16 +110,17 @@ To build both zips from the source, run `store/build.ps1` (they land in `dist/`)
 
 | Provider | Plan | What you need | Models |
 | :-- | :-- | :-- | :-- |
-| **OpenCode Zen** | Pay per use | Key from [opencode.ai/zen](https://opencode.ai/zen) and a prepaid balance | Zen's paid models: Claude, GPT, Kimi, GLM, Qwen, DeepSeek… |
+| **OpenCode CLI** | Free | [OpenCode](https://opencode.ai) on this computer (`npm i -g opencode-ai`), Node.js, and a one-time setup. No API key | OpenCode's free models (DeepSeek, Big Pickle…) and its other models |
 | **OpenCode Go** | Subscription | Key from your [OpenCode Go](https://opencode.ai/console/go) subscription | Everything in Go, including its free models |
 | **ChatGPT** | Subscription | Sign in with a paid ChatGPT account (Plus, Pro, Business…). No API key | The GPT models your plan offers in Codex |
 | **Claude Code** | Subscription | [Claude Code](https://claude.com/claude-code) on this computer, signed in to your Claude plan (Pro, Max…), Node.js, and a one-time setup. No API key | Sonnet, Opus, Fable and Haiku |
+| **Codex CLI** | Subscription | [Codex CLI](https://github.com/openai/codex) on this computer (`npm i -g @openai/codex`), signed in to your ChatGPT plan, Node.js, and a one-time setup. No API key | The GPT models your plan offers in Codex |
 
-ChatGPT usage counts toward your plan's Codex limits, and Claude Code usage toward your Claude plan's limits. Under the chat box you switch provider, model and thinking effort.
+ChatGPT and Codex CLI usage counts toward your plan's Codex limits, and Claude Code usage toward your Claude plan's limits. OpenCode's free models have their own usage limits, and their providers may use what you send to improve them. Under the chat box you switch provider, model and thinking effort.
 
-**Claude Code setup (Windows, once):** install Claude Code and run `claude` once to sign in. In the Rold folder, right-click `native\install.ps1` → Run with PowerShell. Then in Rold: Settings → Claude Code → Connect (the browser asks to let Rold talk to apps on this computer). Rold sends your messages to the `claude` command, and Claude uses Rold's browser tools. With Claude Code, a switch under the chat box picks:
-- **Default**: the browser and web search only. Claude Code runs from an empty folder with none of its own file or command tools.
-- **Files and terminal**: adds Claude Code's tools for files and commands in one folder (Documents\Rold, or the one you set). Every command or file change asks you first, and Read only refuses them all.
+**Coding agent CLIs: Claude Code, OpenCode CLI, Codex CLI (Windows, setup once):** install the CLI and run it once to sign in (`claude`, `opencode` or `codex`). In the Rold folder, right-click `native\install.ps1` → Run with PowerShell; it finds every CLI you have. Then in Rold: Settings → the CLI's tab → Connect (the browser asks to let Rold talk to apps on this computer). Rold sends your messages to the CLI, which works with Rold's browser tools. If you install another CLI later, run `install.ps1` again. With a CLI, a switch under the chat box picks:
+- **Default**: the browser and web search only. The CLI runs from an empty folder, and its own file and command tools are off or refused.
+- **Files and terminal**: adds the CLI's tools for files and commands in one folder (Documents\Rold, or the one you set). Every command or file change asks you first, and Read only refuses them all.
 
 > [!NOTE]
 > OpenAI API keys and Anthropic API keys aren't supported.
@@ -186,7 +187,7 @@ js/place.js           the user's country from the time zone
 js/skills.js          built-in guides for popular sites
 js/update.js          Settings → Updates: checks GitHub and installs new versions
 js/oauth.js           ChatGPT sign-in
-native/               the bridge to Claude Code (host.mjs) and its setup script (install.ps1)
+native/               the bridge to the coding agent CLIs (host.mjs) and its setup script (install.ps1)
 js/compat.js          what differs between Chromium browsers and Firefox
 js/markdown.js        safe markdown renderer
 js/page.js            scripts run inside web pages: element snapshot, clicks, typing, highlights

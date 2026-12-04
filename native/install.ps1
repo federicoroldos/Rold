@@ -1,4 +1,5 @@
-# Sets up Rold's bridge to Claude Code, for the current Windows user (no admin needed).
+# Sets up Rold's bridge to the coding agent CLIs on this computer (Claude Code, OpenCode, Codex),
+# for the current Windows user (no admin needed).
 # Run it from the Rold folder: right-click native\install.ps1 > Run with PowerShell, or
 #   powershell -ExecutionPolicy Bypass -File native\install.ps1 [-ExtensionId <id>] [-Uninstall]
 # It copies the bridge to %LOCALAPPDATA%\Rold\claude-host (so Rold updates don't remove it) and
@@ -22,7 +23,7 @@ function Done($text) { Write-Host $text; if ($Host.Name -eq 'ConsoleHost' -and -
 if ($Uninstall) {
   foreach ($k in $Keys) { if (Test-Path "$k\$Name") { Remove-Item "$k\$Name" -Force } }
   if (Test-Path $Dest) { Remove-Item $Dest -Recurse -Force }
-  Done 'Removed the Claude Code bridge for Rold.'
+  Done "Removed Rold's bridge to the coding agent CLIs."
   exit 0
 }
 
@@ -31,8 +32,14 @@ $RoldDir = (Resolve-Path (Join-Path $Here '..')).Path
 
 $node = Get-Command node -ErrorAction SilentlyContinue
 if (-not $node) { Done 'Node.js is needed for the bridge. Install it from https://nodejs.org and run this again.'; exit 1 }
-$claude = Get-Command claude -ErrorAction SilentlyContinue
-if (-not $claude) { Done 'Claude Code was not found. Install it (https://claude.com/claude-code), run "claude" once to sign in, then run this again.'; exit 1 }
+# Each CLI Rold can use, where it is installed. Any one of them is enough.
+$clis = [ordered]@{ claude = 'Claude Code'; opencode = 'OpenCode'; codex = 'Codex CLI' }
+$paths = [ordered]@{}
+foreach ($c in $clis.Keys) {
+  $found = Get-Command $c -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($found) { $paths[$c] = $found.Source }
+}
+if (-not $paths.Count) { Done 'No coding agent CLI was found. Install Claude Code (https://claude.com/claude-code), OpenCode (npm i -g opencode-ai) or Codex CLI (npm i -g @openai/codex), sign in once, then run this again.'; exit 1 }
 
 # Rold's id in each browser profile that loads it from this folder.
 $ids = @($ExtensionId | Where-Object { $_ })
@@ -59,18 +66,18 @@ if (Test-Path $manifestPath) {
   try { (Get-Content $manifestPath -Raw | ConvertFrom-Json).allowed_origins | ForEach-Object { if ($_ -match '^chrome-extension://([a-p]{32})/$') { $ids += $Matches[1] } } } catch {}
 }
 $ids = @($ids | Where-Object { $_ -match '^[a-p]{32}$' } | Sort-Object -Unique)
-if (-not $ids.Count) { Done "Couldn't find Rold loaded from $RoldDir. Open Rold's Settings > Claude Code and run the command shown there (it has Rold's id)."; exit 1 }
+if (-not $ids.Count) { Done "Couldn't find Rold loaded from $RoldDir. Open Rold's Settings, pick the CLI's tab and run the command shown there (it has Rold's id)."; exit 1 }
 
 New-Item -ItemType Directory -Force $Dest | Out-Null
 Copy-Item (Join-Path $Here 'host.mjs') (Join-Path $Dest 'host.mjs') -Force
 # UTF-8 without a byte order mark: the browser and Node read these files as plain JSON.
 $utf8 = New-Object System.Text.UTF8Encoding $false
-[System.IO.File]::WriteAllText((Join-Path $Dest 'config.json'), (@{ claude = $claude.Source } | ConvertTo-Json), $utf8)
+[System.IO.File]::WriteAllText((Join-Path $Dest 'config.json'), ($paths | ConvertTo-Json), $utf8)
 $cmd = Join-Path $Dest 'rold-host.cmd'
 Set-Content $cmd "@echo off`r`n`"$($node.Source)`" `"%~dp0host.mjs`" %*" -Encoding ASCII
 $manifest = [ordered]@{
   name = $Name
-  description = "Rold's bridge to Claude Code"
+  description = "Rold's bridge to coding agent CLIs"
   path = $cmd
   type = 'stdio'
   allowed_origins = @($ids | ForEach-Object { "chrome-extension://$_/" })
@@ -81,4 +88,5 @@ foreach ($k in $Keys) {
   New-Item -Path "$k\$Name" -Force | Out-Null
   Set-ItemProperty -Path "$k\$Name" -Name '(default)' -Value $manifestPath
 }
-Done "Done. Rold ($($ids -join ', ')) can now use Claude Code ($($claude.Source)). In Rold, open Settings > Claude Code and press Connect."
+$names = @($paths.Keys | ForEach-Object { "$($clis[$_]) ($($paths[$_]))" }) -join ', '
+Done "Done. Rold ($($ids -join ', ')) can now use $names. In Rold, open Settings, pick its tab and press Connect."

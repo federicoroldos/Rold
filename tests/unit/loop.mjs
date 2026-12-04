@@ -1,5 +1,5 @@
 // Offline check of the agent loop for every model API (Anthropic Messages, OpenAI Responses,
-// Chat Completions, Claude Code): a scripted model replies, and the test checks what Rold sends back and
+// Chat Completions, and the coding agent CLIs): a scripted model replies, and the test checks what Rold sends back and
 // answers. It tests the conversation protocol only; no web page is involved.
 //   node tests/unit/loop.mjs
 import assert from 'node:assert/strict';
@@ -47,8 +47,8 @@ async function chat(format, replies, { live = false, userText = 'quién ganó el
     ...(live ? { preview: (t) => drafts.push(t) } : {}),
   };
   const settings = {
-    provider: 'opencode', permission: 'read', memory: { enabled: false, reads: false }, computerUse: false,
-    providers: { opencode: { apiKey: 'test', model, models: [model], apis: { [model]: api } } },
+    provider: 'opencodego', permission: 'read', memory: { enabled: false, reads: false }, computerUse: false,
+    providers: { opencodego: { apiKey: 'test', model, models: [model], apis: { [model]: api } } },
   };
   const answer = await runAgent({ settings, history: [], userText, ui, headless: true, mode: 'chat' });
   assert.equal(n, replies.length, `${format}: expected ${replies.length} model requests, got ${n}`);
@@ -214,8 +214,10 @@ await test('chat: backend that ignores the stream request', async () => {
   assert.match(answer, /Argentina/);
 });
 
-// ---- Claude Code (the claude command through Rold's native host): a scripted host replies.
-async function claudeChat(host, { mode = 'default', permission = 'guard', confirm = async () => false, userText = 'quién ganó el mundial 2022' } = {}) {
+// ---- Coding agent CLIs (Claude Code, OpenCode, Codex through Rold's native host): a scripted
+// host replies with the bridge's messages (text, call, permission, turn_end...).
+const CLI_PROVIDER = { claude: ['claudecli', 'claude-sonnet-5-5', 'low'], opencode: ['opencodecli', 'opencode/deepseek-v4.1-flash-free', ''], codex: ['codexcli', 'gpt-6-luna', 'low'] };
+async function cliChat(host, { cli = 'claude', mode = 'default', permission = 'guard', confirm = async () => false, userText = 'quién ganó el mundial 2022', headless = true } = {}) {
   const posted = [];
   const asked = [];
   const base = globalThis.chrome;
@@ -231,62 +233,71 @@ async function claudeChat(host, { mode = 'default', permission = 'guard', confir
   const runtime = new Proxy({}, { get: (t, k) => (k === 'connectNative' ? connect : k === 'lastError' ? undefined : base.runtime[k]) });
   globalThis.chrome = new Proxy({}, { get: (t, k) => (k === 'runtime' ? runtime : base[k]) });
   try {
-    const model = 'claude-sonnet-5-5';
+    const [key, model, effort] = CLI_PROVIDER[cli];
     const ui = { step: () => 1, updateStep() {}, source() {}, text() {}, log() {}, confirm: async (t) => { asked.push(t); return confirm(t); } };
     const settings = {
-      provider: 'claudecli', permission, memory: { enabled: false, reads: false }, computerUse: false,
-      providers: { claudecli: { connected: true, model, models: [model], efforts: { [model]: ['low'] }, mode } },
-      effortByModel: { [`claudecli:${model}`]: 'low' },
+      provider: key, permission, memory: { enabled: false, reads: false }, computerUse: false,
+      providers: { [key]: { connected: true, model, models: [model], efforts: { [model]: effort ? [effort] : [] }, mode } },
+      effortByModel: effort ? { [`${key}:${model}`]: effort } : {},
     };
-    const answer = await runAgent({ settings, history: [], userText, ui, headless: true, mode: 'chat' });
+    const answer = await runAgent({ settings, history: [], userText, ui, headless, mode: 'chat' });
     await new Promise((r) => setTimeout(r, 10));
     return { answer, posted, asked };
   } finally {
     globalThis.chrome = base;
   }
 }
-const ev = (e) => ({ type: 'event', ev: e });
-const said = (text) => [
-  ev({ type: 'assistant', message: { content: [{ type: 'text', text }] } }),
-  ev({ type: 'stream_event', event: { type: 'message_delta', delta: { stop_reason: 'end_turn' } } }),
-  ev({ type: 'result', subtype: 'success', is_error: false, result: text }),
-];
+const said = (text) => [{ type: 'text', delta: text }, { type: 'turn_end', stop: 'done' }];
+const LINKED = 'Argentina ([fifa.com](https://www.fifa.com/a)).';
 
-await test('claude code: Rold tool round through the host, then the answer', async () => {
-  const { answer, posted } = await claudeChat((m, emit) => {
-    if (m.type === 'user') {
-      emit(ev({ type: 'assistant', message: { content: [{ type: 'text', text: 'Checking.' }, { type: 'tool_use', id: 't1', name: 'mcp__rold__no_such_tool', input: { a: 1 } }] } }));
-      emit(ev({ type: 'stream_event', event: { type: 'message_delta', delta: { stop_reason: 'tool_use' } } }));
-      emit({ type: 'call', id: 't1', name: 'no_such_tool', args: { a: 1 } });
-    }
-    if (m.type === 'result') said('Argentina ([fifa.com](https://www.fifa.com/a)).').forEach(emit);
+for (const [cli, prefix] of [['claude', 'mcp__rold__'], ['opencode', 'rold_'], ['codex', '']]) {
+  await test(`${cli}: Rold tool round through the host, then the answer`, async () => {
+    const { answer, posted } = await cliChat((m, emit) => {
+      if (m.type === 'user') {
+        emit({ type: 'text', delta: 'Checking.' });
+        emit({ type: 'call', id: 't1', name: `${prefix}no_such_tool`, args: { a: 1 } });
+      }
+      if (m.type === 'result') said(LINKED).forEach(emit);
+    }, { cli });
+    assert.match(answer, /Argentina/);
+    const start = posted.find((m) => m.type === 'start');
+    assert.equal(start.cli, cli);
+    assert.equal(start.model, CLI_PROVIDER[cli][1]);
+    assert.equal(start.effort, CLI_PROVIDER[cli][2]);
+    assert.equal(start.files, false);
+    // Only Claude Code has a web search of its own here; OpenCode and Codex use Rold's.
+    assert.equal(start.nativeSearch, cli === 'claude');
+    assert.equal(start.tools.some((t) => t.name === 'web_search'), cli !== 'claude');
+    assert.ok(start.tools.every((t) => t.inputSchema), 'tools sent as MCP tools');
+    if (prefix) assert.ok(start.system.includes(`${prefix}read_url`), 'tool names with their prefix');
+    const result = posted.find((m) => m.type === 'result');
+    assert.equal(result.id, 't1');
+    assert.match(result.content[0].text, /^\[Rold tool result/);
+    assert.equal(posted.at(-1).type, 'stop', 'the agent stopped when the task ended');
   });
-  assert.match(answer, /Argentina/);
-  const start = posted.find((m) => m.type === 'start');
-  assert.equal(start.model, 'claude-sonnet-5-5');
-  assert.equal(start.effort, 'low');
-  assert.equal(start.files, false);
-  assert.ok(start.nativeSearch, "Claude's web search offered");
-  assert.ok(!start.tools.some((t) => t.name === 'web_search'), 'Rold search left out when Claude searches');
-  assert.ok(start.tools.every((t) => t.inputSchema), 'tools sent as MCP tools');
-  const result = posted.find((m) => m.type === 'result');
-  assert.equal(result.id, 't1');
-  assert.match(result.content[0].text, /^\[Rold tool result/);
-  assert.equal(posted.at(-1).type, 'stop', 'Claude Code stopped when the task ended');
-});
+}
 
 await test('claude code: default mode refuses file and terminal tools without asking', async () => {
-  const { answer, posted, asked } = await claudeChat((m, emit) => {
+  const { answer, posted, asked } = await cliChat((m, emit) => {
     if (m.type === 'user') emit({ type: 'permission', requestId: 'p1', tool: 'Bash', input: { command: 'del x' } });
-    if (m.type === 'permission') said('Argentina ([fifa.com](https://www.fifa.com/a)).').forEach(emit);
+    if (m.type === 'permission') said(LINKED).forEach(emit);
   });
   assert.match(answer, /Argentina/);
   assert.equal(asked.length, 0);
   assert.equal(posted.find((m) => m.type === 'permission').allow, false);
 });
 
+await test('claude code: its web search runs without asking', async () => {
+  const { posted, asked } = await cliChat((m, emit) => {
+    if (m.type === 'user') emit({ type: 'permission', requestId: 'p1', tool: 'WebSearch', input: { query: 'mundial 2022' } });
+    if (m.type === 'permission') said(LINKED).forEach(emit);
+  });
+  assert.equal(asked.length, 0);
+  assert.equal(posted.find((m) => m.type === 'permission').allow, true);
+});
+
 await test('claude code: files and terminal asks the user first', async () => {
-  const { posted, asked } = await claudeChat((m, emit) => {
+  const { posted, asked } = await cliChat((m, emit) => {
     if (m.type === 'user') emit({ type: 'permission', requestId: 'p1', tool: 'Write', input: { file_path: 'C:/x/a.txt' } });
     if (m.type === 'permission') said('Saved a.txt ([fifa.com](https://www.fifa.com/a)).').forEach(emit);
   }, { mode: 'files', confirm: async () => true });
@@ -297,19 +308,67 @@ await test('claude code: files and terminal asks the user first', async () => {
   assert.equal(posted.find((m) => m.type === 'permission').allow, true);
 });
 
-await test('claude code: Read only denies even in files mode', async () => {
-  const { posted, asked } = await claudeChat((m, emit) => {
-    if (m.type === 'user') emit({ type: 'permission', requestId: 'p1', tool: 'Bash', input: { command: 'echo hi' } });
-    if (m.type === 'permission') said('Argentina ([fifa.com](https://www.fifa.com/a)).').forEach(emit);
-  }, { mode: 'files', permission: 'read', confirm: async () => true });
+await test('opencode: files and terminal asks before a command, and a denial goes back', async () => {
+  const { posted, asked } = await cliChat((m, emit) => {
+    if (m.type === 'user') emit({ type: 'permission', requestId: 'p1', tool: 'bash', input: { command: 'dir' } });
+    if (m.type === 'permission') said(LINKED).forEach(emit);
+  }, { cli: 'opencode', mode: 'files', confirm: async () => false });
+  assert.deepEqual(asked, ['Run this terminal command: dir']);
+  const p = posted.find((m) => m.type === 'permission');
+  assert.equal(p.allow, false);
+  assert.match(p.message, /denied/);
+});
+
+await test('codex: Read only denies even in files mode', async () => {
+  const { posted, asked } = await cliChat((m, emit) => {
+    if (m.type === 'user') emit({ type: 'permission', requestId: 'p1', tool: 'commandExecution', input: { command: 'echo hi' } });
+    if (m.type === 'permission') said(LINKED).forEach(emit);
+  }, { cli: 'codex', mode: 'files', permission: 'read', confirm: async () => true });
   assert.equal(asked.length, 0);
   assert.equal(posted.find((m) => m.type === 'permission').allow, false);
 });
 
-await test('claude code: an error from Claude Code reaches the user', async () => {
-  await assert.rejects(claudeChat((m, emit) => {
-    if (m.type === 'user') emit(ev({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'Claude usage limit reached' }));
-  }), /usage limit/);
+await test("codex: the agent's own steps show, and its answer comes through", async () => {
+  const { answer } = await cliChat((m, emit) => {
+    if (m.type === 'user') {
+      emit({ type: 'native', id: 'n1', name: 'webSearch', input: { query: 'mundial 2022' }, kind: 'search' });
+      emit({ type: 'native_done', id: 'n1', isError: false, text: '' });
+      said(LINKED).forEach(emit);
+    }
+  }, { cli: 'codex' });
+  assert.match(answer, /Argentina/);
+});
+
+for (const cli of ['claude', 'opencode']) {
+  await test(`${cli}: an error from the agent reaches the user`, async () => {
+    await assert.rejects(cliChat((m, emit) => {
+      if (m.type === 'user') emit({ type: 'turn_end', stop: 'error', error: 'Free usage limit reached' });
+    }, { cli }), /usage limit/);
+  });
+}
+
+await test('opencode: tools asked for on the last turn come back unrun, and the answer follows', async () => {
+  let n = 0;
+  const { answer, posted } = await cliChat((m, emit) => {
+    if (m.type !== 'user' && m.type !== 'result') return;
+    if (m.type === 'result' && /no time for more tool calls/.test(m.content[0].text)) return said('Montevideo ([gub.uy](https://www.gub.uy/a)).').forEach(emit);
+    emit({ type: 'call', id: `t${++n}`, name: 'rold_no_such_tool', args: {} });
+  }, { cli: 'opencode', userText: 'what is the capital of Uruguay', headless: false });
+  assert.match(answer, /Montevideo/);
+  assert.ok(n <= 4, `stopped calling tools after the last turn (${n} calls)`);
+  assert.equal(posted.filter((m) => m.type === 'result' && m.isError && /no time/.test(m.content[0].text)).length, 1);
+});
+
+await test("the bridge's first version asks to run the installer again", async () => {
+  await assert.rejects(cliChat((m, emit) => {
+    if (m.type === 'user') emit({ type: 'event', ev: { type: 'system', subtype: 'init' } });
+  }), /out of date.*install\.ps1 again/);
+});
+
+await test('a bridge that stops says so', async () => {
+  await assert.rejects(cliChat((m, emit) => {
+    if (m.type === 'user') emit({ type: 'exit', code: 1, stderr: 'opencode: not signed in' });
+  }, { cli: 'opencode' }), /OpenCode stopped \(code 1\): opencode: not signed in/);
 });
 
 

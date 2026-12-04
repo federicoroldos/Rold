@@ -56,6 +56,7 @@ function allowReadBatch(ctx) {
   }
 }
 const OUT_OF_STEPS = '_(I ran out of steps before writing an answer. Ask me to continue and I will pick up from here.)_';
+const NO_MORE_TOOLS = 'Not run: there is no time for more tool calls. Write your final answer now from what you already found (say what you could not check), and call no more tools.';
 const ZEN = 'https://opencode.ai/inference';
 const ZEN_GO = 'https://opencode.ai/inference/go';
 const isOpenCode = (key) => key === 'opencode' || key === 'opencodego';
@@ -71,7 +72,7 @@ const codexHeaders = (cfg) => ({
 // Zen's free models only answer inside OpenCode's own app, so Zen lists paid models only.
 // Go allows its models (free ones too) from other apps.
 const FREE_MODELS = new Set(['big-pickle']);
-export const isFreeModel = (id) => /(^|[-:])free$/i.test(id || '') || FREE_MODELS.has(id);
+export const isFreeModel = (id) => /(^|[-:])free$/i.test(id || '') || FREE_MODELS.has(String(id || '').split('/').pop());
 const freePrice = (m) => {
   const p = m?.cost || m?.pricing;
   if (!p || typeof p !== 'object') return false;
@@ -204,9 +205,10 @@ function resolveRoute(settings, sessionId) {
       },
     };
   }
-  if (key === 'claudecli') {
-    if (!cfg.connected) throw new Error(CLAUDE_SETUP);
-    return { format: 'claude', model, files: cfg.mode === 'files', folder: cfg.folder || '' };
+  const cli = PROVIDERS[key]?.cli;
+  if (cli) {
+    if (!cfg.connected) throw new Error(cliSetup(cli));
+    return { format: 'cli', cli, model, files: cfg.mode === 'files', folder: cfg.folder || '' };
   }
   if (!isOpenCode(key)) throw new Error('Pick a provider in Settings first.');
   if (!modelAllowed(key, model)) throw new Error(`"${model}" is a free model, and OpenCode Zen's free models only work inside OpenCode's own app. Pick a paid model, or use OpenCode Go.`);
@@ -1057,6 +1059,18 @@ async function runTurns(api, { tools, userText, ui, ctx, signal, maxIter = MAX_I
       continue;
     }
 
+    // Agents that can't be told "no tools" for the last turn (the CLIs) get their calls back unrun,
+    // with a note to answer now, and one more turn for the answer.
+    if (r.calls.length && last && api.unforced && (ctx.refusedTurns || 0) < 2) {
+      ctx.refusedTurns = (ctx.refusedTurns || 0) + 1;
+      api.clear();
+      api.keep();
+      api.finish(r.calls.length);
+      api.results(r.calls, r.calls.map(() => ({ isError: true, content: NO_MORE_TOOLS })), []);
+      i--;
+      continue;
+    }
+
     answer += r.text;
     if (r.stop === 'continue' && !last) { // a long server-side search turn: resume it
       api.finish(0);
@@ -1466,31 +1480,38 @@ function draftPreview(write) {
 }
 
 // ---------------------------------------------------------------------------
-// Claude Code: the `claude` command on this computer, billed to the user's Claude plan. Rold talks
-// to it through its native host (native/host.mjs). Claude runs its own turn loop there, and every
-// call to one of Rold's tools stops here: this adapter hands the calls to runLoop like any other
-// model's, so Rold's checks, time budget and notes apply the same way. Claude's own tools (web
-// search; files and terminal when the user picks that mode) run inside Claude Code and show as steps.
+// Coding agents on this computer: Claude Code (`claude`), OpenCode (`opencode`) and Codex
+// (`codex`), on the user's own plans and sign-ins. Rold talks to them through its native host
+// (native/host.mjs), which gives Rold the same messages for all three. The agent runs its own turn
+// loop there, and every call to one of Rold's tools stops here: this adapter hands the calls to
+// runLoop like any other model's, so Rold's checks, time budget and notes apply the same way. The
+// agent's own tools (web search; files and terminal when the user picks that mode) run inside it
+// and show as steps.
 
-const CLAUDE_HOST = 'com.rold.claude';
-const ROLD_TOOL = 'mcp__rold__';
-export const CLAUDE_SETUP = "Rold can't reach Claude Code on this computer. Install Claude Code and sign in (run claude once), then run Rold's setup: native\\install.ps1 in the Rold folder.";
+const AGENT_HOST = 'com.rold.claude'; // the bridge's registered name (kept from 0.13 setups)
+export const CLI_NAMES = { claude: 'Claude Code', opencode: 'OpenCode', codex: 'Codex' };
+// Rold 1.0.2 and later speak the bridge's second version, for every CLI.
+const BRIDGE_OLD = "Rold's bridge to the coding agent CLIs is out of date. In the Rold folder, run native\\install.ps1 again, then press Connect in Settings.";
+export const cliSetup = (cli) => `Rold can't reach ${CLI_NAMES[cli] || cli} on this computer. Install it and sign in once from a terminal, then run Rold's setup: native\\install.ps1 in the Rold folder.`;
 
-function claudePort() {
-  if (!globalThis.chrome?.runtime?.connectNative) throw new Error(`${CLAUDE_SETUP} (Allow Rold to talk to apps on this computer in Settings → Claude Code.)`);
-  const port = chrome.runtime.connectNative(CLAUDE_HOST);
+function agentPort(cli) {
+  if (!globalThis.chrome?.runtime?.connectNative) throw new Error(`${cliSetup(cli)} (Then press Connect in Settings, and allow Rold to talk to apps on this computer.)`);
+  const port = chrome.runtime.connectNative(AGENT_HOST);
   const queue = [];
   let wake = null;
   let gone = '';
   port.onMessage.addListener((m) => { queue.push(m); wake?.(); });
-  port.onDisconnect.addListener(() => { gone = chrome.runtime.lastError?.message || 'Claude Code stopped.'; wake?.(); });
+  port.onDisconnect.addListener(() => { gone = chrome.runtime.lastError?.message || `${CLI_NAMES[cli]} stopped.`; wake?.(); });
   return {
     post(m) { if (!gone) port.postMessage(m); },
-    async next(signal) {
+    // The next message, or null when `wait` ms pass without one (wait 0 = no limit).
+    async next(signal, wait = 0) {
+      const until = wait ? Date.now() + wait : 0;
       while (!queue.length) {
-        if (gone) throw new Error(/not found|forbidden|not registered/i.test(gone) ? CLAUDE_SETUP : `Claude Code stopped: ${gone}`);
+        if (gone) throw new Error(/not found|forbidden|not registered/i.test(gone) ? cliSetup(cli) : `${CLI_NAMES[cli]} stopped: ${gone}`);
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        await new Promise((r) => { wake = r; setTimeout(r, 1000); });
+        if (until && Date.now() >= until) return null;
+        await new Promise((r) => { wake = r; setTimeout(r, until ? Math.min(1000, Math.max(1, until - Date.now())) : 1000); });
         wake = null;
       }
       return queue.shift();
@@ -1504,17 +1525,18 @@ function claudePort() {
   };
 }
 
-// Checks that the host and the claude command work: { claude: version } or throws.
-export async function claudeHello() {
-  const port = claudePort();
+// Checks that the bridge and the agent's command work: { version, models? } or throws.
+export async function agentHello(cli) {
+  const port = agentPort(cli);
   try {
-    const timeout = AbortSignal.timeout(30000);
-    port.post({ type: 'hello' });
+    const timeout = AbortSignal.timeout(90000);
+    port.post({ type: 'hello', cli });
     for (;;) {
-      const m = await port.next(timeout).catch((e) => { throw e.name === 'AbortError' ? new Error('Claude Code did not answer.') : e; });
+      const m = await port.next(timeout).catch((e) => { throw e.name === 'AbortError' ? new Error(`${CLI_NAMES[cli]} did not answer.`) : e; });
       if (m.type !== 'hello') continue;
-      if (m.error || !m.claude) throw new Error(m.error || CLAUDE_SETUP);
-      return m;
+      if (!(m.host >= 2)) throw new Error(BRIDGE_OLD);
+      if (m.error || !(m.version || m.claude)) throw new Error(m.error || cliSetup(cli));
+      return { ...m, version: m.version || m.claude };
     }
   } finally {
     port.close();
@@ -1524,50 +1546,56 @@ export async function claudeHello() {
 export const CLAUDE_MODELS = ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'];
 const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
-// Claude Code shows Rold's tools with the MCP server's prefix.
-const TOOL_NAMES = `
-
-## Tool names here
-Rold's tools are named mcp__rold__<name> in this app: when these instructions name a tool (read_url, open_tab, fill_form...), call mcp__rold__read_url, mcp__rold__open_tab, mcp__rold__fill_form and so on.`;
-
 const FILES_SECTION = `
 
 ## Files and terminal (this chat)
-The user turned on files and terminal: besides the browser you have Claude Code's tools for files and commands (Read, Write, Edit, Glob, Grep, Bash or PowerShell, Task) in your working folder (the current directory). Each command or file change asks the user first; if they deny one, don't retry it in another way, say what you couldn't do. Save files the user asks for in the working folder unless they name another place, and say where you saved them.`;
+The user turned on files and terminal: besides the browser you have your own tools for files and commands in your working folder (the current directory). Each command or file change asks the user first; if they deny one, don't retry it in another way, say what you couldn't do. Save files the user asks for in the working folder unless they name another place, and say where you saved them.`;
+
+// The agents show Rold's tools with the MCP server's name in front.
+const TOOL_PREFIX = { claude: 'mcp__rold__', opencode: 'rold_' };
+const toolNames = (cli) => !TOOL_PREFIX[cli] ? `
+
+## Tool names here
+Rold's tools come from the MCP server named rold: when these instructions name a tool (read_url, open_tab, fill_form...), call that tool from the rold server.` : `
+
+## Tool names here
+Rold's tools are named ${TOOL_PREFIX[cli]}<name> in this app: when these instructions name a tool (read_url, open_tab, fill_form...), call ${TOOL_PREFIX[cli]}read_url, ${TOOL_PREFIX[cli]}open_tab, ${TOOL_PREFIX[cli]}fill_form and so on.`;
 
 const base = (p) => String(p || '').split(/[\\/]/).pop();
-function nativeStep(name, input = {}) {
+function nativeStep(name, input = {}, kind = '') {
   const cut = (s, n = 90) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
-  if (name === 'WebSearch') return { kind: 'search', label: `Searched “${cut(input.query, 70)}”` };
-  if (name === 'Bash' || name === 'PowerShell') return { kind: 'code', label: `Ran ${cut(input.description || input.command)}` };
-  if (name === 'Read') return { kind: 'file', label: `Read ${base(input.file_path)}` };
-  if (name === 'Write') return { kind: 'file', label: `Wrote ${base(input.file_path)}` };
-  if (name === 'Edit') return { kind: 'file', label: `Edited ${base(input.file_path)}` };
+  if (name === 'WebSearch' || kind === 'search' && input.query) return { kind: 'search', label: `Searched “${cut(input.query, 70)}”` };
+  if (/^(?:Bash|PowerShell|Shell|bash)$/.test(name) || kind === 'execute') return { kind: 'code', label: `Ran ${cut(input.description || input.command || name)}` };
+  if (name === 'Read' || kind === 'read') return { kind: 'file', label: `Read ${base(input.file_path || input.filePath || input.path) || cut(name, 60)}` };
+  if (/^write$/i.test(name)) return { kind: 'file', label: `Wrote ${base(input.file_path || input.filePath || input.filepath) || 'a file'}` };
+  if (name === 'Edit' || kind === 'edit') return { kind: 'file', label: `Edited ${base(input.file_path || input.filePath) || cut(input.files || name, 60)}` };
   if (name === 'Glob' || name === 'Grep') return { kind: 'file', label: `Looked for ${cut(input.pattern, 60)}` };
   if (name === 'Task' || name === 'Agent') return { kind: 'delegate', label: `Helper: ${cut(input.description, 70)}` };
   if (name === 'TodoWrite') return { kind: 'todo', label: 'Updated the plan' };
-  return { kind: 'code', label: name };
+  return { kind: 'code', label: cut(name, 80) };
 }
 
-// What the user approves before Claude changes a file or runs a command.
+// What the user approves before an agent changes a file or runs a command.
 function permissionText(tool, input = {}) {
-  if (tool === 'Bash' || tool === 'PowerShell') return `Run this ${tool === 'PowerShell' ? 'PowerShell' : 'terminal'} command: ${String(input.command || '').slice(0, 600)}`;
+  if (input.command) return `Run this ${tool === 'PowerShell' ? 'PowerShell' : 'terminal'} command: ${String([].concat(input.command).join(' ')).slice(0, 600)}`;
   if (tool === 'Write') return `Create or replace the file ${input.file_path}`;
-  if (tool === 'Edit') return `Edit the file ${input.file_path}`;
-  if (tool === 'NotebookEdit') return `Edit the notebook ${input.notebook_path}`;
+  if (tool === 'Edit' && input.file_path) return `Edit the file ${input.file_path}`;
+  if (input.filepath || input.filePath) return `Create or change the file ${input.filepath || input.filePath}`;
+  if (input.files) return `Change ${input.files}`;
   return `${tool}: ${JSON.stringify(input).slice(0, 400)}`;
 }
 
-function claudeAdapter({ route, tools, system, history, userText, images, ui, ctx }) {
+// Calls made close together are one turn's batch (read tools run side by side).
+const BATCH_MS = 300;
+
+function cliAdapter({ route, tools, system, history, userText, images, ui, ctx }) {
+  const cli = route.cli;
   const prior = history.map((m) => `${m.role === 'user' ? 'User' : 'You (Rold)'}: ${m.text}`).join('\n\n');
-  const text = prior ? `[Earlier in this chat]\n${prior}\n\n[New message from the user]\n${userText}` : userText;
-  const image = (img) => ({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } });
-  const first = images.length ? [{ type: 'text', text }, ...images.map(image)] : text;
-  const STOPS = { tool_use: 'tools', max_tokens: 'length', refusal: 'refusal', pause_turn: 'continue' };
+  const firstText = prior ? `[Earlier in this chat]\n${prior}\n\n[New message from the user]\n${userText}` : userText;
   let port = null;
   let results = []; // Rold tool results, sent when the next turn starts (so notes can join them)
-  let notes = []; // app notes for a new message after Claude's turn ended
-  const steps = new Map(); // Claude's own tool calls → Rold step ids
+  let notes = []; // app notes for a new message after the agent's turn ended
+  const steps = new Map(); // the agent's own tool calls → Rold step ids
   let timer = null;
   let preview = null;
 
@@ -1578,25 +1606,25 @@ function claudeAdapter({ route, tools, system, history, userText, images, ui, ct
     else if (!route.files) ok = false; // the default mode has no file or terminal tools; never allow one
     else ok = !!(await ctx.confirm?.(permissionText(m.tool, m.input)));
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    port.post({ type: 'permission', requestId: m.requestId, allow: ok, input: m.input,
+    port.post({ type: 'permission', requestId: m.requestId, allow: ok,
       message: ctx.permission === 'read' ? 'Rold is set to Read only, so this was not allowed.' : 'The user denied this action.' });
   }
 
   return {
     async send({ turn, signal }) {
       if (!port) {
-        port = claudePort();
+        port = agentPort(cli);
         port.post({
-          type: 'start', model: route.model, effort: route.effort || '', files: !!route.files, folder: route.folder || '',
-          nativeSearch: !!route.native, system: system + TOOL_NAMES + (route.files ? FILES_SECTION : ''),
-          tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.parameters })),
+          type: 'start', cli, model: route.model, effort: route.effort || '', files: !!route.files, folder: route.folder || '',
+          nativeSearch: !!route.native, system: system + toolNames(cli) + (route.files ? FILES_SECTION : ''),
+          tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.parameters, readOnly: !!t.parallel })),
         });
-        port.post({ type: 'user', content: first });
+        port.post({ type: 'user', text: firstText, images });
       } else if (results.length) {
         for (const r of results) port.post({ type: 'result', ...r });
         results = [];
       } else if (notes.length) {
-        port.post({ type: 'user', content: notes.join('\n\n') });
+        port.post({ type: 'user', text: notes.join('\n\n') });
         notes = [];
       }
       timer = turnTimer(ui.timing, turn, route.effort);
@@ -1608,72 +1636,59 @@ function claudeAdapter({ route, tools, system, history, userText, images, ui, ct
       let stop = '';
       for (;;) {
         let m;
-        try { m = await port.next(signal); } catch (e) { if (e.name !== 'AbortError') preview?.clear(); throw e; }
+        try { m = await port.next(signal, calls.length ? BATCH_MS : 0); } catch (e) { if (e.name !== 'AbortError') preview?.clear(); throw e; }
+        if (!m) break; // the calls of this turn are all in
         if (m.type === 'error') throw new Error(m.message);
-        if (m.type === 'exit') throw new Error(`Claude Code stopped${m.code != null ? ` (code ${m.code})` : ''}${m.stderr ? `: ${m.stderr}` : '.'}`);
+        if (m.type === 'event') throw new Error(BRIDGE_OLD); // only the bridge's first version sends these
+        if (m.type === 'exit') throw new Error(`${CLI_NAMES[cli]} stopped${m.code != null ? ` (code ${m.code})` : ''}${m.stderr ? `: ${m.stderr}` : '.'}`);
         if (m.type === 'permission') { await permission(m, signal); continue; }
-        if (m.type !== 'event') continue;
-        const ev = m.ev;
-        if (ev.parent_tool_use_id) continue; // a Claude Code helper's own steps
-        if (ev.type === 'stream_event') {
-          const e = ev.event || {};
-          if (e.type === 'content_block_start' && e.content_block?.type === 'tool_use') preview?.tool();
-          else if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta') preview?.text(e.delta.text);
-          else if (e.type === 'message_delta' && e.delta?.stop_reason) {
-            timer?.got();
-            if (e.delta.stop_reason === 'tool_use' && calls.length) { stop = 'tools'; break; }
-            if (e.delta.stop_reason === 'tool_use') {
-              // Only Claude's own tools: they run inside Claude Code and its turn goes on.
-              if (text.trim()) ui.step({ kind: 'think', label: tidy(text).trim(), status: 'done' });
-              text = '';
-              preview?.clear();
-              preview = draftPreview(ui.preview);
-            } else stop = STOPS[e.delta.stop_reason] || 'done';
-          }
+        if (m.type === 'text') { text += m.delta; preview?.text(m.delta); continue; }
+        if (m.type === 'call') {
+          timer?.got();
+          preview?.tool();
+          calls.push({ id: m.id, name: String(m.name || '').replace(/^(?:mcp__rold__|rold[_.])/, ''), args: m.args || {} });
           continue;
         }
-        if (ev.type === 'assistant') {
-          if (ev.error && ev.error !== 'unknown') ui.log?.({ name: 'claude_error', args: '', result: String(ev.error), error: true });
-          for (const b of ev.message?.content || []) {
-            if (b.type === 'text') text += b.text;
-            else if (b.type === 'tool_use' && b.name.startsWith(ROLD_TOOL)) calls.push({ id: b.id, name: b.name.slice(ROLD_TOOL.length), args: b.input || {} });
-            else if (b.type === 'tool_use') {
-              nativeCalls++;
-              steps.set(b.id, { name: b.name, id: ui.step({ ...nativeStep(b.name, b.input), status: 'running' }) });
-              ui.log?.({ name: b.name, args: logArgs(b.input || {}), result: '' });
+        if (m.type === 'native') {
+          // Text before the agent's own tool is a thought, like text before Rold's tools.
+          if (text.trim()) ui.step({ kind: 'think', label: tidy(text).trim(), status: 'done' });
+          text = '';
+          preview?.clear();
+          preview = draftPreview(ui.preview);
+          nativeCalls++;
+          steps.set(m.id, { name: m.name, id: ui.step({ ...nativeStep(m.name, m.input, m.kind), status: 'running' }) });
+          ui.log?.({ name: m.name, args: logArgs(m.input || {}), result: '' });
+          continue;
+        }
+        if (m.type === 'native_done') {
+          const s = steps.get(m.id);
+          if (!s) continue;
+          steps.delete(m.id);
+          if (s.id != null) ui.updateStep(s.id, { status: m.isError ? 'error' : 'done', detail: m.isError ? String(m.text || '').slice(0, 300) : '' });
+          if (s.name === 'WebSearch') {
+            for (const [, title, url] of String(m.text || '').matchAll(/"title":"((?:[^"\\]|\\.)*)","url":"(https?:[^"]+)"/g)) {
+              ui.source({ title: title.replace(/\\(.)/g, '$1'), url });
+              pages.found.push(url);
             }
           }
           continue;
         }
-        if (ev.type === 'user') {
-          for (const r of ev.message?.content || []) {
-            const s = steps.get(r.tool_use_id);
-            if (!s) continue;
-            steps.delete(r.tool_use_id);
-            if (s.id != null) ui.updateStep(s.id, { status: r.is_error ? 'error' : 'done', detail: r.is_error ? String(r.text || '').slice(0, 300) : '' });
-            if (s.name === 'WebSearch') {
-              for (const [, title, url] of String(r.text || '').matchAll(/"title":"((?:[^"\\]|\\.)*)","url":"(https?:[^"]+)"/g)) {
-                ui.source({ title: title.replace(/\\(.)/g, '$1'), url });
-                pages.found.push(url);
-              }
-            }
-          }
-          continue;
-        }
-        if (ev.type === 'result') {
-          if (ev.is_error) throw new Error(ev.result || `Claude Code: ${ev.subtype}`);
-          if (!text && ev.result && !calls.length) text = ev.result;
-          stop ||= 'done';
+        if (m.type === 'turn_end') {
+          timer?.got();
+          if (m.error) throw new Error(m.error);
+          stop = m.stop || 'done';
           break;
         }
       }
+      if (calls.length) stop = 'tools';
       const stopNote = stop === 'refusal' ? '\n\n_The model declined to continue this request._'
         : stop === 'length' ? '\n\n_(Response cut off at the length limit.)_' : '';
-      return { text, calls: stop === 'tools' ? calls : [], pages, nativeCalls, stop: stop === 'continue' ? 'done' : stop, stopNote };
+      return { text, calls, pages, nativeCalls, stop, stopNote };
     },
     recover() { return false; },
-    keep() {}, // Claude Code keeps its own conversation
-    // Claude Code keeps every reply it wrote, so a hidden draft is described instead of removed.
+    unforced: true, // its tools can't be turned off for the last turn
+    keep() {}, // the agent keeps its own conversation
+    // The agent keeps every reply it wrote, so a hidden draft is described instead of removed.
     retry(note, hideDraft) {
       notes.push(hideDraft ? `${note}\n(The user never saw your previous reply. Write the complete answer as your first one: don't mention a previous answer, draft or correction.)` : note);
     },
@@ -1695,7 +1710,7 @@ function claudeAdapter({ route, tools, system, history, userText, images, ui, ct
   };
 }
 
-const ADAPTERS = { anthropic: anthropicAdapter, responses: responsesAdapter, chat: chatAdapter, claude: claudeAdapter };
+const ADAPTERS = { anthropic: anthropicAdapter, responses: responsesAdapter, chat: chatAdapter, cli: cliAdapter };
 
 // ---------------------------------------------------------------------------
 // Helpers (delegate): read-only research agents that run at the same time and report back.
@@ -1779,7 +1794,7 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
   const seesImages = settings.providers[settings.provider]?.vision?.[route.model] !== false;
   if (!seesImages) route.noVision = true;
   const computer = settings.computerUse !== false && !!globalThis.chrome?.debugger && seesImages;
-  route.native = !priorChoice && settings.nativeSearch !== false && ['responses', 'anthropic', 'claude'].includes(route.format);
+  route.native = !priorChoice && settings.nativeSearch !== false && (['responses', 'anthropic'].includes(route.format) || route.cli === 'claude');
   const deep = mode === 'routine' || DEEP.test(userText.normalize('NFD').replace(/\p{M}/gu, ''));
   const tools = priorChoice ? [] : selectTools({
     nativeSearch: route.native, permission, memory: true, history: useHistory, headless, computer, vision: seesImages,
@@ -1800,8 +1815,8 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
       plan: PROVIDERS[settings.provider]?.plan,
       via: settings.provider === 'chatgpt'
         ? "the user's ChatGPT account (chatgpt.com, the same backend the Codex CLI uses), billed to their ChatGPT plan"
-        : settings.provider === 'claudecli'
-        ? "Claude Code (the claude command) on the user's computer, billed to their Claude plan"
+        : PROVIDERS[settings.provider]?.cli
+        ? `${CLI_NAMES[PROVIDERS[settings.provider].cli]} (the ${PROVIDERS[settings.provider].cli} command) on the user's computer, with its own sign-in and plan`
         : `the user's ${PROVIDERS[settings.provider]?.label || settings.provider} account (opencode.ai), which routes them to the model`,
       effort: route.effort, chosenEffort: wantEffort, efforts,
     },
@@ -1864,18 +1879,33 @@ async function listChatGPTModels(cfg) {
 
 export async function listModels(key, cfg) {
   if (key === 'chatgpt') return listChatGPTModels(cfg);
-  if (key === 'claudecli') {
+  const cli = PROVIDERS[key]?.cli;
+  if (cli) {
+    let hello;
     try {
-      const hello = await claudeHello();
+      hello = await agentHello(cli);
       cfg.connected = true;
-      cfg.version = String(hello.claude).replace(/\s*\(Claude Code\)\s*$/, ''); // "2.1.334"
+      cfg.version = String(hello.version).replace(/\s*\([^)]*\)\s*$/, '').replace(/^\D+/, ''); // "2.1.334"
     } catch (e) {
       cfg.connected = false;
       throw e;
     }
-    cfg.efforts = Object.fromEntries(CLAUDE_MODELS.map((m) => [m, /haiku/.test(m) ? [] : CLAUDE_EFFORTS]));
-    cfg.vision = Object.fromEntries(CLAUDE_MODELS.map((m) => [m, true]));
-    return [...CLAUDE_MODELS];
+    if (cli === 'claude') {
+      cfg.efforts = Object.fromEntries(CLAUDE_MODELS.map((m) => [m, /haiku/.test(m) ? [] : CLAUDE_EFFORTS]));
+      cfg.vision = Object.fromEntries(CLAUDE_MODELS.map((m) => [m, true]));
+      return [...CLAUDE_MODELS];
+    }
+    if (cli === 'opencode') {
+      // OpenCode's own models (Zen), the free ones first.
+      const ids = (hello.models || []).filter((m) => m.startsWith('opencode/'));
+      cfg.efforts = Object.fromEntries(ids.map((m) => [m, []]));
+      cfg.vision = {};
+      return [...ids.filter(isFreeModel), ...ids.filter((m) => !isFreeModel(m))];
+    }
+    const list = hello.models || [];
+    cfg.efforts = Object.fromEntries(list.map((m) => [m.id, (m.efforts || []).filter((x) => EFFORT_LEVELS.includes(x))]));
+    cfg.vision = Object.fromEntries(list.map((m) => [m.id, m.vision !== false]));
+    return list.map((m) => m.id);
   }
   if (!isOpenCode(key)) throw new Error(`Unknown provider "${key}"`);
   const res = await fetch(`${key === 'opencodego' ? ZEN_GO : ZEN}/v1/models`, {

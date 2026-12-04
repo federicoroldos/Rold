@@ -1,11 +1,11 @@
 // Settings + chat persistence (chrome.storage.local — never synced).
 
 export const PROVIDERS = {
-  opencode: {
-    label: 'OpenCode Zen',
-    plan: 'pay per use',
-    vendor: 'OpenCode Zen',
-    keyHint: 'Zen API key',
+  opencodecli: {
+    label: 'OpenCode CLI',
+    plan: 'Free',
+    vendor: 'OpenCode',
+    cli: 'opencode', // the opencode command on this computer, through Rold's native host
     color: '#8b8b8b',
   },
   opencodego: {
@@ -26,19 +26,32 @@ export const PROVIDERS = {
     label: 'Claude Code',
     plan: 'subscription',
     vendor: 'Anthropic',
-    local: true, // the claude command on this computer, through Rold's native host
+    cli: 'claude', // the claude command on this computer, through Rold's native host
     color: '#d97757',
+  },
+  codexcli: {
+    label: 'Codex CLI',
+    plan: 'subscription',
+    vendor: 'OpenAI',
+    cli: 'codex', // the codex command on this computer, through Rold's native host
+    color: '#10a37f',
   },
 };
 
+// OpenCode Zen with a key in Rold (before 1.0.2) still works for chats that use it, but is no
+// longer offered: OpenCode CLI replaces it.
+const RETIRED = { opencode: 'opencodecli' };
+
 const DEFAULTS = {
-  provider: 'opencode',
+  provider: 'opencodecli',
   providers: {
     opencode: { apiKey: '', model: '', models: [], apis: {} },
     opencodego: { apiKey: '', model: '', models: [], apis: {} },
     chatgpt: { oauth: null, model: '', models: [] },
     // mode: 'default' (browser only) | 'files' (adds Claude Code's files and terminal tools)
     claudecli: { connected: false, model: '', models: [], mode: 'default', folder: '' },
+    opencodecli: { connected: false, model: '', models: [], mode: 'default', folder: '' },
+    codexcli: { connected: false, model: '', models: [], mode: 'default', folder: '' },
   },
   effortByModel: {},
   nativeSearch: true,
@@ -71,7 +84,8 @@ export async function getSettings() {
     delete s.providers[key]; // removed providers
     cleaned = true;
   }
-  if (!PROVIDERS[s.provider]) s.provider = 'opencode';
+  if (RETIRED[s.provider]) s.provider = RETIRED[s.provider];
+  if (!PROVIDERS[s.provider]) s.provider = 'opencodecli';
   if (cleaned) {
     try { await chrome.storage.local.set({ settings: s }); } catch {}
   }

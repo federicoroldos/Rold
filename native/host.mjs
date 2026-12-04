@@ -1,9 +1,13 @@
-// Rold's bridge to Claude Code (the `claude` command), so Rold can run on a Claude plan.
+// Rold's bridge to the coding agents on this computer: Claude Code (`claude`), OpenCode
+// (`opencode`) and Codex (`codex`), so Rold can run on their plans and sign-ins.
 // The browser starts this program when Rold connects to it (native messaging) and stops it when
-// Rold disconnects. It starts one `claude -p` per Rold task and passes messages both ways:
-//   - Rold's browser tools reach Claude through a small MCP server on 127.0.0.1 that only this
-//     run's Claude can call (a random token). Each call goes to Rold, which runs it in the browser.
-//   - Claude's own tools ask Rold first (permission prompts), and Rold asks the user.
+// Rold disconnects. For each Rold task it starts the chosen agent and passes messages both ways:
+//   - Rold's browser tools reach the agent through a small MCP server on 127.0.0.1 that only this
+//     run's agent can call (a random token). Each call goes to Rold, which runs it in the browser.
+//   - The agent's own tools (files, commands) ask Rold first, and Rold asks the user.
+// Each agent speaks its own protocol; this bridge gives Rold the same messages for all of them:
+//   to Rold:   hello, ready, text, native, native_done, call, permission, turn_end, error, exit
+//   from Rold: hello, start, user, result, permission, stop
 // Messages with Rold use the native messaging format: 4-byte length, then JSON.
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -13,18 +17,25 @@ import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const HOST_VERSION = 1;
+const HOST_VERSION = 2;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const config = (() => { try { return JSON.parse(fs.readFileSync(path.join(HERE, 'config.json'), 'utf8')); } catch { return {}; } })();
-const CLAUDE = config.claude || 'claude';
-// Claude Code's tools for working with files and commands (no WebFetch: pages are read in the browser).
-const FILE_TOOLS = 'Bash,PowerShell,Read,Write,Edit,Glob,Grep,Task,TodoWrite';
 const MAX_OUT = 900000; // the browser takes messages up to 1 MB from a host
+const IS_WIN = process.platform === 'win32';
+// Claude Code's tools for files and commands (no WebFetch: pages are read in the browser).
+const CLAUDE_FILE_TOOLS = 'Bash,PowerShell,Read,Write,Edit,Glob,Grep,Task,TodoWrite';
+const NAMES = { claude: 'Claude Code', opencode: 'OpenCode', codex: 'Codex' };
+
+// ROLD_HOST_LOG=<file> writes what passes through the bridge, for debugging (off by default).
+const LOG = process.env.ROLD_HOST_LOG;
+const debug = (dir, text) => { if (LOG) try { fs.appendFileSync(LOG, `${new Date().toISOString().slice(11, 23)} ${dir} ${String(text).slice(0, 600)}
+`); } catch {} };
 
 // ---- talking to Rold ----
 function send(msg) {
   let json = JSON.stringify(msg);
-  if (json.length > MAX_OUT) json = JSON.stringify({ type: 'error', message: `A message from Claude was too large to pass on (${json.length} bytes).` });
+  debug('->', json);
+  if (json.length > MAX_OUT) json = JSON.stringify({ type: 'error', message: `A message from the agent was too large to pass on (${json.length} bytes).` });
   const body = Buffer.from(json, 'utf8');
   const head = Buffer.alloc(4);
   head.writeUInt32LE(body.length, 0);
@@ -41,53 +52,111 @@ process.stdin.on('data', (chunk) => {
     inbuf = inbuf.subarray(4 + n);
     let msg;
     try { msg = JSON.parse(raw); } catch { continue; }
+    debug('<-', raw);
     handle(msg).catch((e) => send({ type: 'error', message: e.message }));
   }
 });
 process.stdin.on('end', shutdown);
 
-// ---- one Claude run ----
-let child = null;
+// ---- running the agents' commands ----
+// npm installs (opencode, codex) are .cmd files on Windows, which only start through a shell.
+// Arguments here never come from a web page: they are fixed words, model ids and file paths.
+const quote = (a) => (/^[\w.,:=\/\\@+-]+$/.test(a) ? a : `"${String(a).replace(/"/g, '\\"')}"`);
+function command(cli) {
+  const exe = config[cli] || cli;
+  return { exe, shell: IS_WIN && !/\.exe$/i.test(exe) };
+}
+function run(cli, args, opts = {}) {
+  const { exe, shell } = command(cli);
+  return shell ? spawn([quote(exe), ...args.map(quote)].join(' '), { ...opts, shell: true, windowsHide: true })
+    : spawn(exe, args, { ...opts, windowsHide: true });
+}
+function output(cli, args, timeout = 30000) {
+  return new Promise((resolve) => {
+    const { exe, shell } = command(cli);
+    const done = (err, out) => resolve(err ? null : String(out));
+    if (shell) execFile(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', [quote(exe), ...args.map(quote)].join(' ')], { timeout, windowsHide: true, maxBuffer: 4e6 }, done);
+    else execFile(exe, args, { timeout, windowsHide: true, maxBuffer: 4e6 }, done);
+  });
+}
+function agentEnv() {
+  // Started from inside another agent session (tests), these would make the agent think it's nested.
+  const env = { ...process.env, MCP_TOOL_TIMEOUT: '3600000', ENABLE_TOOL_SEARCH: 'false' };
+  for (const k of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'CLAUDE_AGENT_SDK_VERSION', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'OPENCODE', 'OPENCODE_CONFIG_CONTENT']) delete env[k];
+  return env;
+}
+function lines(stream, onLine) {
+  let buf = '';
+  stream.on('data', (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line) continue;
+      let m;
+      try { m = JSON.parse(line); } catch { continue; }
+      onLine(m);
+    }
+  });
+}
+
+// ---- one run ----
+let agent = null; // { child, user(msg), permission(msg) }
 let server = null;
 let promptFile = '';
-const calls = new Map(); // tool use id -> pending MCP response
-const early = new Map(); // results that came before Claude's call reached this server
-let outbuf = '';
+const calls = new Map(); // MCP call id -> pending MCP response
+const early = new Map(); // results that came before the agent's call reached this server
 let errText = '';
 
 function shutdown() {
-  try { child?.kill(); } catch {}
+  try { agent?.child.kill(); } catch {}
+  if (IS_WIN && agent?.child.pid) try { execFile('taskkill', ['/pid', String(agent.child.pid), '/t', '/f'], () => {}); } catch {}
   try { server?.close(); } catch {}
   if (promptFile) try { fs.unlinkSync(promptFile); } catch {}
-  setTimeout(() => process.exit(0), 200);
+  setTimeout(() => process.exit(0), 300);
 }
 
-const writeLine = (obj) => child?.stdin.writable && child.stdin.write(JSON.stringify(obj) + '\n');
-
+// Messages that come while the agent is still starting (Rold sends the question right after
+// start) wait for it, in order.
+let starting = null;
 async function handle(msg) {
-  if (msg.type === 'hello') {
-    const version = await new Promise((resolve) => {
-      execFile(CLAUDE, ['--version'], { timeout: 20000, windowsHide: true }, (err, out) => resolve(err ? null : String(out).trim()));
-    });
-    send({ type: 'hello', host: HOST_VERSION, claude: version, ...(version ? {} : { error: `Couldn't run "${CLAUDE}". Install Claude Code, sign in once by running claude, then run Rold's install script again.` }) });
-    return;
+  if (msg.type === 'hello') return hello(msg.cli || 'claude');
+  if (msg.type === 'start') {
+    starting = start(msg);
+    try { return await starting; } finally { starting = null; }
   }
-  if (msg.type === 'start') return start(msg);
-  if (msg.type === 'user') { writeLine({ type: 'user', message: { role: 'user', content: msg.content } }); return; }
+  if (starting) await starting.catch(() => {});
+  if (msg.type === 'stop' && !agent) return shutdown();
+  if (!agent) return;
+  if (msg.type === 'user') return agent.user(msg);
   if (msg.type === 'result') {
     const pending = calls.get(msg.id);
     if (!pending) { early.set(msg.id, msg); return; }
     calls.delete(msg.id);
-    pending({ content: msg.content?.length ? msg.content : [{ type: 'text', text: '(no output)' }], ...(msg.isError ? { isError: true } : {}) });
+    pending(mcpResult(msg));
     return;
   }
-  if (msg.type === 'permission') {
-    writeLine({ type: 'control_response', response: { subtype: 'success', request_id: msg.requestId,
-      response: msg.allow ? { behavior: 'allow', updatedInput: msg.input } : { behavior: 'deny', message: msg.message || 'The user denied this action.' } } });
-    return;
-  }
+  if (msg.type === 'permission') return agent.permission(msg);
   if (msg.type === 'stop') shutdown();
 }
+
+async function hello(cli) {
+  const version = (await output(cli, ['--version']))?.trim().split(/\r?\n/).pop() || '';
+  if (!version) {
+    send({ type: 'hello', host: HOST_VERSION, cli, error: `Couldn't run ${cli}. Install ${NAMES[cli] || cli} and sign in once from a terminal, then run Rold's install script again.` });
+    return;
+  }
+  let models = null;
+  if (cli === 'opencode') {
+    const out = await output('opencode', ['models'], 60000);
+    models = (out || '').split(/\r?\n/).map((s) => s.trim()).filter((s) => /^[\w.-]+\/\S+$/.test(s));
+  }
+  if (cli === 'codex') models = await codexModels().catch(() => null);
+  send({ type: 'hello', host: HOST_VERSION, cli, version, ...(models ? { models } : {}) });
+}
+
+const mcpResult = (r) => ({ content: r.content?.length ? r.content : [{ type: 'text', text: '(no output)' }], ...(r.isError ? { isError: true } : {}) });
 
 // Rold's tools as an MCP server (streamable HTTP, JSON responses).
 function mcpServer(tools, token) {
@@ -109,7 +178,7 @@ function mcpServer(tools, token) {
           if (early.has(id)) {
             const r = early.get(id);
             early.delete(id);
-            return reply({ content: r.content?.length ? r.content : [{ type: 'text', text: '(no output)' }], ...(r.isError ? { isError: true } : {}) });
+            return reply(mcpResult(r));
           }
           calls.set(id, reply);
           res.on('close', () => { if (!res.writableEnded) calls.delete(id); });
@@ -126,102 +195,324 @@ function mcpServer(tools, token) {
   });
 }
 
-// What Rold needs from Claude's output: its text, tool calls, and how each turn ended. Tool
-// results Claude got from its own tools are cut short (Rold only shows them as steps).
-function trim(ev) {
-  if (ev.type === 'stream_event') {
-    const e = ev.event || {};
-    if (e.type === 'content_block_start') return { ...ev, event: { type: e.type, index: e.index, content_block: { type: e.content_block?.type, name: e.content_block?.name, id: e.content_block?.id } } };
-    if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta') return ev;
-    if (e.type === 'message_delta') return { ...ev, event: { type: e.type, delta: { stop_reason: e.delta?.stop_reason } } };
-    if (e.type === 'message_start') return { ...ev, event: { type: e.type } };
-    return null;
-  }
-  if (ev.type === 'assistant') {
-    const content = (ev.message?.content || []).filter((b) => b.type === 'text' || b.type === 'tool_use' || b.type === 'server_tool_use');
-    return { type: ev.type, parent_tool_use_id: ev.parent_tool_use_id, error: ev.error, message: { id: ev.message?.id, stop_reason: ev.message?.stop_reason, content } };
-  }
-  if (ev.type === 'user') {
-    const content = Array.isArray(ev.message?.content) ? ev.message.content : [];
-    const out = content.filter((b) => b.type === 'tool_result').map((b) => ({
-      type: 'tool_result', tool_use_id: b.tool_use_id, is_error: !!b.is_error,
-      text: (typeof b.content === 'string' ? b.content : (b.content || []).map((x) => x.text || '').join('\n')).slice(0, 20000),
-    }));
-    return out.length ? { type: ev.type, parent_tool_use_id: ev.parent_tool_use_id, message: { content: out } } : null;
-  }
-  if (ev.type === 'result') return { type: ev.type, subtype: ev.subtype, is_error: ev.is_error, result: String(ev.result ?? '').slice(0, 20000), stop_reason: ev.stop_reason, duration_ms: ev.duration_ms };
-  if (ev.type === 'system' && ev.subtype === 'init') return { type: 'system', subtype: 'init', model: ev.model, tools: ev.tools };
-  if (ev.type === 'rate_limit_event') return ev;
-  return null;
+async function start(msg) {
+  if (agent) throw new Error('The agent is already running for this task.');
+  const cli = msg.cli || 'claude';
+  const token = crypto.randomBytes(24).toString('hex');
+  const tools = (msg.tools || []).map((t) => ({
+    name: t.name, description: t.description, inputSchema: t.inputSchema || { type: 'object', properties: {} },
+    ...(t.readOnly ? { annotations: { readOnlyHint: true } } : {}), // read tools can run side by side
+  }));
+  server = await mcpServer(tools, token);
+  const mcp = { url: `http://127.0.0.1:${server.address().port}/mcp`, token };
+  promptFile = path.join(os.tmpdir(), `rold-agent-${token.slice(0, 12)}.md`);
+  fs.writeFileSync(promptFile, msg.system || '', 'utf8');
+  // Default mode: Rold's browser tools only, from an empty folder. Files and terminal: the agent's
+  // own tools in the folder the user chose; anything that changes files or runs a command asks first.
+  const cwd = msg.files ? (msg.folder || path.join(os.homedir(), 'Documents', 'Rold')) : path.join(os.tmpdir(), 'rold-agent-empty');
+  fs.mkdirSync(cwd, { recursive: true });
+  const make = { claude: startClaude, opencode: startOpenCode, codex: startCodex }[cli];
+  if (!make) throw new Error(`Unknown agent "${cli}".`);
+  agent = await make(msg, { mcp, cwd });
+  agent.child.on('error', (e) => send({ type: 'error', message: `Couldn't start ${NAMES[cli]}: ${e.message}` }));
+  agent.child.stderr.on('data', (d) => { errText = (errText + d).slice(-4000); debug('!!', d); });
+  agent.child.on('exit', (code) => {
+    send({ type: 'exit', code, stderr: errText.trim().slice(-1500) });
+    agent = null;
+  });
 }
 
-async function start(msg) {
-  if (child) throw new Error('Claude is already running for this task.');
-  const token = crypto.randomBytes(24).toString('hex');
-  const tools = (msg.tools || []).map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema || { type: 'object', properties: {} } }));
-  server = await mcpServer(tools, token);
-  const port = server.address().port;
-  const mcp = JSON.stringify({ mcpServers: { rold: { type: 'http', url: `http://127.0.0.1:${port}/mcp`, headers: { Authorization: `Bearer ${token}` } } } });
-  promptFile = path.join(os.tmpdir(), `rold-claude-${token.slice(0, 12)}.md`);
-  fs.writeFileSync(promptFile, msg.system || '', 'utf8');
-
-  // Default mode: Rold's browser tools and Claude's web search only, from an empty folder.
-  // Files and terminal: Claude Code's own tools in the folder the user chose; anything that
-  // changes files or runs a command asks the user first.
-  let cwd;
-  if (msg.files) {
-    cwd = msg.folder || path.join(os.homedir(), 'Documents', 'Rold');
-  } else {
-    cwd = path.join(os.tmpdir(), 'rold-claude-empty');
-  }
-  fs.mkdirSync(cwd, { recursive: true });
+// ---- Claude Code: claude -p with stream-json in and out ----
+function startClaude(msg, { mcp, cwd }) {
+  const mcpConfig = JSON.stringify({ mcpServers: { rold: { type: 'http', url: mcp.url, headers: { Authorization: `Bearer ${mcp.token}` } } } });
+  const toolList = [msg.files ? CLAUDE_FILE_TOOLS : '', msg.nativeSearch ? 'WebSearch' : ''].filter(Boolean).join(',');
   const args = [
     '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-    '--model', msg.model,
-    ...(msg.effort ? ['--effort', msg.effort] : []),
+    '--model', msg.model, ...(msg.effort ? ['--effort', msg.effort] : []),
     '--system-prompt-file', promptFile,
-    '--mcp-config', mcp, '--strict-mcp-config',
+    '--mcp-config', mcpConfig, '--strict-mcp-config',
     '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence',
     '--permission-prompt-tool', 'stdio',
     '--allowedTools', 'WebSearch', // searching changes nothing: never ask
-    '--tools', [msg.files ? FILE_TOOLS : '', msg.nativeSearch ? 'WebSearch' : ''].filter(Boolean).join(','),
+    '--tools', toolList,
   ];
-  // Started from inside another Claude Code session (tests), these would make Claude think it's nested.
-  const env = { ...process.env, MCP_TOOL_TIMEOUT: '3600000', ENABLE_TOOL_SEARCH: 'false' };
-  for (const k of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'CLAUDE_AGENT_SDK_VERSION']) delete env[k];
-  child = spawn(CLAUDE, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-  child.on('error', (e) => send({ type: 'error', message: `Couldn't start Claude Code: ${e.message}` }));
-  child.stderr.on('data', (d) => { errText = (errText + d).slice(-4000); });
-  child.stdout.on('data', (d) => {
-    outbuf += d;
-    let i;
-    while ((i = outbuf.indexOf('\n')) >= 0) {
-      const line = outbuf.slice(0, i).trim();
-      outbuf = outbuf.slice(i + 1);
-      if (!line) continue;
-      let ev;
-      try { ev = JSON.parse(line); } catch { continue; }
-      if (ev.type === 'control_request' && ev.request?.subtype === 'can_use_tool') {
-        const name = ev.request.tool_name || '';
-        // Rold's own tools already follow Rold's permission setting.
-        if (name.startsWith('mcp__rold__')) {
-          writeLine({ type: 'control_response', response: { subtype: 'success', request_id: ev.request_id, response: { behavior: 'allow', updatedInput: ev.request.input } } });
-        } else {
-          send({ type: 'permission', requestId: ev.request_id, tool: name, input: ev.request.input, reason: ev.request.decision_reason || ev.request.description || '' });
-        }
-        continue;
+  const child = run('claude', args, { cwd, env: agentEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
+  const write = (o) => child.stdin.writable && child.stdin.write(JSON.stringify(o) + '\n');
+  const natives = new Set();
+  const asked = new Map(); // permission request id -> tool input
+  let stop = '';
+  lines(child.stdout, (ev) => {
+    if (ev.type === 'control_request') {
+      const r = ev.request || {};
+      if (r.subtype !== 'can_use_tool') {
+        write({ type: 'control_response', response: { subtype: 'error', request_id: ev.request_id, error: 'Not supported by Rold.' } });
+        return;
       }
-      if (ev.type === 'control_request') {
-        writeLine({ type: 'control_response', response: { subtype: 'error', request_id: ev.request_id, error: 'Not supported by Rold.' } });
-        continue;
+      // Rold's own tools already follow Rold's permission setting.
+      if (r.tool_name?.startsWith('mcp__rold__')) {
+        write({ type: 'control_response', response: { subtype: 'success', request_id: ev.request_id, response: { behavior: 'allow', updatedInput: r.input } } });
+        return;
       }
-      const t = trim(ev);
-      if (t) send({ type: 'event', ev: t });
+      asked.set(ev.request_id, r.input);
+      send({ type: 'permission', requestId: ev.request_id, tool: r.tool_name, input: r.input });
+      return;
+    }
+    if (ev.parent_tool_use_id) return; // a Claude Code helper's own steps
+    if (ev.type === 'stream_event') {
+      const e = ev.event || {};
+      if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta') send({ type: 'text', delta: e.delta.text });
+      else if (e.type === 'message_delta' && e.delta?.stop_reason && e.delta.stop_reason !== 'tool_use') stop = e.delta.stop_reason;
+      return;
+    }
+    if (ev.type === 'assistant') {
+      for (const b of ev.message?.content || []) {
+        if (b.type !== 'tool_use' || b.name.startsWith('mcp__rold__')) continue;
+        natives.add(b.id);
+        send({ type: 'native', id: b.id, name: b.name, input: b.input || {} });
+      }
+      return;
+    }
+    if (ev.type === 'user') {
+      for (const b of Array.isArray(ev.message?.content) ? ev.message.content : []) {
+        if (b.type !== 'tool_result' || !natives.has(b.tool_use_id)) continue;
+        natives.delete(b.tool_use_id);
+        const text = typeof b.content === 'string' ? b.content : (b.content || []).map((x) => x.text || '').join('\n');
+        send({ type: 'native_done', id: b.tool_use_id, isError: !!b.is_error, text: text.slice(0, 20000) });
+      }
+      return;
+    }
+    if (ev.type === 'result') {
+      const STOP = { max_tokens: 'length', refusal: 'refusal' };
+      send({ type: 'turn_end', stop: STOP[stop] || 'done', ...(ev.is_error ? { error: String(ev.result || ev.subtype) } : {}) });
+      stop = '';
     }
   });
-  child.on('exit', (code) => {
-    send({ type: 'exit', code, stderr: errText.trim().slice(-1500) });
-    child = null;
+  send({ type: 'ready' });
+  return {
+    child,
+    user(m) {
+      const content = m.images?.length
+        ? [{ type: 'text', text: m.text }, ...m.images.map((i) => ({ type: 'image', source: { type: 'base64', media_type: i.mediaType, data: i.data } }))]
+        : m.text;
+      write({ type: 'user', message: { role: 'user', content } });
+    },
+    permission(m) {
+      const input = asked.get(m.requestId);
+      asked.delete(m.requestId);
+      write({ type: 'control_response', response: { subtype: 'success', request_id: m.requestId,
+        response: m.allow ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: m.message || 'The user denied this action.' } } });
+    },
+  };
+}
+
+// JSON-RPC over stdin/stdout, one message per line (OpenCode's ACP and Codex's app server).
+function rpcPeer(child, { onNotify, onRequest, jsonrpc = true }) {
+  let id = 0;
+  const pending = new Map();
+  const write = (o) => child.stdin.writable && child.stdin.write(JSON.stringify(jsonrpc ? { jsonrpc: '2.0', ...o } : o) + '\n');
+  lines(child.stdout, (m) => {
+    if (m.method && m.id !== undefined) return onRequest(m);
+    if (m.method) return onNotify(m);
+    const p = pending.get(m.id);
+    if (!p) return;
+    pending.delete(m.id);
+    if (m.error) p.reject(new Error(m.error.message || JSON.stringify(m.error)));
+    else p.resolve(m.result);
   });
-  send({ type: 'ready', folder: msg.files ? cwd : '' });
+  child.on('exit', () => { for (const p of pending.values()) p.reject(new Error('The agent stopped.')); pending.clear(); });
+  return {
+    request(method, params) {
+      return new Promise((resolve, reject) => { const i = ++id; pending.set(i, { resolve, reject }); write({ id: i, method, params }); });
+    },
+    notify(method, params) { write({ method, ...(params ? { params } : {}) }); },
+    reply(reqId, result) { write({ id: reqId, result }); },
+    fail(reqId, message) { write({ id: reqId, error: { code: -32601, message } }); },
+  };
+}
+
+// ---- OpenCode: opencode acp (Agent Client Protocol) ----
+// Names of the MCP servers in the user's global OpenCode config (opencode.json or .jsonc).
+function openCodeMcpNames() {
+  const dir = process.env.XDG_CONFIG_HOME ? path.join(process.env.XDG_CONFIG_HOME, 'opencode') : path.join(os.homedir(), '.config', 'opencode');
+  const names = new Set();
+  for (const f of ['config.json', 'opencode.json', 'opencode.jsonc']) {
+    let text;
+    try { text = fs.readFileSync(path.join(dir, f), 'utf8'); } catch { continue; }
+    // JSONC: drop comments (outside strings) and trailing commas.
+    text = text.replace(/("(?:[^"\\]|\\.)*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m, str) => str || '').replace(/,(\s*[}\]])/g, '$1');
+    try { for (const n of Object.keys(JSON.parse(text).mcp || {})) if (n !== 'rold') names.add(n); } catch {}
+  }
+  return [...names];
+}
+
+// Names of the MCP servers in the user's Codex config (config.toml: [mcp_servers.<name>]).
+function codexMcpNames() {
+  const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+  let text = '';
+  try { text = fs.readFileSync(path.join(home, 'config.toml'), 'utf8'); } catch { return []; }
+  const names = new Set();
+  for (const [, quoted, bare] of text.matchAll(/^\s*\[mcp_servers\.(?:"([^"]+)"|([A-Za-z0-9_-]+))\]/gm)) names.add(quoted || bare);
+  names.delete('rold');
+  return [...names];
+}
+
+async function startOpenCode(msg, { mcp, cwd }) {
+  // Rold's prompt is added as instructions; OpenCode's own tools stay listed but are blocked by
+  // permission in the default mode (OpenCode's free models only run with OpenCode's own setup).
+  const permission = msg.files
+    ? { bash: 'ask', edit: 'ask', webfetch: 'deny', external_directory: 'ask' }
+    : { bash: 'deny', edit: 'deny', webfetch: 'deny', external_directory: 'deny' };
+  // The user's own MCP servers stay off in Rold's sessions: only Rold's tools (and, in files mode,
+  // OpenCode's own) are there.
+  const mcpOff = Object.fromEntries(openCodeMcpNames().map((n) => [n, { enabled: false }]));
+  const env = { ...agentEnv(), OPENCODE_CONFIG_CONTENT: JSON.stringify({ instructions: [promptFile.replace(/\\/g, '/')], permission, mcp: mcpOff }) };
+  const child = run('opencode', ['acp'], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  let session = '';
+  const natives = new Map(); // tool call id -> name
+  const asked = new Map(); // permission request id -> options
+  const isRold = (u) => /^rold[_.]/.test(u.title || '') || /^rold[_.]/.test(u.rawInput?.tool || '');
+  const peer = rpcPeer(child, {
+    onNotify(m) {
+      if (m.method !== 'session/update') return;
+      const u = m.params?.update || {};
+      if (u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') send({ type: 'text', delta: u.content.text });
+      else if (u.sessionUpdate === 'tool_call' && !isRold(u)) {
+        natives.set(u.toolCallId, u.title || u.kind);
+        send({ type: 'native', id: u.toolCallId, name: u.title || u.kind || 'tool', kind: u.kind, input: u.rawInput || {} });
+      } else if (u.sessionUpdate === 'tool_call_update' && natives.has(u.toolCallId) && /completed|failed/.test(u.status || '')) {
+        natives.delete(u.toolCallId);
+        const text = (u.content || []).map((c) => c.content?.text || c.text || '').join('\n');
+        send({ type: 'native_done', id: u.toolCallId, isError: u.status === 'failed', text: text.slice(0, 20000) });
+      }
+    },
+    onRequest(m) {
+      if (m.method === 'session/request_permission') {
+        const t = m.params?.toolCall || {};
+        asked.set(String(m.id), { id: m.id, options: m.params?.options || [] });
+        // OpenCode titles a request with the command or the file; Rold words it by kind.
+        const tool = t.kind === 'execute' ? 'bash' : t.kind === 'edit' ? 'edit' : t.title || t.kind || 'tool';
+        send({ type: 'permission', requestId: String(m.id), tool, input: t.rawInput || {} });
+        return;
+      }
+      peer.fail(m.id, 'Not supported by Rold.');
+    },
+  });
+  await peer.request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
+  const s = await peer.request('session/new', { cwd, mcpServers: [{ type: 'http', name: 'rold', url: mcp.url, headers: [{ name: 'Authorization', value: `Bearer ${mcp.token}` }] }] });
+  session = s.sessionId;
+  await peer.request('session/set_config_option', { sessionId: session, configId: 'model', value: msg.model });
+  send({ type: 'ready' });
+  const STOP = { max_tokens: 'length', refusal: 'refusal' };
+  return {
+    child,
+    user(m) {
+      const prompt = [{ type: 'text', text: m.text }, ...(m.images || []).map((i) => ({ type: 'image', mimeType: i.mediaType, data: i.data }))];
+      peer.request('session/prompt', { sessionId: session, prompt })
+        .then((r) => send({ type: 'turn_end', stop: STOP[r?.stopReason] || 'done' }))
+        .catch((e) => send({ type: 'turn_end', stop: 'done', error: e.message }));
+    },
+    permission(m) {
+      const a = asked.get(m.requestId);
+      if (!a) return;
+      asked.delete(m.requestId);
+      const pick = (kinds) => a.options.find((o) => kinds.includes(o.kind));
+      const opt = m.allow ? pick(['allow_once', 'allow_always']) : pick(['reject_once', 'reject_always']);
+      peer.reply(a.id, opt ? { outcome: { outcome: 'selected', optionId: opt.optionId } } : { outcome: { outcome: 'cancelled' } });
+    },
+  };
+}
+
+// ---- Codex: codex app-server (JSON-RPC, one message per line) ----
+async function codexPeer(cwd, handlers = { onNotify() {}, onRequest() {} }) {
+  const child = run('codex', ['app-server'], { cwd, env: agentEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
+  const peer = rpcPeer(child, { ...handlers, jsonrpc: false });
+  await peer.request('initialize', { clientInfo: { name: 'rold', title: 'Rold', version: String(HOST_VERSION) }, capabilities: null });
+  peer.notify('initialized');
+  return { child, peer };
+}
+
+async function codexModels() {
+  const { child, peer } = await codexPeer(os.tmpdir());
+  try {
+    const r = await peer.request('model/list', {});
+    return (r?.data || []).filter((m) => !m.hidden).map((m) => ({
+      id: m.model || m.id,
+      efforts: (m.supportedReasoningEfforts || []).map((o) => o.reasoningEffort || o.effort || o).filter((x) => typeof x === 'string'),
+      vision: (m.inputModalities || []).includes('image'),
+    }));
+  } finally {
+    child.kill();
+  }
+}
+
+async function startCodex(msg, { mcp, cwd }) {
+  let thread = '';
+  const natives = new Set();
+  const asked = new Map();
+  const ITEM = {
+    commandExecution: (i) => ({ name: 'Shell', input: { command: i.command } }),
+    fileChange: (i) => ({ name: 'Edit', input: { files: (i.changes || []).map((c) => c.path).join(', ') } }),
+    webSearch: (i) => ({ name: 'WebSearch', input: { query: i.query || '' } }),
+    mcpToolCall: (i) => (i.server === 'rold' ? null : { name: `${i.server}.${i.tool}`, input: i.arguments || {} }),
+  };
+  const handlers = {
+    onNotify(m) {
+      const p = m.params || {};
+      if (m.method === 'item/agentMessage/delta') send({ type: 'text', delta: p.delta || '' });
+      else if (m.method === 'item/started' && ITEM[p.item?.type]) {
+        const n = ITEM[p.item.type](p.item);
+        if (!n) return;
+        natives.add(p.item.id);
+        send({ type: 'native', id: p.item.id, ...n });
+      } else if (m.method === 'item/completed' && natives.has(p.item?.id)) {
+        natives.delete(p.item.id);
+        send({ type: 'native_done', id: p.item.id, isError: /fail|declin/.test(p.item.status || ''), text: String(p.item.aggregatedOutput || '').slice(0, 20000) });
+      } else if (m.method === 'turn/completed') {
+        const t = p.turn || {};
+        send({ type: 'turn_end', stop: 'done', ...(t.status === 'failed' ? { error: t.error?.message || 'Codex failed.' } : {}) });
+      }
+    },
+    onRequest(m) {
+      const p = m.params || {};
+      const ask = (tool, input, answer) => {
+        asked.set(String(m.id), { id: m.id, answer });
+        send({ type: 'permission', requestId: String(m.id), tool, input });
+      };
+      if (m.method === 'item/commandExecution/requestApproval') return ask('Shell', { command: p.command }, (ok) => ({ decision: ok ? 'accept' : 'decline' }));
+      if (m.method === 'item/fileChange/requestApproval') return ask('Edit', { reason: p.reason || '' }, (ok) => ({ decision: ok ? 'accept' : 'decline' }));
+      if (m.method === 'execCommandApproval') return ask('Shell', { command: [].concat(p.command || []).join(' ') }, (ok) => ({ decision: ok ? 'approved' : 'denied' }));
+      if (m.method === 'applyPatchApproval') return ask('Edit', {}, (ok) => ({ decision: ok ? 'approved' : 'denied' }));
+      if (m.method === 'mcpServer/elicitation/request') return peer.reply(m.id, { action: 'decline' });
+      peer.fail(m.id, 'Not supported by Rold.');
+    },
+  };
+  const { child, peer } = await codexPeer(cwd, handlers);
+  // Default mode: none of Codex's own tools for commands, browsers or apps, and a read-only sandbox.
+  const off = msg.files ? {} : { shell_tool: false, unified_exec: false, browser_use: false, browser_use_external: false, computer_use: false, apps: false };
+  const t = await peer.request('thread/start', {
+    model: msg.model, cwd, ephemeral: true,
+    approvalPolicy: 'untrusted', sandbox: msg.files ? 'workspace-write' : 'read-only',
+    developerInstructions: msg.system || '',
+    // The user's own MCP servers, Codex's memories and its web search (Rold has its own) stay off.
+    config: {
+      mcp_servers: { ...Object.fromEntries(codexMcpNames().map((n) => [n, { enabled: false }])), rold: { url: mcp.url, http_headers: { Authorization: `Bearer ${mcp.token}` } } },
+      features: { ...off, memories: false }, web_search: 'disabled',
+    },
+  });
+  thread = t?.thread?.id;
+  send({ type: 'ready' });
+  return {
+    child,
+    user(m) {
+      const input = [{ type: 'text', text: m.text, text_elements: [] }, ...(m.images || []).map((i) => ({ type: 'image', url: `data:${i.mediaType};base64,${i.data}` }))];
+      peer.request('turn/start', { threadId: thread, input, ...(msg.effort ? { effort: msg.effort } : {}) })
+        .catch((e) => send({ type: 'turn_end', stop: 'done', error: e.message }));
+    },
+    permission(m) {
+      const a = asked.get(m.requestId);
+      if (!a) return;
+      asked.delete(m.requestId);
+      peer.reply(a.id, a.answer(!!m.allow));
+    },
+  };
 }

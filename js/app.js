@@ -3,7 +3,7 @@ import {
   getMemories, saveMemories, getRoutines, saveRoutine, deleteRoutine,
 } from './storage.js';
 import { renderMarkdown, esc } from './markdown.js';
-import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt } from './agent.js';
+import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, CLI_NAMES } from './agent.js';
 import { clearPoint, setBlockedSites } from './tools.js';
 import { connectChatGPT } from './oauth.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
@@ -110,7 +110,7 @@ function shell() {
   <div class="app ${MODE}">
     <aside class="sidebar" id="sidebar">
       <div class="sb-head">
-        <span class="brand">Rold</span>
+        <span class="brand">Rold<span class="brand-ver">v${esc(chrome.runtime.getManifest().version)}</span></span>
         <button class="icon-btn" id="collapseSidebar" title="Hide sidebar">${ICONS.sidebar}</button>
       </div>
       <nav class="sb-nav">
@@ -683,24 +683,25 @@ function renderPermPill() {
   renderClaudeMode();
 }
 
-// Claude Code only: Default keeps it to the browser; Files and terminal adds Claude Code's own
+// Coding agent CLIs only: Default keeps it to the browser; Files and terminal adds the CLI's own
 // tools in one folder, and each change or command asks first.
 const CLAUDE_MODES = {
   default: { label: 'Default', sub: 'Browser and web search only', icon: 'globe' },
   files: { label: 'Files and terminal', sub: 'Adds files and commands in your Rold folder; asks before each change', icon: 'file' },
 };
 function renderClaudeMode() {
-  const on = settings.provider === 'claudecli' && isConfigured(settings);
+  const cli = PROVIDERS[settings.provider]?.cli;
+  const on = !!cli && isConfigured(settings);
   $('#ccModeWrap').hidden = !on;
   if (!on) return;
-  const mode = settings.providers.claudecli.mode === 'files' ? 'files' : 'default';
+  const mode = settings.providers[settings.provider].mode === 'files' ? 'files' : 'default';
   $('#ccModePill').innerHTML = `${ICONS[CLAUDE_MODES[mode].icon]}<span class="t-label">${CLAUDE_MODES[mode].label}</span>`;
-  $('#ccModePill').title = `Claude Code: ${CLAUDE_MODES[mode].sub}`;
+  $('#ccModePill').title = `${CLI_NAMES[cli]}: ${CLAUDE_MODES[mode].sub}`;
   $('#ccModePill').dataset.level = mode === 'files' ? 'full' : 'guard';
 }
 
 function renderClaudeModeMenu() {
-  const cur = settings.providers.claudecli.mode === 'files' ? 'files' : 'default';
+  const cur = settings.providers[settings.provider].mode === 'files' ? 'files' : 'default';
   $('#ccModeMenu').innerHTML = Object.entries(CLAUDE_MODES)
     .map(([v, m]) => `<button type="button" class="mm-item ${v === cur ? 'active' : ''}" data-ccmode="${v}">
       <span class="mm-text"><span class="mm-name">${m.label}</span><span class="mm-sub">${m.sub}</span></span>${v === cur ? ICONS.check : ''}</button>`)
@@ -1316,28 +1317,46 @@ function accountField(key) {
     </div>`;
 }
 
-// Claude Code: no key or sign-in here. Rold reaches the claude command through its native host.
+// What each CLI runs on, and how to set it up once.
+const CLI_HELP = {
+  claude: {
+    about: 'Runs on your Claude plan through the <code>claude</code> command, with no API key.',
+    setup: 'install Claude Code and sign in by running <code>claude</code>.',
+  },
+  opencode: {
+    about: "Runs through the <code>opencode</code> command, with OpenCode's free models and no API key in Rold. Free models have usage limits, and their providers may use what you send to improve them.",
+    setup: 'install OpenCode (<code>npm i -g opencode-ai</code>) and run <code>opencode</code> once.',
+  },
+  codex: {
+    about: 'Runs on your ChatGPT plan through the <code>codex</code> command, with no API key.',
+    setup: 'install Codex CLI (<code>npm i -g @openai/codex</code>) and sign in by running <code>codex</code>.',
+  },
+};
+
+// Coding agent CLIs: no key or sign-in here. Rold reaches the command through its native host.
 function localField(key) {
   const cfg = settings.providers[key];
-  return `<div class="field"><span>Claude Code on this computer</span>
+  const cli = PROVIDERS[key].cli;
+  const name = CLI_NAMES[cli];
+  return `<div class="cli-setup"><div class="field"><span>${esc(name)} on this computer</span>
       <div class="key-row acct-row">${cfg.connected
-        ? `<span class="acct-name">Connected${cfg.version ? ` <span class="plan">(Claude Code ${esc(cfg.version)})</span>` : ''}</span>
+        ? `<span class="acct-name">Connected${cfg.version ? ` <span class="plan">(${esc(name)} ${esc(cfg.version)})</span>` : ''}</span>
            <button type="button" class="btn small" data-loadmodels>Check again</button>`
         : '<button type="button" class="btn" data-loadmodels>Connect</button>'}</div>
     </div>
-    <p class="set-help">Runs on your Claude plan through the <code>claude</code> command, with no API key.${cfg.connected ? '' : ` Set up once: install Claude Code and sign in by running <code>claude</code>. Then, in the Rold folder, right-click <code>native\\install.ps1</code> and choose Run with PowerShell, or run this there:</p>
+    <p class="set-help">${CLI_HELP[cli].about}${cfg.connected ? '' : ` Set up once: ${CLI_HELP[cli].setup} Then, in the Rold folder, right-click <code>native\\install.ps1</code> and choose Run with PowerShell, or run this there:</p>
     <p class="set-help"><code class="set-cmd">powershell -ExecutionPolicy Bypass -File native\\install.ps1 -ExtensionId ${esc(chrome.runtime.id)}</code></p>
     <p class="set-help">Then press Connect.`}</p>
     <label class="field"><span>Folder for Files and terminal</span>
       <input data-f="folder" value="${esc(cfg.folder || '')}" placeholder="Documents\\Rold" spellcheck="false" autocomplete="off">
-    </label>`;
+    </label></div>`;
 }
 
 function providerPane(key) {
   const p = PROVIDERS[key];
   const cfg = settings.providers[key];
   return `<div class="pane" data-pane="${key}">
-    ${p.local ? localField(key) : p.oauth ? accountField(key) : `<label class="field"><span>API key</span>
+    ${p.cli ? localField(key) : p.oauth ? accountField(key) : `<label class="field"><span>API key</span>
       <div class="key-row"><input data-f="apiKey" type="password" value="${esc(cfg.apiKey || '')}" placeholder="${esc(p.keyHint)}" spellcheck="false" autocomplete="off">
       <button type="button" class="btn small" data-showkey>Show</button></div>
     </label>`}
@@ -1412,7 +1431,7 @@ function openSettings(tab = settings.provider) {
 
       <h3>${ICONS.retry}Updates</h3>
       <section class="set-card">
-      <div class="field row"><span>Rold ${esc(chrome.runtime.getManifest().version)}</span>
+      <div class="field row"><span>Version ${esc(chrome.runtime.getManifest().version)}</span>
         <button type="button" class="btn small${updateWaiting() ? ' up-cta' : ''}" data-update>${esc(updateLabel())}</button></div>
       <div class="status up-status" data-upstatus hidden></div>
       </section>
@@ -1420,7 +1439,7 @@ function openSettings(tab = settings.provider) {
   </div>`;
   m.hidden = false;
   showPane(tab);
-  if (update?.state === 'available') updateStatus(`Rold ${update.latest} is available.`, 'good');
+  if (update?.state === 'available') updateStatus(`${update.latest} is available!`, 'good');
   else if (update?.state === 'ready') updateStatus('An update is downloaded. Restart Rold to finish it.', 'good');
   renderMemories();
   renderBlocked();
@@ -1464,7 +1483,7 @@ function showUpdateDot() {
   const btn = $('#openSettings');
   if (!btn) return;
   btn.classList.toggle('has-update', updateWaiting());
-  btn.title = !updateWaiting() ? '' : update.latest ? `Rold ${update.latest} is available` : 'An update is available';
+  btn.title = !updateWaiting() ? '' : update.latest ? `${update.latest} is available!` : 'An update is available';
 }
 
 // When a Rold tab opens, check for an update in the background. One check every half hour is
@@ -1693,7 +1712,7 @@ function refreshTabDots() {
 // Why a provider can't be used yet ('' when it can).
 function useBlock(key) {
   const cfg = settings.providers[key];
-  if (!hasCredentials(cfg)) return PROVIDERS[key].local ? 'Connect first' : PROVIDERS[key].oauth ? 'Sign in first' : 'Add your API key first';
+  if (!hasCredentials(cfg)) return PROVIDERS[key].cli ? 'Connect first' : PROVIDERS[key].oauth ? 'Sign in first' : 'Add your API key first';
   return cfg.model ? '' : 'Choose a model first';
 }
 
@@ -1746,9 +1765,9 @@ async function loadModels(key) {
     const s = pane() && $('[data-status]', pane());
     if (s) { s.className = `status ${cls}`; s.textContent = text; }
   };
-  if (!hasCredentials(cfg) && !PROVIDERS[key].local) { setStatus('', ''); return false; }
+  if (!hasCredentials(cfg) && !PROVIDERS[key].cli) { setStatus('', ''); return false; }
   const seq = (loadSeq[key] = (loadSeq[key] || 0) + 1);
-  setStatus('', PROVIDERS[key].local ? 'Connecting' : 'Loading models');
+  setStatus('', PROVIDERS[key].cli ? 'Connecting' : 'Loading models');
   let ok = false;
   try {
     const models = await listModels(key, cfg);
@@ -1765,9 +1784,9 @@ async function loadModels(key) {
   }
   await saveSettings(settings);
   const p = pane();
-  // The connection line (Connected / Connect) changes with the result.
-  if (p && PROVIDERS[key].local) {
-    const field = $('.field', p);
+  // The connection line (Connected / Connect) and the setup help change with the result.
+  if (p && PROVIDERS[key].cli) {
+    const field = $('.cli-setup', p);
     const tmp = document.createElement('div');
     tmp.innerHTML = localField(key);
     field.replaceWith(tmp.firstElementChild);
@@ -1980,12 +1999,12 @@ function bindSettings() {
     }
     if (e.target.closest('[data-loadmodels]')) {
       const key = pane.dataset.pane;
-      if (PROVIDERS[key].local && !chrome.runtime.connectNative) {
+      if (PROVIDERS[key].cli && !chrome.runtime.connectNative) {
         const granted = await chrome.permissions.request({ permissions: ['nativeMessaging'] }).catch(() => false);
         if (!granted) {
           const s = $('[data-status]', pane);
           s.className = 'status bad';
-          s.textContent = `${BROWSER} did not allow Rold to talk to Claude Code.`;
+          s.textContent = `${BROWSER} did not allow Rold to talk to ${CLI_NAMES[PROVIDERS[key].cli]}.`;
           return;
         }
       }
@@ -1999,7 +2018,7 @@ function bindSettings() {
       if (!isConfigured(settings, key)) {
         const s = $('[data-status]', pane);
         s.className = 'status bad';
-        s.textContent = hasCredentials(cfg) ? 'Choose a model first.' : PROVIDERS[key].local ? 'Connect first.' : PROVIDERS[key].oauth ? 'Sign in first.' : 'Add your API key first.';
+        s.textContent = hasCredentials(cfg) ? 'Choose a model first.' : PROVIDERS[key].cli ? 'Connect first.' : PROVIDERS[key].oauth ? 'Sign in first.' : 'Add your API key first.';
         return;
       }
       settings.provider = key;
@@ -2342,7 +2361,7 @@ function bind() {
     e.stopPropagation();
     const item = e.target.closest('[data-ccmode]');
     if (!item) return;
-    settings.providers.claudecli.mode = item.dataset.ccmode;
+    settings.providers[settings.provider].mode = item.dataset.ccmode;
     saveSettings(settings);
     renderClaudeMode();
     toggleClaudeModeMenu(false);
@@ -2496,7 +2515,7 @@ async function init() {
     if (hasCredentials(c) && modelsStale(k, c)) loadModels(k);
   }
   if (!Object.keys(PROVIDERS).some((k) => hasCredentials(settings.providers[k]))) {
-    setTimeout(() => openSettings('opencode'), 300);
+    setTimeout(() => openSettings('opencodecli'), 300);
   }
   $('#input').focus();
   // After an update: delete leftover update zips, and say once that it worked.
