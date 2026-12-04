@@ -1077,8 +1077,8 @@ async function runResponses({ route, tools, system, history, userText, images = 
           ? String(pages[0].content).split(/(?=^## Page \d+: )/m).map((page) => page.slice(0, 5000)).join('')
           : pages.map((r, k) => `## ${urls[k]}\n${String(r.content).slice(0, 5000)}`).join('\n\n');
         input = [...input, ...replay(resp.output.filter((item) => item.type !== 'message')), { role: 'user', content:
-          offerCheck ? `Use these pages to verify prices, and continue searching for missing requested items if time allows.\n\n${pageText}` :
-          `Source check (${nowText()}): these pages were just read. Answer from them only, without referring to a previous answer: quote each figure as the page shows it with the date or time the page gives, never mix it with search snippet figures or another product line. If a page gives no date or time, still give its figure and say so in a few words; a live ticker may show slightly different values in two places, so give the main one without doubting it.
+          offerCheck ? `[App verification: the assistant retrieved these pages; the user did not provide them.] Use these pages to verify prices, and continue searching for missing requested items if time allows.\n\n${pageText}` :
+          `[App verification: the assistant retrieved these pages; the user did not provide them.] Source check (${nowText()}): these pages were just read. Answer from them only, without referring to a previous answer: quote each figure as the page shows it with the date or time the page gives, never mix it with search snippet figures or another product line. If a page gives no date or time, still give its figure and say so in a few words; a live ticker may show slightly different values in two places, so give the main one without doubting it.
 
 ${pageText}` }];
         continue;
@@ -1086,7 +1086,7 @@ ${pageText}` }];
     }
 
     // A latest-event answer without a year cannot establish that it is current.
-    if (!calls.length && !last && !ctx.latestRetried && /\b(?:latest|last|most recent|[uú]ltim[oa]s?|m[aá]s reciente)\b/i.test(userText) && !/\b(?:19|20)\d{2}\b/.test(text) && (nativeCalls || ctx.pageReads)) {
+    if (!calls.length && !last && !ctx.latestRetried && /(?:^|[^\p{L}])(?:latest|last|most recent|[uú]ltim[oa]s?|m[aá]s reciente)\b/iu.test(userText) && !/\b(?:19|20)\d{2}\b/.test(text) && (nativeCalls || ctx.pageReads)) {
       ctx.latestRetried = true;
       timer?.finish(requestEnd, 0, nativeCalls);
       preview?.clear();
