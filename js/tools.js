@@ -751,6 +751,17 @@ function parseDateText(t) {
   if (b > 12 && a <= 12) [a, b] = [b, a];
   return b > 12 ? null : [yy, b - 1, a];
 }
+// Verify numeric dates after the page has had time to reject or reformat an entry.
+async function dateEntryError(tabId, frameId, id, requested) {
+  const want = parseDateText(requested);
+  if (!want) return '';
+  const shown = await injectAt(tabId, frameId, readField, [id]);
+  const got = parseDateText(shown);
+  const exact = got && got.every((n, i) => n === want[i]);
+  const ambiguous = got && got[1] < 12 && got[2] <= 12 && got[0] === want[0] && got[1] + 1 === want[2] && got[2] === want[1] + 1;
+  if (!exact && !ambiguous) return `The requested date “${requested}” could not be confirmed: the field shows “${shown || '(blank)'}”. Check the calendar before searching.`;
+  return '';
+}
 async function typeOrPickDate(tabId, frameId, local, text, submit, append) {
   const r = await injectAt(tabId, frameId, typeEl, [local, String(text), !!submit, !!append]);
   const dt = !r?.ok && /read-only|not a text field/.test(r?.error || '') ? parseDateText(text) : null;
@@ -2653,6 +2664,11 @@ async function fillField(tabId, ctx, field, value, formLabels = []) {
       if (p?.ok) { await clickPicked(tabId, p.id); return done(`typed “${v}” and chose “${p.chose}”`); }
       if (p?.options?.length) return done(`typed “${v}”; the suggestions are ${p.options.map((o) => `“${o}”`).join(', ')}: none matched, so the text stays as typed`);
     }
+    if (dates.length === 1 && onlyDates) {
+      await settle(tabId, 250, 1800);
+      const error = await dateEntryError(tabId, 0, f.id, text);
+      if (error) throw new Error(error);
+    }
     return done(`typed “${v}”`);
   }
   // A button-like or read-only field.
@@ -3531,6 +3547,10 @@ ${page.content}`, url: t.url };
       if (!r?.ok) return { content: r?.error || 'Typing failed.', isError: true };
       const after = await afterPageAction(tab.id, submit ? 1200 : 300);
       const events = submit ? await pageEvents(tab.id, frameId, null, ctx) : '';
+      if (!submit && !append && r.picked == null) {
+        const error = await dateEntryError(tab.id, frameId, local, text);
+        if (error) return { content: `${error}\n${after.text}`, isError: true, url: after.tab.url };
+      }
       return { content: `${r.chose ? `Chose “${r.chose}” in` : r.picked != null ? 'Picked the date in the calendar of' : 'Typed into'} “${d.label || d.tag}”${r.picked ? ` (the field now shows “${r.picked}”)` : ''}.${events}\n${after.text}`, url: after.tab.url };
     },
   },
