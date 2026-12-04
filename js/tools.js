@@ -764,10 +764,14 @@ async function dateEntryError(tabId, frameId, id, requested) {
 }
 async function typeOrPickDate(tabId, frameId, local, text, submit, append) {
   const r = await injectAt(tabId, frameId, typeEl, [local, String(text), !!submit, !!append]);
-  const dt = !r?.ok && /read-only|not a text field/.test(r?.error || '') ? parseDateText(text) : null;
+  const date = parseDateText(text);
+  if (r?.ok && date && !submit && !append) await sleep(300);
+  const rejected = r?.ok && date && !submit && !append && await dateEntryError(tabId, frameId, local, text);
+  const dt = rejected || (!r?.ok && /read-only|not a text field/.test(r?.error || '')) ? date : null;
   if (!dt) return r;
   const p = await injectAt(tabId, frameId, pickDateEl, [local, ...dt]);
-  return p?.ok ? { ok: true, chose: '', picked: p.value } : { ok: false, error: p?.error || r.error };
+  if (p?.ok && (!rejected || !(await dateEntryError(tabId, frameId, local, text)))) return { ok: true, chose: '', picked: p.value };
+  return { ok: false, error: rejected || p?.error || r.error };
 }
 
 async function injectAt(tabId, frameId, func, args = []) {
@@ -1066,7 +1070,7 @@ async function waitForText(tabId, ctx, timeout = 20000, needPrices = false) {
 // A short post-submit shell may be quiet even though results have not arrived yet.
 function searchResultProgress() {
   const text = (document.querySelector('main, [role=main]')?.innerText || document.body?.innerText || '').trim();
-  const explicit = /\b(?:no (?:results|matches|services|flights|se encontraron|encontramos|hay servicios|hay resultados)|sin resultados|error|no disponible|unavailable)\b/i.test(text);
+  const explicit = /\b(?:no (?:results|matches|services|flights|se encontraron|encontramos|hay servicios|hay resultados|podemos ofrecer)|sin resultados|error|no disponible|unavailable)\b/i.test(document.body?.innerText || text);
   const price = /(?:US\$|U\$S|\$U|R\$|[$��]|\b(?:USD|UYU|ARS|EUR))\s*[\d.,]+/i.test(text);
   return { ready: explicit || price || text.length >= 600 };
 }
@@ -2648,7 +2652,7 @@ async function fillField(tabId, ctx, field, value, formLabels = []) {
       else if (/mm\/dd|m\/d/i.test(f.placeholder)) v = `${p(m + 1)}/${p(d)}/${y}`;
       else v = `${y}-${p(m + 1)}-${p(d)}`;
     }
-    const r = await injectAt(tabId, 0, typeEl, [f.id, v, false, false]);
+    const r = await typeOrPickDate(tabId, 0, f.id, v, false, false);
     if (!r?.ok) throw new Error(r?.error || 'failed');
     // A place or search box lists suggestions as you type: take the one that matches.
     if (f.tag !== 'textarea' && !dates.length && !/^(number|email|tel|date|time|month|week|datetime-local)$/.test(f.type) && /[\p{L}]/u.test(v)) {
@@ -2669,7 +2673,7 @@ async function fillField(tabId, ctx, field, value, formLabels = []) {
       const error = await dateEntryError(tabId, 0, f.id, text);
       if (error) throw new Error(error);
     }
-    return done(`typed “${v}”`);
+    return done(r.picked != null ? `picked ${text} in the calendar` : `typed “${v}”`);
   }
   // A button-like or read-only field.
   // Dates: write each in the calendar's own way of naming its days and click it (the calendar moves
@@ -2767,6 +2771,24 @@ async function fillField(tabId, ctx, field, value, formLabels = []) {
       const c = await injectAt(tabId, 0, setCount, [field, counts[0][0], f.id]);
       if (c?.ok) return `${field}: set to ${c.count}${await readBack(f.id)}`;
       countErr = c?.error || '';
+    }
+    // A custom selector may replace its button with a single search input. Use the
+    // newly opened input, since the original button may no longer exist.
+    const opened = await injectAt(tabId, 0, panelInputs, [false]);
+    if (opened?.ids?.length === 1) {
+      const id = opened.ids[0];
+      const r = await injectAt(tabId, 0, typeEl, [id, text, false, false]);
+      if (r?.ok) {
+        let q = await injectAt(tabId, 0, pickOption, [id, text, 2000, true]);
+        const prefix = text.split(/\s+/)[0];
+        if (!q?.ok && prefix.length >= 4 && prefix !== text) {
+          await injectAt(tabId, 0, typeEl, [id, prefix, false, false]);
+          q = await injectAt(tabId, 0, pickOption, [id, text, 2000, true]);
+        }
+        if (!q?.ok) throw new Error(`“${text}” is not among the suggestions${q?.options?.length ? `: ${q.options.map((o) => `“${o}”`).join(', ')}` : ''}`);
+        await clickPicked(tabId, q.id);
+        return `${field}: chose “${q.chose}”`;
+      }
     }
     p = await injectAt(tabId, 0, pickOption, [f.id, text, tries ? 1500 : 1000]);
   }

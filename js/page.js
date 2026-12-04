@@ -845,7 +845,10 @@ export async function pickOption(id, text, waitMs, place = false) {
       }
     };
     visit(document);
-    return found;
+    // When a real listbox is open, unrelated page menus and promotional tiles
+    // must not compete with its options.
+    const listed = found.filter((c) => c.el.closest('[role=listbox]'));
+    return listed.length ? listed : found;
   };
   const rankOf = (c) => {
     let s = c.score + (/^(option|menuitem|treeitem)$/.test((c.el.getAttribute('role') || '').toLowerCase()) ? 2 : 0);
@@ -1165,7 +1168,7 @@ export async function pickDateEl(id, y, m, d) {
         const cells = [...box.querySelectorAll('button,[role=button],[role=gridcell],td,a,span,div')].filter((c) => shown(c) && !c.children.length && /^\d{1,2}$/.test((c.textContent || '').trim()));
         if (cells.length >= 28) {
           const hit = cells.filter((c) => +c.textContent.trim() === d && !off(c) && !off(c.parentElement || c));
-          if (hit.length) return (d >= 22 ? hit[hit.length - 1] : hit[0]).closest('button,[role=button],td') || (d >= 22 ? hit[hit.length - 1] : hit[0]);
+          if (hit.length) return (d >= 22 ? hit[hit.length - 1] : hit[0]).closest('button,[role=button]') || (d >= 22 ? hit[hit.length - 1] : hit[0]);
         }
       }
     }
