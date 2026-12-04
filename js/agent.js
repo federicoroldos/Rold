@@ -269,7 +269,7 @@ function withCacheMarks(body) {
 // Sends a request whose body holds `msgs`; retries without images if the model rejects them.
 async function post(route, body, msgs, signal, onEvent) {
   pruneImages(msgs, route.noVision ? 0 : MAX_IMAGES, route.noVision ? NO_VISION : OLD_SHOT);
-  const opts = { sse: route.sse, oauth: route.oauth, onEvent };
+  const opts = { sse: route.sse || !!body.stream, format: route.format, oauth: route.oauth, onEvent };
   const send = () => postJSON(route.url, route.headers, route.format === 'anthropic' ? withCacheMarks(body) : body, signal, opts);
   try {
     return await send();
@@ -288,20 +288,99 @@ const resultImages = (r) => r.images || (r.image ? [r.image] : []);
 // The ChatGPT backend only streams. Keep the output items in case the final event leaves them out.
 const STALLED = 'The model stopped responding.';
 const STREAM_IDLE_MS = 90000;
-async function readSse(stream, onEvent) {
+// Each API streams in its own events; an assembler rebuilds the reply the non-streamed API returns.
+function responsesStream() {
   let final = null;
   let failure = '';
   const items = [];
+  return {
+    event(ev) {
+      if (ev.type === 'response.output_item.done' && ev.item) items.push(ev.item);
+      else if (ev.type === 'response.completed' || ev.type === 'response.done' || ev.type === 'response.incomplete') final = ev.response;
+      else if (ev.type === 'response.failed' || ev.type === 'error') failure = ev.response?.error?.message || ev.error?.message || ev.message || failure;
+    },
+    result() {
+      if (final) return { ...final, output: final.output?.length ? final.output : items };
+      if (failure) throw new Error(failure);
+      return null;
+    },
+  };
+}
+function anthropicStream() {
+  let msg = null;
+  let failure = '';
+  const blocks = [];
+  const json = [];
+  return {
+    event(ev) {
+      if (ev.type === 'message_start') msg = { ...ev.message, content: [] };
+      else if (ev.type === 'content_block_start') { blocks[ev.index] = { ...ev.content_block }; json[ev.index] = ''; }
+      else if (ev.type === 'content_block_delta') {
+        const b = blocks[ev.index];
+        const d = ev.delta || {};
+        if (!b) return;
+        if (d.type === 'text_delta') b.text = (b.text || '') + d.text;
+        else if (d.type === 'input_json_delta') json[ev.index] += d.partial_json || '';
+        else if (d.type === 'thinking_delta') b.thinking = (b.thinking || '') + d.thinking;
+        else if (d.type === 'signature_delta') b.signature = d.signature;
+        else if (d.type === 'citations_delta') b.citations = [...(b.citations || []), d.citation];
+      } else if (ev.type === 'content_block_stop') {
+        const b = blocks[ev.index];
+        if (b && json[ev.index]) { try { b.input = JSON.parse(json[ev.index]); } catch { b.input = {}; } }
+      } else if (ev.type === 'message_delta' && msg) Object.assign(msg, ev.delta || {});
+      else if (ev.type === 'error') failure = ev.error?.message || failure;
+    },
+    result() {
+      if (failure) throw new Error(failure);
+      return msg ? { ...msg, content: blocks.filter(Boolean) } : null;
+    },
+  };
+}
+function chatStream() {
+  let seen = false;
+  let finish = null;
+  const message = { role: 'assistant', content: '' };
+  const calls = [];
+  return {
+    event(ev) {
+      if (ev.error) throw new Error(ev.error.message || 'Request failed');
+      const c = ev.choices?.[0];
+      if (!c) return;
+      seen = true;
+      const d = c.delta || {};
+      if (d.content) message.content += d.content;
+      if (d.reasoning_content) message.reasoning_content = (message.reasoning_content || '') + d.reasoning_content;
+      for (const t of d.tool_calls || []) {
+        const k = t.index ?? calls.length;
+        calls[k] ||= { id: '', type: 'function', function: { name: '', arguments: '' } };
+        if (t.id) calls[k].id = t.id;
+        if (t.function?.name) calls[k].function.name += t.function.name;
+        if (t.function?.arguments) calls[k].function.arguments += t.function.arguments;
+      }
+      if (c.finish_reason) finish = c.finish_reason;
+    },
+    result() {
+      if (!seen) return null;
+      if (calls.length) message.tool_calls = calls.filter(Boolean);
+      return { choices: [{ message, finish_reason: finish }] };
+    },
+  };
+}
+const STREAMS = { responses: responsesStream, anthropic: anthropicStream, chat: chatStream };
+
+async function readSse(stream, onEvent, format = 'responses') {
+  const assembler = STREAMS[format]();
+  let events = 0;
+  let plain = '';
   const lineEvent = (line) => {
-    if (!line.startsWith('data:')) return;
+    if (!line.startsWith('data:')) { if (!events) plain += line + '\n'; return; }
     const raw = line.slice(5).trim();
     if (!raw || raw === '[DONE]') return;
     let ev;
     try { ev = JSON.parse(raw); } catch { return; }
+    events++;
     onEvent?.(ev);
-    if (ev.type === 'response.output_item.done' && ev.item) items.push(ev.item);
-    else if (ev.type === 'response.completed' || ev.type === 'response.done' || ev.type === 'response.incomplete') final = ev.response;
-    else if (ev.type === 'response.failed' || ev.type === 'error') failure = ev.response?.error?.message || ev.error?.message || ev.message || failure;
+    assembler.event(ev);
   };
   let pending = '';
   // A request that goes quiet (no bytes at all) would otherwise hang the whole chat for minutes.
@@ -317,8 +396,10 @@ async function readSse(stream, onEvent) {
     lines.forEach(lineEvent);
   }
   lineEvent(pending);
-  if (final) return { ...final, output: final.output?.length ? final.output : items };
-  if (failure) throw new Error(failure);
+  const out = assembler.result();
+  if (out) return out;
+  // A backend that ignores the stream request answers with plain JSON.
+  if (!events) { try { return JSON.parse(plain); } catch { /* not JSON either */ } }
   throw new Error('The model stream ended without a final response.');
 }
 
@@ -331,7 +412,7 @@ async function postJSON(url, headers, body, signal, opts = {}) {
       signal,
     });
     if (res.ok && opts.sse) {
-      try { return await readSse(res.body, opts.onEvent); } catch (e) {
+      try { return await readSse(res.body, opts.onEvent, opts.format); } catch (e) {
         // Nothing came back for a while: ask again once instead of waiting for ever.
         if (e.message === STALLED && attempt < 1) continue;
         throw e;
@@ -890,9 +971,9 @@ function turnTimer(timing, turn, effort) {
   let end = 0;
   return {
     got() { end = performance.now(); },
-    finish(calls) {
+    finish(calls, firstTextMs) {
       const now = performance.now();
-      timing({ turn, effort: effort ?? 'default', requestMs: Math.round((end || now) - start), calls, nativeCalls: 0, nativeMs: 0, toolMs: end ? Math.round(now - end) : 0 });
+      timing({ turn, effort: effort ?? 'default', requestMs: Math.round((end || now) - start), calls, nativeCalls: 0, nativeMs: 0, toolMs: end ? Math.round(now - end) : 0, firstTextMs });
     },
   };
 }
@@ -984,7 +1065,10 @@ const imageLabel = (n, name) => `${TOOL_TAG} Image${n > 1 ? 's' : ''} returned b
 function anthropicAdapter({ route, tools, system, history, userText, images, ui }) {
   const messages = history.map((m) => ({ role: m.role, content: m.text }));
   messages.push({ role: 'user', content: firstUser.anthropic(userText, images) });
-  const toolDefs = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
+  const def = (t) => ({ name: t.name, description: t.description, input_schema: t.parameters });
+  const toolDefs = tools.map(def);
+  // The provider's own web search, as for Responses models; Rold's web_search replaces it if refused.
+  if (route.native) toolDefs.unshift({ type: 'web_search_20250305', name: 'web_search', max_uses: 5 });
   const base = { model: route.model, max_tokens: 16000, system, ...(toolDefs.length ? { tools: toolDefs } : {}) };
   if (route.effort) {
     base.output_config = { effort: route.effort };
@@ -992,13 +1076,26 @@ function anthropicAdapter({ route, tools, system, history, userText, images, ui 
   }
   const image = (img) => ({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } });
   const STOPS = { tool_use: 'tools', pause_turn: 'continue', max_tokens: 'length', refusal: 'refusal' };
+  const SERVER_BLOCK = /^(?:server_tool_use|web_search_tool_result)$/;
   let content = [];
   let timer = null;
+  let preview = null;
   return {
     async send({ last, turn, signal }) {
       compact(messages);
       timer = turnTimer(ui.timing, turn, route.effort);
-      const resp = await post(route, { ...base, ...(last && toolDefs.length ? { tool_choice: { type: 'none' } } : {}), messages }, messages, signal);
+      preview = draftPreview(ui.preview);
+      const onEvent = preview ? (ev) => {
+        if (ev.type === 'content_block_start' && ev.content_block?.type === 'tool_use') preview.tool();
+        else if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') preview.text(ev.delta.text);
+      } : undefined;
+      let resp;
+      try {
+        resp = await post(route, { ...base, ...(last && toolDefs.length ? { tool_choice: { type: 'none' } } : {}), ...(preview ? { stream: true } : {}), messages }, messages, signal, onEvent);
+      } catch (e) {
+        if (e.name !== 'AbortError') preview?.clear();
+        throw e;
+      }
       timer?.got();
       content = resp.content || [];
       let text = '';
@@ -1014,7 +1111,19 @@ function anthropicAdapter({ route, tools, system, history, userText, images, ui 
           b.content.forEach((x) => x.url && (ui.source({ title: x.title, url: x.url }), pages.found.push(x.url)));
         } else if (b.type === 'text') {
           text += b.text;
-          (b.citations || []).forEach((c) => c.url && (ui.source({ title: c.title, url: c.url, read: true }), pages.cited.push(c.url)));
+          // Search citations come beside the text: show each cited page as a link after it.
+          const links = [];
+          (b.citations || []).forEach((c) => {
+            if (!c.url) return;
+            ui.source({ title: c.title, url: c.url, read: true });
+            pages.cited.push(c.url);
+            if (!text.includes(c.url) && !links.some((l) => l.includes(c.url))) {
+              let host = c.url;
+              try { host = new URL(c.url).hostname.replace(/^www\./, ''); } catch { /* keep the address */ }
+              links.push(`[${host}](${c.url.replace(/[()]/g, (x) => (x === '(' ? '%28' : '%29'))})`);
+            }
+          });
+          if (links.length) text += ` (${links.join(', ')})`;
         }
       }
       const calls = content.filter((b) => b.type === 'tool_use').map((b) => ({ id: b.id, name: b.name, args: b.input }));
@@ -1023,7 +1132,23 @@ function anthropicAdapter({ route, tools, system, history, userText, images, ui 
         : stop === 'length' ? '\n\n_(Response cut off at the length limit.)_' : '';
       return { text, calls: stop === 'tools' ? calls : [], pages, nativeCalls, stop, stopNote };
     },
-    recover: () => false,
+    recover(e) {
+      if (!route.native || !(e.status >= 400 && e.status < 500) || [401, 403, 429].includes(e.status) || !/web.?search|server.?tool/i.test(e.message || '')) return false;
+      route.native = false;
+      toolDefs.splice(toolDefs.findIndex((t) => t.type?.startsWith('web_search')), 1);
+      const own = TOOLS.find((t) => t.clientSearch);
+      if (own) {
+        if (!tools.includes(own)) tools.push(own);
+        toolDefs.push(def(own));
+      }
+      // Earlier built-in searches can't be sent back to a backend that refuses them.
+      for (const m of messages) {
+        if (m.role !== 'assistant' || !Array.isArray(m.content)) continue;
+        const kept = m.content.filter((b) => !SERVER_BLOCK.test(b.type));
+        m.content = kept.length ? kept : [{ type: 'text', text: '(searched the web)' }];
+      }
+      return true;
+    },
     // Pass the assistant content back unchanged (thinking + server tool blocks included).
     keep() { messages.push({ role: 'assistant', content }); },
     retry(note, hideDraft) {
@@ -1041,8 +1166,8 @@ function anthropicAdapter({ route, tools, system, history, userText, images, ui 
       messages.push({ role: 'user', content: [...blocks, ...notes.map((text) => ({ type: 'text', text }))] });
     },
     note(text) { addUserText(messages, text, 'text'); },
-    finish(calls) { timer?.finish(calls); timer = null; },
-    clear() {},
+    finish(calls, final) { timer?.finish(calls, final ? preview?.firstTextMs : undefined); timer = null; },
+    clear() { preview?.clear(); },
   };
 }
 
@@ -1136,11 +1261,10 @@ function responsesAdapter({ route, tools, system, history, userText, images, ui 
   base.include = ['reasoning.encrypted_content'];
   // Sends every turn of a chat to the same cache, as the Codex CLI does.
   if (codex && route.cacheKey) base.prompt_cache_key = route.cacheKey;
-  if (codex) {
-    base.stream = true;
-    // runCalls only runs a batch concurrently when every tool is marked read-only.
-    base.parallel_tool_calls = true;
-  }
+  // The ChatGPT backend only streams; other backends stream when the answer is shown live.
+  if (codex || ui.preview) base.stream = true;
+  // runCalls only runs a batch concurrently when every tool is marked read-only.
+  if (codex) base.parallel_tool_calls = true;
   // The ChatGPT backend doesn't keep items (store is off), so their ids can't be sent back.
   const replay = (items = []) => {
     if (!route.native) items = items.filter((item) => item.type !== 'web_search_call');
@@ -1158,8 +1282,8 @@ function responsesAdapter({ route, tools, system, history, userText, images, ui 
     async send({ last, turn, signal }) {
       compact(input);
       const body = { ...base, ...(last && toolDefs.length ? { tool_choice: 'none' } : {}), input: replay(input) };
-      timer = (codex && responseTimer(ui.timing, turn, body)) || null;
-      preview = (codex && responsePreview(ui.preview)) || null;
+      timer = responseTimer(ui.timing, turn, body);
+      preview = responsePreview(ui.preview);
       const onEvent = (timer || preview) ? (ev) => {
         timer?.event(ev);
         preview?.event(ev);
@@ -1251,16 +1375,30 @@ function chatAdapter({ route, tools, system, history, userText, images, ui }) {
   const toolDefs = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
   let msg = null;
   let timer = null;
+  let preview = null;
   return {
     async send({ last, turn, signal }) {
       compact(messages);
+      preview = draftPreview(ui.preview);
       const body = {
         model: route.model, messages,
         ...(toolDefs.length ? { tools: toolDefs, ...(last ? { tool_choice: 'none' } : {}) } : {}),
         ...(route.effort ? { reasoning_effort: route.effort } : {}),
+        ...(preview ? { stream: true } : {}),
       };
       timer = turnTimer(ui.timing, turn, route.effort);
-      const resp = await post(route, body, messages, signal);
+      const onEvent = preview ? (ev) => {
+        const d = ev.choices?.[0]?.delta;
+        if (d?.tool_calls?.length) preview.tool();
+        else if (d?.content) preview.text(d.content);
+      } : undefined;
+      let resp;
+      try {
+        resp = await post(route, body, messages, signal, onEvent);
+      } catch (e) {
+        if (e.name !== 'AbortError') preview?.clear();
+        throw e;
+      }
       timer?.got();
       const choice = resp.choices?.[0];
       msg = choice?.message;
@@ -1292,8 +1430,21 @@ function chatAdapter({ route, tools, system, history, userText, images, ui }) {
       for (const content of notes) messages.push({ role: 'user', content });
     },
     note(text) { addUserText(messages, text, 'text'); },
-    finish(calls) { timer?.finish(calls); timer = null; },
-    clear() {},
+    finish(calls, final) { timer?.finish(calls, final ? preview?.firstTextMs : undefined); timer = null; },
+    clear() { preview?.clear(); },
+  };
+}
+
+// Live answer text for APIs other than Responses: their text deltas go through the same preview.
+function draftPreview(write) {
+  const p = responsePreview(write);
+  if (!p) return null;
+  p.event({ type: 'response.output_item.added', item: { type: 'message' }, output_index: 0 });
+  return {
+    text(delta) { p.event({ type: 'response.output_text.delta', delta, output_index: 0 }); },
+    tool() { p.event({ type: 'response.output_item.added', item: { type: 'function_call' }, output_index: 1 }); },
+    clear() { p.clear(); },
+    get firstTextMs() { return p.firstTextMs; },
   };
 }
 
@@ -1381,7 +1532,7 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
   const seesImages = settings.providers[settings.provider]?.vision?.[route.model] !== false;
   if (!seesImages) route.noVision = true;
   const computer = settings.computerUse !== false && !!globalThis.chrome?.debugger && seesImages;
-  route.native = !priorChoice && !!route.codex && settings.nativeSearch !== false;
+  route.native = !priorChoice && settings.nativeSearch !== false && (route.format === 'responses' || route.format === 'anthropic');
   const tools = priorChoice ? [] : selectTools({
     nativeSearch: route.native, permission, memory: true, history: useHistory, headless, computer, vision: seesImages,
     extras: settings.extras, reads: mem.reads !== false,

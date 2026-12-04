@@ -4,6 +4,7 @@
   "type": "module",
   "description": "End-to-end regression tests for Rold: the real extension, a real model, local test pages.",
   "scripts": {
+    "unit": "node unit/loop.mjs",
     "e2e": "node e2e/run.mjs",
     "fixtures": "node e2e/server.mjs"
   },

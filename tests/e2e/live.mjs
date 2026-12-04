@@ -5,8 +5,10 @@
 //
 //   SRC="%LOCALAPPDATA%/Microsoft/Edge/User Data/Default/Local Extension Settings/<id>" \
 //   PROFILE=<test profile dir> node e2e/live.mjs "question" ["question 2" ...]
-// Env: BROWSER (msedge.exe), EFFORT (high), MODEL (keep the user's), OUT (json file),
+// Env: BROWSER (msedge.exe), EFFORT (high), PROVIDER and MODEL (keep the user's), OUT (json file),
 // HEADFUL=1, TZ_EMU, TIMING=1, READ_ONLY=1.
+// PROVIDER picks another provider the user has set up in their own Rold (opencode, opencodego,
+// chatgpt); its key comes with the copied settings and is never printed.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,9 +51,14 @@ const base = `chrome-extension://${id}`;
 const results = [];
 let previousPermission;
 try {
-  const info = await run(async (effort, model, readOnly) => {
+  const info = await run(async (effort, model, readOnly, provider) => {
     const { settings: s } = await chrome.storage.local.get('settings');
+    if (provider) {
+      if (!s.providers?.[provider]) throw new Error(`No provider "${provider}" in the copied settings.`);
+      s.provider = provider;
+    }
     const p = s.providers?.[s.provider] || {};
+    if (!p.oauth && !p.apiKey) throw new Error(`${s.provider} has no API key in the copied settings: add it in your own Rold first.`);
     if (model) p.model = model;
     // This copy never refreshes the sign-in: OpenAI rotates refresh tokens, so a refresh here would
     // sign the user's real browser out. Without it, an expired token just fails the run.
@@ -61,7 +68,7 @@ try {
     s.effortByModel = { ...(s.effortByModel || {}), [`${s.provider}:${p.model}`]: effort };
     await chrome.storage.local.set({ settings: s });
     return { provider: s.provider, model: p.model, effort, hoursLeft: p.oauth?.expires ? Math.round((p.oauth.expires - Date.now()) / 36e5) : null, permission: s.permission, previousPermission };
-  }, EFFORT, process.env.MODEL || '', !!process.env.READ_ONLY);
+  }, EFFORT, process.env.MODEL || '', !!process.env.READ_ONLY, process.env.PROVIDER || '');
   ({ previousPermission } = info);
   console.log('setup', JSON.stringify(info));
   if (info.hoursLeft != null && info.hoursLeft < 1) throw new Error('The copied ChatGPT sign-in is about to expire; not refreshing it here.');
