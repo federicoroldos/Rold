@@ -627,8 +627,8 @@ export function findField(label, hint, formLabels = []) {
     add(el.getAttribute('name'), 0.8);
     add(String(el.id || '').replace(/[-_]+/g, ' '), 0.6);
     if (!/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.children.length <= 8) add(el.innerText, 1);
-    if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.getAttribute('role') === 'combobox') {
-      // The caption just before the control (a small heading or label above or beside it).
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.tabIndex >= 0 || /^(combobox|textbox|button)$/.test(el.getAttribute('role') || '')) {
+      // Custom date and dropdown controls can have a visible caption just before them too.
       let p = el;
       for (let i = 0; i < 3 && p; i++, p = p.parentElement) {
         const prev = p.previousElementSibling;
