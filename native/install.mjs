@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { findCli } from './find.mjs';
 
 const NAME = 'com.rold.claude';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -51,17 +52,6 @@ const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8
 const writeJson = (file, data) => fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
 const reg = (...args) => spawnSync('reg', args, { encoding: 'utf8', windowsHide: true });
 
-// Where a command is installed, as the browser will need it (its PATH can be shorter than a terminal's).
-function which(cmd) {
-  if (IS_WIN) {
-    const r = spawnSync('where', [cmd], { encoding: 'utf8', windowsHide: true });
-    // npm puts an extensionless shell script next to the .cmd: only what Windows can start counts.
-    return (r.stdout || '').split(/\r?\n/).map((s) => s.trim()).find((p) => /\.(exe|cmd|bat)$/i.test(p)) || '';
-  }
-  const r = spawnSync('sh', ['-c', `command -v ${cmd}`], { encoding: 'utf8' });
-  return (r.stdout || '').trim().split('\n')[0] || '';
-}
-
 function uninstall() {
   for (const b of BROWSERS) {
     if (b.reg) reg('delete', `HKCU\\Software\\${b.reg}\\NativeMessagingHosts\\${NAME}`, '/f');
@@ -75,13 +65,7 @@ function install(extraIds) {
   if (!BROWSERS) fail(`Rold's bridge doesn't run on ${PLATFORM} yet: Windows, macOS and Linux only.`);
 
   const paths = {};
-  for (const cli of Object.keys(CLIS)) { const p = which(cli); if (p) paths[cli] = p; }
-  if (!Object.keys(paths).length) {
-    fail('No coding agent CLI was found. Install one and sign in once, then run this again:\n'
-      + '  Claude Code   https://claude.com/claude-code, then run: claude\n'
-      + '  OpenCode      npm i -g opencode-ai, then run: opencode\n'
-      + '  Codex CLI     npm i -g @openai/codex, then run: codex');
-  }
+  for (const cli of Object.keys(CLIS)) { const p = findCli(cli); if (p) paths[cli] = p; }
 
   // The Rold copy given now, and the ones allowed before (another browser or folder).
   const ids = new Set(extraIds);
@@ -92,7 +76,7 @@ function install(extraIds) {
   if (!ids.size) fail("Couldn't tell which Rold to allow. Copy the command from Rold's Settings, in the CLI's tab: it has Rold's id.");
 
   fs.mkdirSync(DEST, { recursive: true });
-  fs.copyFileSync(path.join(HERE, 'host.mjs'), path.join(DEST, 'host.mjs'));
+  for (const f of ['host.mjs', 'find.mjs']) fs.copyFileSync(path.join(HERE, f), path.join(DEST, f));
   writeJson(path.join(DEST, 'config.json'), paths);
 
   // The browser starts this launcher. Node's own path is fixed in it, and its folder is put first
@@ -127,9 +111,14 @@ function install(extraIds) {
     }
   }
 
-  const found = Object.entries(paths).map(([cli, p]) => `  ${CLIS[cli].padEnd(12)}${p}`).join('\n');
-  console.log(`\nDone. Rold can now use:\n${found}\n\nIn Rold, open Settings, pick the CLI's tab and press Connect.`
-    + '\nIf you install another CLI later, run this again.\n');
+  const found = Object.entries(paths).map(([cli, p]) => `  ${CLIS[cli].padEnd(12)}${p}`);
+  console.log(found.length
+    ? ['', 'Done. Rold can now use:', ...found, '', "In Rold, open Settings, pick the CLI's tab and press Connect.",
+      'A CLI you install later is found when you press Connect.', ''].join('\n')
+    : ['', "Done. No coding agent CLI is installed yet. Install one and sign in once, then press Connect in Rold's Settings:",
+      '  Claude Code   https://claude.com/claude-code, then run: claude',
+      '  OpenCode      npm i -g opencode-ai, then run: opencode',
+      '  Codex CLI     npm i -g @openai/codex, then run: codex', ''].join('\n'));
 }
 
 const args = process.argv.slice(2);

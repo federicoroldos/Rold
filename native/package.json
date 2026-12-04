@@ -8,6 +8,7 @@
   },
   "files": [
     "install.mjs",
+    "find.mjs",
     "host.mjs",
     "README.md",
     "LICENSE"

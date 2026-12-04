@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { findCli } from './find.mjs';
 
 const HOST_VERSION = 2;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -62,8 +63,11 @@ process.stdin.on('end', shutdown);
 // npm installs (opencode, codex) are .cmd files on Windows, which only start through a shell.
 // Arguments here never come from a web page: they are fixed words, model ids and file paths.
 const quote = (a) => (/^[\w.,:=\/\\@+-]+$/.test(a) ? a : `"${String(a).replace(/"/g, '\\"')}"`);
+// Where the setup found the CLI, or where it is now (installed or moved since), found once per connection.
+const found = {};
 function command(cli) {
-  const exe = config[cli] || cli;
+  if (!(cli in found)) found[cli] = (config[cli] && fs.existsSync(config[cli]) ? config[cli] : findCli(cli)) || cli;
+  const exe = found[cli];
   return { exe, shell: IS_WIN && !/\.exe$/i.test(exe) };
 }
 function run(cli, args, opts = {}) {
@@ -144,7 +148,7 @@ async function handle(msg) {
 async function hello(cli) {
   const version = (await output(cli, ['--version']))?.trim().split(/\r?\n/).pop() || '';
   if (!version) {
-    send({ type: 'hello', host: HOST_VERSION, cli, error: `Couldn't run ${cli}. Install ${NAMES[cli] || cli} and sign in once from a terminal, then run npx rold-bridge@latest again.` });
+    send({ type: 'hello', host: HOST_VERSION, cli, error: `Couldn't run ${cli}. Install ${NAMES[cli] || cli} and sign in once from a terminal, then press Connect again.` });
     return;
   }
   let models = null;
