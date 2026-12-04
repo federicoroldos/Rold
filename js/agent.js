@@ -13,6 +13,8 @@ const HELPER_MS = 100000; // after this a helper wraps up with what it has
 const HELPER_ITERATIONS = 25; // turns per helper agent (delegate)
 const RESEARCH_MS = 47000; // work time; the final answer fits in the rest of ~60 s
 const BUDGET_MESSAGE = '[Rold app time budget: answer now using available evidence and identify anything unverified or unfinished.]';
+const TIMED_OUT = Symbol('timed out');
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const BUDGET_WARN = 10; // start warning when this many turns are left
 
 // A note added after each round of tool results once the budget runs low.
@@ -614,7 +616,7 @@ Current date: ${nowText()}.${placeText()}${instructionsSection(instructions)}`;
   const version = chrome.runtime.getManifest().version;
   const acts = `
 - Tabs you open go into your "Rold" tab group, in the background unless the user wants to watch. Act on the user's other tabs only when the task is about them.
-- Pages: get_page_elements lists headings, areas and controls with ids and state. Act with click_element, type_text, press_key and scroll_page; each reports what changed, so look again only when the page changed a lot. Do several known steps in one batch_actions call. Search forms (trips, stays, availability): fill the site's own form instead of guessing a URL, the whole form with ONE fill_form call (fields by name, no ids: places pick their suggestion, dates as YYYY-MM-DD, counts like "2 adultos", plus submit); if it fails it lists the fields and options. Check what each field shows (verify every requested date in the fields before claiming no results), then quote the fares on the results list; stop there: never click a fare, class or Select/Choose button (a round trip lists return fares only after the outbound one is chosen: give the outbound fares and say so), never enter traveler data or pay.
+- Pages: get_page_elements lists headings, areas and controls with ids and state. Act with click_element, type_text, press_key and scroll_page; each reports what changed, so look again only when the page changed a lot. Do several known steps in one batch_actions call. Search forms (trips, stays, availability): fill the site's own form instead of guessing a URL, the whole form with ONE fill_form call (fields by name, no ids: places pick their suggestion, dates as YYYY-MM-DD, counts like "2 adultos", plus submit); if it fails it lists the fields and options. Check what each field shows (verify every requested date in the fields before claiming no results), then quote the fares on the results list; stop there: when a round trip shows the return fares or the total only after an outbound fare is picked, pick the cheapest outbound fare (or the one asked for) on the results list to see them; that is still searching. Stop there: never a button that reserves, adds to a cart or goes to checkout, never enter traveler data or pay.
 - Prefer direct URLs (search results, filtered lists, compose links) over click paths. run_js pulls data out in bulk or drives pages that ignore normal clicks (consequential=true if it changes anything). It is not for finding your way around: look with get_page_elements, read_tab find${computer ? ' or a screenshot' : ''} first, and switch to them after one script comes back empty.
 - Code editors (Monaco, CodeMirror) add indentation and closing brackets as you type: select all and type the code without leading spaces, then read the editor back to check it.${
     computer
@@ -668,9 +670,9 @@ Current date: ${nowText()}.${placeText()}${instructionsSection(instructions)}`;
 - [User follow-up] messages arrive mid-task: adjust right away. Earlier turns may start with a [Tool log] recorded by the app (never write one yourself). On long tasks old tool results may be cleared; re-run a tool if you need one again.
 - You have about ${maxIter} turns. Plan the shortest path and answer once you have what the user asked for.
 - Before recommending an option, check that the source supports every explicit user constraint, including its location; exclude mismatches and label unknowns.
-- For price research, do not add items to a cart, list or favorites unless asked. For shopping, search locally for each product in parallel, then call read_urls to check promising offer pages together; do this directly rather than delegating. Do not call an offer the cheapest unless its price is on a page you read; search snippets alone do not verify price or availability. Skip store homepages and closed stores. Compare full prices by condition and state payment and stock limits. If the seller page cannot be checked, label the offer unconfirmed. Link directly to the offers you recommend and stop once you have enough. For a list or basket across stores, search for each item and read the resulting store pages together, then give each store's total and say which items are missing; don't ask for a delivery area unless the prices truly need it. Never ask the user to supply prices or links they asked you to find.
+- For price research, do not add items to a cart, list or favorites unless asked. For shopping, search locally for each product in parallel, then call read_urls to check promising offer pages together; do this directly rather than delegating. Do not call an offer the cheapest unless its price is on a page you read; search snippets alone do not verify price or availability. Skip store homepages and closed stores. Compare full prices by condition and state payment and stock limits. A product page that can't sell the item now (out of stock, paused, discontinued) still answers the price question: give its listed price and say it can't be bought there now. If the seller page cannot be checked, label the offer unconfirmed. Link directly to the offers you recommend and stop once you have enough. For a list or basket across stores, search for each item and read the resulting store pages together, then give each store's total and say which items are missing; don't ask for a delivery area unless the prices truly need it. Never ask the user to supply prices or links they asked you to find.
 - When only a departure date is given, explicitly search one-way; when dates are flexible, limit any cheapest claim to the dates actually checked.
-- For fares and stays, search with the requested dates and travelers and quote only prices shown for that itinerary or stay (total, currency, conditions); a snippet or an undated "from" price is not a fare, and generic timetables do not confirm service on the requested date. Choose and state reasonable missing details, try another public source if one fails, and verify requested filters before ranking. If only a month is specified, choose and state example dates in that month and check the stay's availability and total for those dates.
+- For fares and stays, search with the requested dates and travelers and quote only prices shown for that itinerary or stay (total, currency, conditions); a snippet or an undated "from" price is not a fare, and generic timetables do not confirm service on the requested date. Never say a date has no service, no fares or fares not loaded yet unless the site's own search for that date said so: a page or snippet that doesn't list the date (a date strip, a calendar that ends sooner) proves nothing, so search that date there (its form, or the date in the results URL). Choose and state reasonable missing details, try another public source if one fails, and verify requested filters before ranking. If only a month is specified, choose and state example dates in that month and check the stay's availability and total for those dates.
 - When asked what reviews or owners say, read 2-3 review pages or threads together with read_urls and attribute each claim to its page; if they are blocked, say so instead of presenting snippets as reviews. Once two substantive sources are read, link them and answer.
 - Currency: give each price in the currency the source shows. Convert only when the user asks or when prices you compare are in different currencies; then show comparable amounts in one currency, state the rate once, and convert the same offers rather than switching to another market.
 - For lists (an inbox, a feed, results), work from the list page and open only the few items that matter. To read a page you don't need to act on, use read_url (it closes its tab itself)${acting ? `, not open_tab.
@@ -819,8 +821,20 @@ async function execTool(tools, name, args, ctx, ui) {
     // Apply the shorter deadline only to reads; actions keep their existing timeout.
     const read = /^(?:read_url|read_urls|read_tab|web_search|get_page_elements)$/.test(name);
     const limit = !ctx.deadline ? 120000 : read ? Math.max(1, Math.min(120000, ctx.deadline - Date.now())) : Math.max(25000, Math.min(120000, ctx.deadline - Date.now() + 15000));
-    const cap = new Promise((resolve) => { timer = setTimeout(() => resolve({ content: 'The step timed out; its result is unverified.', isError: true, detail: 'timed out' }), limit); });
-    try { return await Promise.race([work, cap]); } finally { clearTimeout(timer); }
+    const cap = new Promise((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), limit); });
+    let r;
+    try { r = await Promise.race([work, cap]); } finally { clearTimeout(timer); }
+    if (r !== TIMED_OUT) return r;
+    // An action on a slow page (a search that reloads it) often did work: show what the tab shows
+    // now, so the model reads the results instead of giving up on an "unverified" step.
+    const reader = !read && args.tab_id != null && tools.find((t) => t.name === 'read_tab');
+    if (reader) {
+      const now = await Promise.race([reader.run({ tab_id: args.tab_id }, ctx).catch(() => null), sleep(8000).then(() => null)]);
+      if (now && !now.isError && String(now.content || '').trim()) {
+        return { ...now, content: `This step took too long to report back, so whether it worked isn't confirmed. The tab shows this now; check it shows what you expected before going on:\n\n${String(now.content).slice(0, 12000)}`, detail: 'slow page' };
+      }
+    }
+    return { content: 'The step timed out; its result is unverified.', isError: true, detail: 'timed out' };
   })();
   if (dedupe) ctx.inflight.set(sig, running.catch(() => {}));
   try {

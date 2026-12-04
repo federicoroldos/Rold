@@ -799,7 +799,12 @@ async function clickAtId(tabId, frameId, id) {
       setTimeout(() => el.click(), 0);
       return true;
     }, args: [id],
-  }), 15000, FROZEN);
+  }), 4000, 'slow').catch((e) => {
+    // The link was found and its click queued; a page that starts a slow reload can hold the
+    // answer back. What the page does next is read after the click, like any other.
+    if (e.message === 'slow') return [{ result: true }];
+    throw e;
+  });
   return r?.result ? result : { ok: false, error: 'The link changed before it could be clicked. Call get_page_elements again.' };
 }
 
@@ -3069,7 +3074,11 @@ export const TOOLS = [
           page.url = res.url || url;
           // The file links readPage listed were written as the page wrote them: make them full addresses.
           page.text = page.text.replace(/(Files linked here[^\n]*\n)([^]*)$/, (m, head, list) => head + list.split('\n').map((h) => { try { return new URL(h, page.url).href; } catch { return h; } }).join('\n'));
-          if ((PRICE_RE.test(page.text) || page.imageLabels) && !TAB_FIRST.test(hostOf(page.url))) {
+          // A product the store can't sell now (paused, out of stock) may hide its price from the
+          // page text and keep it only in the page's product data.
+          const productData = !!doc.querySelector('meta[property="product:price:amount"], meta[property="og:price:amount"]')
+            || [...doc.querySelectorAll('script[type="application/ld+json"]')].some((s) => /"price"\s*:/.test(s.textContent || ''));
+          if ((PRICE_RE.test(page.text) || page.imageLabels || productData) && !TAB_FIRST.test(hostOf(page.url))) {
             try { page = withShop(page, shopListings(doc, page.url)); } catch {} // a page it can't make sense of stays as read
           }
         } else {
