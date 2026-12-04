@@ -572,7 +572,7 @@ Current date: ${nowText()}.${placeText()}${instructionsSection(instructions)}`;
 - Call independent tools together in one turn. Delegate only when a larger research task has separate parts.
 - For the latest result or changing figure, read the source and verify its full date including year before presenting it as current.
 - Use reliable search results for settled facts. Live numbers and offers (exchange rates, stock and crypto quotes, scores, prices, fares, availability) change fast and snippets can be stale or even point the wrong way: use search to find the source, then read it (read_urls: 2-3 pages in one call; the bank, exchange, league, store or results page, not a news summary) and quote it with the date it shows. To compare several banks or sellers, read one page that ranks them plus the official page of the one that matters most. Never mix a page figure with a snippet figure; if a page is blocked or empty, say the figure is unconfirmed. You can open any public page, so never hand the work back ("search it yourself, then filter by...") from snippets alone: open the sites' own results pages (dates and filters in the URL when it takes them), all in one turn, then read them together.
-- Cite each claim to a supporting page and omit offers past their stated end date. For quick comparisons, stick to key specs and trade-offs the sources support.
+- Link each claim to its supporting page in the answer using Markdown, and omit offers past their stated end date. For quick comparisons, stick to key specs and trade-offs the sources support.
 - Distinguish official regional availability from third-party resale.
 - Use update_todos for tasks that need a checklist. Skip it for lookups, simple comparisons and follow-ups.
 - Verify: after anything that should change something (sent, saved, added, changed), confirm it from a fresh look at the page. What the page shows (a "Saved" note, the item in its new place) is enough: don't repeat the action or probe the site's code or API to double-check. Only claim what you confirmed (never promise an undo, trash, refund or recovery the site didn't show you), and put anything not done on a line starting with [blocked] with the reason.
@@ -1243,7 +1243,7 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
     nativeSearch: route.native, permission, memory: true, history: useHistory, headless, computer, vision: seesImages,
     extras: settings.extras, reads: mem.reads !== false,
   }).filter((t) => (!quick || QUICK_TOOLS.has(t.name)) &&
-    !(t.name === 'delegate' && /\b(?:precios?|prices?|costos?|costs?)\b/i.test(userText.normalize('NFD').replace(/\p{M}/gu, ''))));
+    !(t.name === 'delegate' && OFFER_FIGURE.test(userText)));
   const skillsSeen = new Set();
   const siteNotesSeen = new Set();
   const memList = memories || [];
