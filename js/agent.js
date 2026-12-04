@@ -1270,7 +1270,7 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
     nativeSearch: route.native, permission, memory: true, history: useHistory, headless, computer, vision: seesImages,
     extras: settings.extras, reads: mem.reads !== false,
   }).filter((t) => (!quick || QUICK_TOOLS.has(t.name)) &&
-    !(t.name === 'delegate' && /\b(?:precios?|prices?|costos?|costs?)\b/i.test(userText.normalize('NFD').replace(/\p{M}/gu, ''))));
+    !(t.name === 'delegate' && OFFER_FIGURE.test(userText)));
   const skillsSeen = new Set();
   const siteNotesSeen = new Set();
   const memList = memories || [];
