@@ -786,6 +786,23 @@ async function injectAt(tabId, frameId, func, args = []) {
   }
 }
 
+async function clickAtId(tabId, frameId, id) {
+  const result = await injectAt(tabId, frameId, clickEl, [id]);
+  if (!result?.pageWorldClick) return result;
+  const [r] = await withTimeout(chrome.scripting.executeScript({
+    target: { tabId, frameIds: [frameId || 0] }, world: 'MAIN',
+    func: (id) => {
+      const el = document.querySelector(`[data-rold-id="${CSS.escape(String(id))}"]`);
+      const link = el?.closest('a[href]');
+      if (!link || !/^javascript:/i.test(link.getAttribute('href') || '')) return false;
+      // Return before a navigation replaces the execution context.
+      setTimeout(() => el.click(), 0);
+      return true;
+    }, args: [id],
+  }), 15000, FROZEN);
+  return r?.result ? result : { ok: false, error: 'The link changed before it could be clicked. Call get_page_elements again.' };
+}
+
 const AD_FRAME = /doubleclick|googlesyndication|adservice|amazon-adsystem|adnxs|criteo|taboola|outbrain|recaptcha|hcaptcha|challenges\.cloudflare/i;
 const MAX_VIEW = 16000;
 const indentOf = (d) => '  '.repeat(Math.min(d, 8));
@@ -2604,7 +2621,7 @@ async function stepClick(tabId, ctx, id) {
       }
     } catch {}
   }
-  const r = await injectAt(tabId, 0, clickEl, [id]);
+  const r = await clickAtId(tabId, 0, id);
   return !!r?.ok;
 }
 // Fills ONE form field by the name a person would give it, whatever kind of control it is: a text box
@@ -2613,7 +2630,7 @@ async function stepClick(tabId, ctx, id) {
 // child") or a custom dropdown (opens it, picks the item). Returns one line saying what the field
 // shows afterwards, so the model checks the result instead of looking at the page again.
 async function clickPicked(tabId, id) {
-  const r = await injectAt(tabId, 0, clickEl, [id]);
+  const r = await clickAtId(tabId, 0, id);
   if (!r?.ok) throw new Error(r?.error || 'failed');
   await sleep(150);
 }
@@ -2657,7 +2674,7 @@ async function fillField(tabId, ctx, field, value, formLabels = []) {
   if (f.kind === 'check') {
     const on = !/^(false|no|off|0|unchecked|uncheck|desmarc\w*)$/i.test(text);
     if (f.checked === on) return `${field}: already ${on ? 'on' : 'off'}`;
-    const r = await injectAt(tabId, 0, clickEl, [f.id]);
+    const r = await clickAtId(tabId, 0, f.id);
     if (!r?.ok) throw new Error(r?.error || 'failed');
     return done(on ? 'selected' : 'cleared');
   }
@@ -2712,7 +2729,7 @@ async function fillField(tabId, ctx, field, value, formLabels = []) {
       return new RegExp(`(?:^|\\D)0?${dt[2]}(?!\\d)`).test(value) && names.some((name) => name.length >= 3 && value.includes(name));
     };
     const open = async () => {
-      const o = await injectAt(tabId, 0, clickEl, [f.id]);
+      const o = await clickAtId(tabId, 0, f.id);
       if (!o?.ok) throw new Error(o?.error || 'failed');
       await sleep(200);
       await settle(tabId, 250, 1800);
@@ -2764,7 +2781,7 @@ async function fillField(tabId, ctx, field, value, formLabels = []) {
     countErr = c?.error || '';
   }
   const press = async () => {
-    const open = await injectAt(tabId, 0, clickEl, [f.id]);
+    const open = await clickAtId(tabId, 0, f.id);
     if (!open?.ok) throw new Error(open?.error || 'failed');
     await sleep(150);
     await settle(tabId, 250, 1800);
@@ -3551,7 +3568,7 @@ ${page.content}`, url: t.url };
       const before = await tabIds();
       await wake(tab, ctx);
       await armPage(tab.id, frameId, dialogPlan(args, crucial));
-      const r = await injectAt(tab.id, frameId, clickEl, [local]);
+      const r = await clickAtId(tab.id, frameId, local);
       if (!r?.ok) return { content: r?.error || 'Click failed.', isError: true };
       if (r.newTab) {
         const t = await openAgentTab(r.newTab, ctx);
@@ -3705,7 +3722,7 @@ ${page.content}`, url: t.url };
       const tab = await targetTab(tab_id);
       const view = await pageView(tab.id, {}).catch(() => null);
       const close = /A popup covers the whole page and blocks every click behind it: close it first \(\[(\d+)\] ((?:icono |icon )?(?:close|cerrar|fechar)|×|x)\)\./i.exec(view?.text || '');
-      if (close) await injectAt(tab.id, 0, clickEl, [close[1]]);
+      if (close) await clickAtId(tab.id, 0, close[1]);
       const actions = list.map((f) => ({ action: 'fill', label: String(f.field), text: String(f.value ?? '') }));
       if (submit) actions.push({ action: 'click', label: String(submit) });
       const result = await TOOLS.find((t) => t.name === 'batch_actions').run({ tab_id, actions, consequential }, ctx);
@@ -3836,7 +3853,7 @@ ${page.content}`, url: t.url };
             const before = acts ? await tabIds() : null;
             if (acts) await armPage(tab.id, el.frameId, dialogPlan({}, approved.has(i) || (ctx.permission === 'full' && crucialStep(s, d))));
             const r = s.action === 'click'
-              ? await injectAt(tab.id, el.frameId, clickEl, [el.local])
+              ? await clickAtId(tab.id, el.frameId, el.local)
               : await typeOrPickDate(tab.id, el.frameId, el.local, s.text ?? '', s.submit, s.append);
             if (!r?.ok) throw new Error(r?.error || 'failed');
             if (r.newTab) {
