@@ -576,7 +576,7 @@ function formatsSection() {
 // Models slip em/en dashes in despite the instruction; swap them for plain hyphens. ChatGPT's
 // built-in search can leave its own citation markers (citeturn0search2) in the
 // text: the sources are already linked, so they go.
-const tidy = (t) => String(t).replace(/\s*[^]{0,200}/g, '').replace(/(\d)\s*[–—]\s*(\d)/g, '$1-$2').replace(/ *[–—] */g, ' - ');
+const tidy = (t) => String(t).replace(/[ \t]*[^]{0,200}/g, '').replace(/(\d)\s*[–—]\s*(\d)/g, '$1-$2').replace(/ *[–—] */g, ' - ');
 
 const nowText = () => new Date().toLocaleString('en-US', {
   weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
