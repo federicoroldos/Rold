@@ -5,21 +5,21 @@ Lets [Rold](https://github.com/federicoroldos/Rold), the AI browsing agent exten
 ## Set up
 
 1. Install a CLI and sign in once: Claude Code (`claude`), OpenCode (`npm i -g opencode-ai`, then `opencode`) or Codex CLI (`npm i -g @openai/codex`, then `codex`).
-2. Run the command Rold shows in Settings, in the CLI's tab. It looks like this, with your Rold's id:
+2. Run the command Rold shows in Settings, in the CLI's tab, in a terminal. It looks like this, with your Rold's version and id:
 
    ```
-   npx rold-bridge@latest mdfkhjpaghpedjknjoeamnfiojokpmee
+   npx -y https://github.com/federicoroldos/Rold/releases/download/v1.0.5/rold-bridge.tgz mdfkhjpaghpedjknjoeamnfiojokpmee
    ```
 
 3. In Rold, open Settings, pick the CLI's tab and press Connect.
 
 It finds every CLI you have and works with Edge, Chrome, Brave, Chromium, Vivaldi and Opera. A CLI you install later is found when you press Connect. No admin rights needed.
 
-`npx rold-bridge@latest --uninstall` removes the bridge.
+The same command with `--uninstall` in place of the id removes the bridge.
 
 ## How it works
 
-Browsers let an extension talk to a program on the computer only through native messaging, after the program is registered once for the current user. This package copies the bridge (`host.mjs`) to a folder of its own (`%LOCALAPPDATA%\Rold\claude-host` on Windows, `~/Library/Application Support/Rold/bridge` on macOS, `~/.local/share/rold/bridge` on Linux) and registers it for Rold only. When Rold connects, the browser starts the bridge, which starts the CLI you picked and passes messages between them.
+Browsers let an extension talk to a program on the computer only through native messaging, after the program is registered once for the current user. This package (attached to each Rold release as `rold-bridge.tgz`) copies the bridge (`host.mjs`) to a folder of its own (`%LOCALAPPDATA%\Rold\claude-host` on Windows, `~/Library/Application Support/Rold/bridge` on macOS, `~/.local/share/rold/bridge` on Linux) and registers it for Rold only. When Rold connects, the browser starts the bridge, which starts the CLI you picked and passes messages between them.
 
 ## License
 

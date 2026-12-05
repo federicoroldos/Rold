@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Sets up Rold's bridge to the coding agent CLIs on this computer (Claude Code, OpenCode, Codex)
-// for the current user, with no admin rights:   npx rold-bridge@latest [Rold's extension id]
+// for the current user, with no admin rights:   npx -y <this package's URL> [Rold's extension id]
 //   --uninstall           remove the bridge
-// Rold's Settings shows the command with its id. Run again without one, it keeps the ids allowed before.
+// Rold's Settings shows the command, with the package attached to its GitHub release and its id. Run again without one, it keeps the ids allowed before.
 // It copies the bridge (host.mjs) to a folder of its own, records where each CLI is installed and
 // registers the bridge with Edge, Chrome, Brave and Chromium.
 import fs from 'node:fs';

@@ -1505,8 +1505,11 @@ function draftPreview(write) {
 const AGENT_HOST = 'com.rold.claude'; // the bridge's registered name (kept from 0.13 setups)
 export const CLI_NAMES = { claude: 'Claude Code', opencode: 'OpenCode', codex: 'Codex' };
 // Rold 1.0.2 and later speak the bridge's second version, for every CLI.
-// Sets up the bridge (the rold-bridge package on npm) for this Rold copy: its id goes in the command.
-export const bridgeCmd = () => `npx rold-bridge@latest ${globalThis.chrome?.runtime?.id || ''}`.trim();
+// Sets up the bridge for this Rold copy: npx runs the bridge package attached to this version's
+// GitHub release (rold-bridge.tgz), with this copy's id.
+const BRIDGE_PKG = (v) => `https://github.com/federicoroldos/Rold/releases/download/v${v}/rold-bridge.tgz`;
+export const bridgeCmd = () =>
+  `npx -y ${BRIDGE_PKG(globalThis.chrome?.runtime?.getManifest?.().version || '')} ${globalThis.chrome?.runtime?.id || ''}`.trim();
 const BRIDGE_OLD = "Rold's bridge to the coding agent CLIs is out of date. Run the command from Settings (the CLI's tab) in a terminal, then press Connect.";
 export const cliSetup = () => "Rold's bridge isn't set up on this computer yet. Run the command from Settings (the CLI's tab) in a terminal, then press Connect.";
 

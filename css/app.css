@@ -472,7 +472,8 @@ select option { background: var(--raised); color: var(--text); }
 .set-steps code { font-size: 12px; }
 .set-steps li + li { margin-top: 2px; }
 .set-cmd { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0 2px; padding: 4px 4px 4px 10px; border-radius: 8px; background: var(--line); }
-.set-cmd code { font-size: 13px; color: var(--text); user-select: all; background: none; }
+.set-cmd code { min-width: 0; font-size: 12px; line-height: 1.45; color: var(--text); user-select: all; background: none; word-break: break-all; }
+.set-cmd .btn { flex-shrink: 0; }
 /* A coding agent CLI that isn't connected shows only its setup and Connect (the status line stays). */
 .pane:has(.cli-setup[data-off]) .field:has([data-f="model"]),
 .pane:has(.cli-setup[data-off]) [data-use] { display: none; }

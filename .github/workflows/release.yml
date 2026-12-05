@@ -39,11 +39,24 @@ jobs:
         shell: pwsh
         run: ./store/build.ps1
 
+      # The bridge to the coding agent CLIs, which Rold's Settings runs with npx from this release.
+      - name: Pack the CLI bridge
+        shell: pwsh
+        run: |
+          $v = '${{ steps.ver.outputs.version }}'
+          Push-Location native
+          npm version $v --no-git-tag-version --allow-same-version
+          if ($LASTEXITCODE -ne 0) { throw 'npm version failed' }
+          npm pack --pack-destination ../dist
+          if ($LASTEXITCODE -ne 0) { throw 'npm pack failed' }
+          Pop-Location
+          Move-Item "dist/rold-bridge-$v.tgz" dist/rold-bridge.tgz -Force
+
       - name: Publish the release
         shell: pwsh
         run: |
           $v = '${{ steps.ver.outputs.version }}'
-          $zips = "dist/Rold-$v-chromium.zip", "dist/Rold-$v-firefox.zip"
+          $zips = "dist/Rold-$v-chromium.zip", "dist/Rold-$v-firefox.zip", "dist/rold-bridge.tgz"
           $notes = "store/release-notes/$v.md"
           function Invoke-Gh { gh @args; if ($LASTEXITCODE -ne 0) { throw "gh $($args -join ' ') failed" } }
           gh release view $env:TAG *> $null
