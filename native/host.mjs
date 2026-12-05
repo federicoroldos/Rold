@@ -152,12 +152,32 @@ async function hello(cli) {
     return;
   }
   let models = null;
-  if (cli === 'opencode') {
-    const out = await output('opencode', ['models'], 60000);
-    models = (out || '').split(/\r?\n/).map((s) => s.trim()).filter((s) => /^[\w.-]+\/\S+$/.test(s));
-  }
+  let efforts = null;
+  if (cli === 'opencode') ({ models, efforts } = await openCodeModels());
   if (cli === 'codex') models = await codexModels().catch(() => null);
-  send({ type: 'hello', host: HOST_VERSION, cli, version, ...(models ? { models } : {}) });
+  send({ type: 'hello', host: HOST_VERSION, cli, version, ...(models ? { models } : {}), ...(efforts ? { efforts } : {}) });
+}
+
+// OpenCode's models and each one's effort levels (its "variants"). The verbose list prints each
+// model's id on a line of its own, then its details as JSON.
+async function openCodeModels() {
+  const isId = (s) => /^[\w.-]+\/\S+$/.test(s);
+  const out = await output('opencode', ['models', '--verbose'], 60000);
+  const lines = (out || '').split(/\r?\n/);
+  const models = [];
+  const efforts = {};
+  for (let i = 0; i < lines.length; i++) {
+    const id = lines[i].trim();
+    if (!isId(id) || lines[i + 1]?.trim() !== '{') continue;
+    models.push(id);
+    let end = i + 1;
+    while (end < lines.length && lines[end].trimEnd() !== '}') end++;
+    try { efforts[id] = Object.keys(JSON.parse(lines.slice(i + 1, end + 1).join('\n')).variants || {}); } catch {}
+    i = end;
+  }
+  if (models.length) return { models, efforts };
+  const plain = await output('opencode', ['models'], 60000);
+  return { models: (plain || '').split(/\r?\n/).map((s) => s.trim()).filter(isId), efforts: null };
 }
 
 const mcpResult = (r) => ({ content: r.content?.length ? r.content : [{ type: 'text', text: '(no output)' }], ...(r.isError ? { isError: true } : {}) });
@@ -405,6 +425,8 @@ async function startOpenCode(msg, { mcp, cwd }) {
   const s = await peer.request('session/new', { cwd, mcpServers: [{ type: 'http', name: 'rold', url: mcp.url, headers: [{ name: 'Authorization', value: `Bearer ${mcp.token}` }] }] });
   session = s.sessionId;
   await peer.request('session/set_config_option', { sessionId: session, configId: 'model', value: msg.model });
+  // The effort levels come with the model (OpenCode's variants); a level the model lacks is skipped.
+  if (msg.effort) await peer.request('session/set_config_option', { sessionId: session, configId: 'effort', value: msg.effort }).catch(() => {});
   send({ type: 'ready' });
   const STOP = { max_tokens: 'length', refusal: 'refusal' };
   return {

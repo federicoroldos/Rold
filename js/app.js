@@ -3,7 +3,7 @@ import {
   getMemories, saveMemories, getRoutines, saveRoutine, deleteRoutine,
 } from './storage.js';
 import { renderMarkdown, esc } from './markdown.js';
-import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, CLI_NAMES, bridgeCmd } from './agent.js';
+import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, CLI_NAMES, bridgeCmd, nativeRuntime } from './agent.js';
 import { clearPoint, setBlockedSites } from './tools.js';
 import { connectChatGPT } from './oauth.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
@@ -1317,20 +1317,11 @@ function accountField(key) {
     </div>`;
 }
 
-// What each CLI runs on, and how to set it up once.
-const CLI_HELP = {
-  claude: {
-    about: 'Runs on your Claude plan through the <code>claude</code> command, with no API key.',
-    setup: 'Install Claude Code and sign in by running <code>claude</code>.',
-  },
-  opencode: {
-    about: "Runs through the <code>opencode</code> command, with OpenCode's free models and no API key in Rold. Free models have usage limits, and their providers may use what you send to improve them.",
-    setup: 'Install OpenCode (<code>npm i -g opencode-ai</code>) and run <code>opencode</code> once.',
-  },
-  codex: {
-    about: 'Runs on your ChatGPT plan through the <code>codex</code> command, with no API key.',
-    setup: 'Install Codex CLI (<code>npm i -g @openai/codex</code>) and sign in by running <code>codex</code>.',
-  },
+// How to set up each CLI once.
+const CLI_SETUP = {
+  claude: 'Install Claude Code and sign in by running <code>claude</code>.',
+  opencode: 'Install OpenCode (<code>npm i -g opencode-ai</code>) and run <code>opencode</code> once.',
+  codex: 'Install Codex (<code>npm i -g @openai/codex</code>) and sign in by running <code>codex</code>.',
 };
 
 // Coding agent CLIs: no key or sign-in here. Rold reaches the command through its native host.
@@ -1340,22 +1331,21 @@ function localField(key) {
   const name = CLI_NAMES[cli];
   if (!cfg.connected) {
     // Not connected yet: only the setup steps and Connect. Model, folder and Use come after.
-    return `<div class="cli-setup" data-off><div class="field"><span>${esc(name)} on this computer</span>
-      <p class="set-help">${CLI_HELP[cli].about}</p>
+    // Once the bridge is set up (for any CLI), Rold connects by itself (see autoConnect).
+    return `<div class="cli-setup" data-off><div class="field">
       <ol class="set-steps">
-        <li>${CLI_HELP[cli].setup}</li>
-        <li>Run this in a terminal:
+        <li>${CLI_SETUP[cli]}</li>
+        <li>Run this in a terminal (once for all the CLIs):
           <div class="set-cmd"><code>${esc(bridgeCmd())}</code><button type="button" class="btn small" data-copycmd>Copy</button></div></li>
-        <li>Press Connect.</li>
+        <li>Rold connects on its own. If it doesn't, press Connect.</li>
       </ol>
       <div class="key-row acct-row"><button type="button" class="btn" data-loadmodels>Connect</button></div>
     </div></div>`;
   }
-  return `<div class="cli-setup"><div class="field"><span>${esc(name)} on this computer</span>
+  return `<div class="cli-setup"><div class="field">
       <div class="key-row acct-row"><span class="acct-name">Connected${cfg.version ? ` <span class="plan">(${esc(name)} ${esc(cfg.version)})</span>` : ''}</span>
         <button type="button" class="btn small" data-loadmodels>Check again</button></div>
     </div>
-    <p class="set-help">${CLI_HELP[cli].about}</p>
     <label class="field"><span>Folder for Files and terminal</span>
       <input data-f="folder" value="${esc(cfg.folder || '')}" placeholder="Documents\\Rold" spellcheck="false" autocomplete="off">
     </label></div>`;
@@ -1457,6 +1447,9 @@ function openSettings(tab = settings.provider) {
     const c = settings.providers[k];
     if (hasCredentials(c) && modelsStale(k, c)) loadModels(k);
   }
+  for (const k in quietErr) delete quietErr[k];
+  autoConnect();
+  watchCliSetup();
 }
 
 // ---- Updates (Settings → Updates, see update.js) ----
@@ -1766,8 +1759,10 @@ function modelsStale(key, cfg) {
 }
 
 // Load the provider's model list (runs automatically when a key is entered).
+// quiet: an automatic try to connect a CLI (see autoConnect), which shows nothing if it fails.
 const loadSeq = {};
-async function loadModels(key) {
+const quietErr = {};
+async function loadModels(key, { quiet = false } = {}) {
   const cfg = settings.providers[key];
   const pane = () => $(`#settingsModal .pane[data-pane="${key}"]`);
   const setStatus = (cls, text) => {
@@ -1776,7 +1771,7 @@ async function loadModels(key) {
   };
   if (!hasCredentials(cfg) && !PROVIDERS[key].cli) { setStatus('', ''); return false; }
   const seq = (loadSeq[key] = (loadSeq[key] || 0) + 1);
-  setStatus('', PROVIDERS[key].cli ? 'Connecting' : 'Loading models');
+  if (!quiet) setStatus('', PROVIDERS[key].cli ? 'Connecting' : 'Loading models');
   let ok = false;
   try {
     const models = await listModels(key, cfg);
@@ -1789,6 +1784,7 @@ async function loadModels(key) {
     ok = true;
   } catch (err) {
     if (seq !== loadSeq[key]) return false;
+    if (quiet) { quietErr[key] = err.message; return false; }
     setStatus('bad', err.message);
   }
   await saveSettings(settings);
@@ -1806,6 +1802,33 @@ async function loadModels(key) {
   }
   renderModelPill();
   return ok;
+}
+
+// Once Rold's bridge is set up (the command ran once, for any CLI), the CLIs connect by themselves:
+// when Settings opens, and every few seconds while Settings shows a CLI that isn't
+// connected yet (so it connects right after the command runs). Never picks a model.
+const autoBusy = new Set();
+async function autoConnect(keys = Object.keys(PROVIDERS)) {
+  const todo = keys.filter((k) => PROVIDERS[k].cli && !settings.providers[k].connected && !autoBusy.has(k));
+  if (!todo.length || !(await nativeRuntime())) return;
+  await Promise.all(todo.map(async (k) => {
+    autoBusy.add(k);
+    try { await loadModels(k, { quiet: true }); } finally { autoBusy.delete(k); }
+  }));
+}
+
+let autoTimer = 0;
+function watchCliSetup() {
+  clearInterval(autoTimer);
+  autoTimer = setInterval(() => {
+    const m = $('#settingsModal');
+    if (m.hidden) return clearInterval(autoTimer);
+    const key = $('#settingsModal .tab.active')?.dataset.tab;
+    if (!key || !PROVIDERS[key].cli || settings.providers[key].connected) return;
+    // Keep trying only while the bridge isn't set up; a CLI that isn't installed waits for Connect.
+    if (quietErr[key] && !/isn't set up/.test(quietErr[key])) return;
+    autoConnect([key]);
+  }, 3000);
 }
 
 // ---- Blocked sites (Settings → Privacy) ----
@@ -2002,7 +2025,10 @@ function bindSettings() {
     const pane = e.target.closest('.pane');
     const copyCmd = e.target.closest('[data-copycmd]');
     if (copyCmd) {
-      navigator.clipboard.writeText(bridgeCmd()).then(() => {
+      const copied = navigator.clipboard.writeText(bridgeCmd());
+      // Copying is the click that lets Rold ask for the permission, so it connects by itself later.
+      chrome.permissions.request({ permissions: ['nativeMessaging'] }).catch(() => false);
+      copied.then(() => {
         copyCmd.textContent = 'Copied';
         setTimeout(() => { copyCmd.textContent = 'Copy'; }, 1500);
       }).catch(() => toast("Couldn't copy. Select the command and copy it."));
@@ -2016,7 +2042,7 @@ function bindSettings() {
     }
     if (e.target.closest('[data-loadmodels]')) {
       const key = pane.dataset.pane;
-      if (PROVIDERS[key].cli && !chrome.runtime.connectNative) {
+      if (PROVIDERS[key].cli && !(await nativeRuntime())) {
         const granted = await chrome.permissions.request({ permissions: ['nativeMessaging'] }).catch(() => false);
         if (!granted) {
           const s = $('[data-status]', pane);

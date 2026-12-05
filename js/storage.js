@@ -3,7 +3,7 @@
 export const PROVIDERS = {
   opencodecli: {
     label: 'OpenCode CLI',
-    plan: 'Free',
+    plan: 'free API key',
     vendor: 'OpenCode',
     cli: 'opencode', // the opencode command on this computer, through Rold's native host
     color: '#8b8b8b',
@@ -22,19 +22,19 @@ export const PROVIDERS = {
     oauth: true, // signs in with a ChatGPT account instead of an API key
     color: '#10a37f',
   },
+  codexcli: {
+    label: 'Codex',
+    plan: 'subscription',
+    vendor: 'OpenAI',
+    cli: 'codex', // the codex command on this computer, through Rold's native host
+    color: '#10a37f',
+  },
   claudecli: {
     label: 'Claude Code',
     plan: 'subscription',
     vendor: 'Anthropic',
     cli: 'claude', // the claude command on this computer, through Rold's native host
     color: '#d97757',
-  },
-  codexcli: {
-    label: 'Codex CLI',
-    plan: 'subscription',
-    vendor: 'OpenAI',
-    cli: 'codex', // the codex command on this computer, through Rold's native host
-    color: '#10a37f',
   },
 };
 

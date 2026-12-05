@@ -1513,14 +1513,40 @@ export const bridgeCmd = () =>
 const BRIDGE_OLD = "Rold's bridge to the coding agent CLIs is out of date. Run the command from Settings (the CLI's tab) in a terminal, then press Connect.";
 export const cliSetup = () => "Rold's bridge isn't set up on this computer yet. Run the command from Settings (the CLI's tab) in a terminal, then press Connect.";
 
-function agentPort(cli) {
-  if (!globalThis.chrome?.runtime?.connectNative) throw new Error('Rold needs your permission to talk to apps on this computer. Press Connect and allow it.');
-  const port = chrome.runtime.connectNative(AGENT_HOST);
+// A page that was already open when the permission was granted gets chrome.runtime.connectNative
+// only after a reload; a new frame of Rold's own has it, so the bridge is reached through one.
+let nativeFrame = null;
+export async function nativeRuntime() {
+  const rt = globalThis.chrome?.runtime;
+  if (rt?.connectNative) return rt;
+  if (!globalThis.document || !(await chrome.permissions?.contains({ permissions: ['nativeMessaging'] }).catch(() => false))) return null;
+  nativeFrame ??= new Promise((resolve) => {
+    const f = document.createElement('iframe');
+    f.hidden = true;
+    const done = () => {
+      const frameRt = f.contentWindow?.chrome?.runtime;
+      if (frameRt?.connectNative) return resolve(frameRt);
+      f.remove();
+      nativeFrame = null;
+      resolve(null);
+    };
+    f.onload = done;
+    f.onerror = done;
+    f.src = chrome.runtime.getURL('blank.html');
+    document.documentElement.append(f);
+  });
+  return nativeFrame;
+}
+
+async function agentPort(cli) {
+  const rt = await nativeRuntime();
+  if (!rt) throw new Error('Rold needs your permission to talk to apps on this computer. Press Connect and allow it.');
+  const port = rt.connectNative(AGENT_HOST);
   const queue = [];
   let wake = null;
   let gone = '';
   port.onMessage.addListener((m) => { queue.push(m); wake?.(); });
-  port.onDisconnect.addListener(() => { gone = chrome.runtime.lastError?.message || `${CLI_NAMES[cli]} stopped.`; wake?.(); });
+  port.onDisconnect.addListener(() => { gone = rt.lastError?.message || chrome.runtime.lastError?.message || `${CLI_NAMES[cli]} stopped.`; wake?.(); });
   return {
     post(m) { if (!gone) port.postMessage(m); },
     // The next message, or null when `wait` ms pass without one (wait 0 = no limit).
@@ -1546,7 +1572,7 @@ function agentPort(cli) {
 
 // Checks that the bridge and the agent's command work: { version, models? } or throws.
 export async function agentHello(cli) {
-  const port = agentPort(cli);
+  const port = await agentPort(cli);
   try {
     const timeout = AbortSignal.timeout(90000);
     port.post({ type: 'hello', cli });
@@ -1632,7 +1658,7 @@ function cliAdapter({ route, tools, system, history, userText, images, ui, ctx }
   return {
     async send({ turn, signal }) {
       if (!port) {
-        port = agentPort(cli);
+        port = await agentPort(cli);
         port.post({
           type: 'start', cli, model: route.model, effort: route.effort || '', files: !!route.files, folder: route.folder || '',
           nativeSearch: !!route.native, system: system + toolNames(cli) + (route.files ? FILES_SECTION : ''),
@@ -1917,7 +1943,8 @@ export async function listModels(key, cfg) {
     if (cli === 'opencode') {
       // OpenCode's own models (Zen), the free ones first.
       const ids = (hello.models || []).filter((m) => m.startsWith('opencode/'));
-      cfg.efforts = Object.fromEntries(ids.map((m) => [m, []]));
+      // Effort levels per model (bridges from Rold 1.0.6 on); none with an older bridge.
+      cfg.efforts = Object.fromEntries(ids.map((m) => [m, (hello.efforts?.[m] || []).filter((x) => EFFORT_LEVELS.includes(x))]));
       cfg.vision = {};
       return [...ids.filter(isFreeModel), ...ids.filter((m) => !isFreeModel(m))];
     }

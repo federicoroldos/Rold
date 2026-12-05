@@ -467,7 +467,6 @@ select option { background: var(--raised); color: var(--text); }
 .cli-setup { display: contents; }
 .set-help { margin: 0 0 6px; font-size: 13px; line-height: 1.5; color: var(--text-3); }
 .set-help code { font-size: 12px; }
-.cli-setup > .set-help { margin: -6px 0 14px; }
 .set-steps { margin: 2px 0 12px; padding-left: 20px; font-size: 13px; line-height: 1.6; color: var(--text-2); }
 .set-steps code { font-size: 12px; }
 .set-steps li + li { margin-top: 2px; }
