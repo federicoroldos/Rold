@@ -5,6 +5,7 @@
 // (screenshots, attachments, what the agent typed and which pages it opened).
 
 import { renderMarkdown, esc } from './markdown.js';
+import { modelName } from './agent.js';
 
 export const SHARE_DEFAULTS = { steps: 'summary', sources: true, visuals: true, files: false, screenshots: false };
 
@@ -232,7 +233,7 @@ const effortOf = (m) => m.effort || '';
 function modelChange(prev, m, effortLabel) {
   if (!prev || !m.model) return '';
   const effort = effortOf(m) ? effortLabel(effortOf(m)) : '';
-  if (m.model !== prev.model) return `Model changed to ${m.model}${effort ? ` · ${effort}` : ''}`;
+  if (m.model !== prev.model) return `Model changed to ${modelName(m.model)}${effort ? ` · ${effort}` : ''}`;
   if (effortOf(m) && effortOf(prev) && effortOf(m) !== effortOf(prev)) return `Effort changed to ${effort}`;
   return '';
 }
@@ -261,7 +262,7 @@ export async function buildShareHTML(chat, opts, { icons: I, stepSummary, effort
   const title = chat.title || 'Chat';
   const date = new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
   const thread = threadHTML(msgs, o, I, stepSummary, effortLabel);
-  const models = [...new Set(msgs.map((m) => (m.role === 'assistant' && m.model) || '').filter(Boolean))];
+  const models = [...new Set(msgs.map((m) => (m.role === 'assistant' && modelName(m.model)) || '').filter(Boolean))];
   const home = chrome.runtime.getManifest().homepage_url;
   const iconTag = isImageSrc(icon) ? `<img src="${icon}" alt="">` : '';
   // No network at all: the page, and every visual in it, can't load or send anything.

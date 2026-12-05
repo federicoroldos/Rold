@@ -12,7 +12,7 @@
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-8b7bff?style=for-the-badge)](manifest.json)
 [![License: MIT](https://img.shields.io/badge/license-MIT-ff8a4c?style=for-the-badge)](LICENSE)
 
-An AI chat on every new tab that is also a browsing agent, for Chrome, Edge, Brave, Opera, Vivaldi and other Chromium browsers, and Firefox. It searches the web, reads pages, and opens, clicks and types in your tabs, with OpenCode's **free models** through OpenCode CLI, **OpenCode Go** (subscription), your **ChatGPT** plan (directly or through Codex CLI) or your **Claude** plan through Claude Code, for Claude, GPT, DeepSeek, Kimi, GLM and more.
+An AI chat on every new tab that is also a browsing agent, for Chrome, Edge, Brave, Opera, Vivaldi and other Chromium browsers, and Firefox. It searches the web, reads pages, and opens, clicks and types in your tabs, with OpenCode's **free models** through OpenCode CLI, **OpenCode Go** (subscription), your **ChatGPT** account (directly or through Codex CLI) or **Claude Code**, for Claude, GPT, DeepSeek, Kimi, GLM and more.
 
 </div>
 
@@ -113,17 +113,27 @@ To build both zips from the source, run `store/build.ps1` (they land in `dist/`)
 | **OpenCode CLI** | Free | [OpenCode](https://opencode.ai) on this computer (`npm i -g opencode-ai`), Node.js, and a one-time setup. No API key | OpenCode's free models (DeepSeek, Big Pickle…) and its other models |
 | **OpenCode Go** | Subscription | Key from your [OpenCode Go](https://opencode.ai/console/go) subscription | Everything in Go, including its free models |
 | **ChatGPT** | Subscription | Sign in with a paid ChatGPT account (Plus, Pro, Business…). No API key | The GPT models your plan offers in Codex |
-| **Claude Code** | Subscription | [Claude Code](https://claude.com/claude-code) on this computer, signed in to your Claude plan (Pro, Max…), Node.js, and a one-time setup. No API key | Sonnet, Opus, Fable and Haiku |
-| **Codex CLI** | Subscription | [Codex CLI](https://github.com/openai/codex) on this computer (`npm i -g @openai/codex`), signed in to your ChatGPT plan, Node.js, and a one-time setup. No API key | The GPT models your plan offers in Codex |
+| **Codex** | Subscription or API key | [Codex CLI](https://github.com/openai/codex) on this computer (`npm i -g @openai/codex`), signed in with your ChatGPT plan or an OpenAI API key, Node.js, and a one-time setup | The GPT models Codex offers you |
+| **Claude Code** | Subscription or API key | [Claude Code](https://claude.com/claude-code) on this computer, signed in with your Claude plan (Pro, Max…) or a Claude Console API key, Node.js, and a one-time setup | Sonnet, Opus, Fable and Haiku |
 
-ChatGPT and Codex CLI usage counts toward your plan's Codex limits, and Claude Code usage toward your Claude plan's limits. OpenCode's free models have their own usage limits, and their providers may use what you send to improve them. Under the chat box you switch provider, model and thinking effort.
+ChatGPT and Codex usage counts toward your plan's Codex limits (or your API bill), and Claude Code usage toward your Claude plan's limits (or your API bill). OpenCode's free models have their own usage limits, and their providers may use what you send to improve them. Under the chat box you switch provider, model and thinking effort.
 
 **Coding agent CLIs: Claude Code, OpenCode CLI, Codex CLI (setup once):** install the CLI and run it once to sign in (`claude`, `opencode` or `codex`). Then copy the command from Settings → the CLI's tab (`npx -y` with the bridge package from Rold's GitHub release, and Rold's id) and run it in a terminal; it finds every CLI you have (Windows, macOS and Linux). Copy asks the browser to let Rold talk to apps on this computer; once the command has run, every CLI connects on its own when Settings opens (Connect is there if it doesn't). Rold sends your messages to the CLI, which works with Rold's browser tools. A CLI you install later is found when you press Connect. With a CLI, a switch under the chat box picks:
 - **Default**: the browser and web search only. The CLI runs from an empty folder, and its own file and command tools are off or refused.
 - **Files and terminal**: adds the CLI's tools for files and commands in one folder (Documents\Rold, or the one you set). Every command or file change asks you first, and Read only refuses them all.
 
 > [!NOTE]
-> OpenAI API keys and Anthropic API keys aren't supported.
+> Rold doesn't take OpenAI or Anthropic API keys itself. To use one, sign Codex CLI or Claude Code in with it, and pick that CLI in Rold.
+
+### Using your plan through Rold
+
+Rold can run on the plans you already pay for, but those plans are made for each provider's own apps, and their terms decide whether you may use them from other software. **Check your provider's terms before you connect a plan, and use it at your own risk.**
+
+- **Claude Code:** Anthropic's [Claude Code legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance) says third-party products may not route requests through Claude Free, Pro or Max plan credentials. Rold never handles your Claude sign-in (the `claude` command you installed signs in and talks to Anthropic itself), but using your Claude plan through Rold may still go against Anthropic's terms. Signing Claude Code in with a Claude Console API key avoids this.
+- **ChatGPT and Codex:** Rold's ChatGPT sign-in uses the same sign-in and backend as OpenAI's Codex CLI, and Codex CLI runs on your ChatGPT plan. OpenAI's [terms](https://openai.com/policies/terms-of-use/) apply, and OpenAI can change or limit this kind of access. Signing Codex CLI in with an OpenAI API key avoids relying on your plan.
+- **OpenCode:** OpenCode Go and OpenCode's free models are used with OpenCode's own key or CLI, under OpenCode's terms. Free models have usage limits, and their providers may use what you send to improve them.
+
+A provider can limit, block or suspend accounts that use their plans this way. Rold isn't affiliated with any of them and can't prevent that. The full terms are in [TERMS.md](TERMS.md).
 
 <details>
 <summary><b>Everything the agent can do</b></summary>
@@ -164,6 +174,8 @@ ChatGPT and Codex CLI usage counts toward your plan's Codex limits, and Claude C
 - Your messages, and the pages the agent reads, go only to the provider you picked. Web searches go to DuckDuckGo or Bing. That includes your company's internal systems.
 - **Settings → Privacy** lists sites Rold never reads, scans, captures or acts on (your bank, HR, anything you shouldn't share).
 - No analytics, no tracking, no servers of its own.
+
+The [Privacy Policy](PRIVACY.md) has the details, and the [Terms of Use](TERMS.md) cover using your AI accounts through Rold.
 
 <details>
 <summary><b>Project structure</b></summary>
@@ -217,4 +229,4 @@ Open an [issue](../../issues/new) with what you asked, what happened, and which 
 
 ---
 
-<sub>MIT License · Not affiliated with Anthropic, OpenAI, OpenCode, Google, Microsoft or Mozilla.</sub>
+<sub>MIT License · [Terms of Use](TERMS.md) · [Privacy Policy](PRIVACY.md) · Not affiliated with, or endorsed by, Anthropic, OpenAI, OpenCode, Google, Microsoft or Mozilla. Claude, Claude Code, ChatGPT, Codex and OpenCode are trademarks of their owners.</sub>

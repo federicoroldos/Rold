@@ -1,8 +1,8 @@
 # Rold Privacy Policy
 
-*Last updated: November 22, 2026*
+*Last updated: December 5, 2026*
 
-Rold is a browser extension that turns the new tab page into an AI assistant and browsing agent. It has no servers of its own, and its developer does not collect, receive, store or sell any of your data.
+Rold is a browser extension that turns the new tab page into an AI assistant and browsing agent. It has no servers of its own, and its developer does not collect, receive, store or sell any of your data. Using Rold is also subject to its [Terms of Use](TERMS.md).
 
 ## What stays on your device
 
@@ -17,17 +17,18 @@ When you share a chat, Rold saves it as a file on your computer. It isn't upload
 
 ## What is sent to third parties, and when
 
-Rold only sends data when you ask it to do something, or when one of your routines runs. Each request goes directly from your browser to these services:
+Apart from the update check below, Rold only sends data when you ask it to do something, or when one of your routines runs. Each request goes directly from your browser (or, for a CLI, from your computer) to these services:
 
 | Service | What is sent | Why |
 | :-- | :-- | :-- |
-| The AI provider you choose: OpenCode (Go, or OpenCode CLI on your computer), OpenAI (ChatGPT, or Codex CLI on your computer), or Anthropic through Claude Code on your computer | Your messages; the text of pages and tabs the agent reads; screenshots of tabs when a page shows something that isn't text (a chart, a scan), when Computer use is on, or when you ask it to read a browser-internal page; your instructions and saved facts; your API key or ChatGPT sign-in token | To generate answers and decide on the agent's next steps |
-| A coding agent CLI on your computer (Claude Code, OpenCode CLI or Codex CLI), only if you use it | The same as for any provider; it goes to Rold's bridge on your computer, then from the CLI to its provider (Anthropic, OpenCode and the model's provider, or OpenAI) with the CLI's own sign-in. Rold never sees that sign-in. OpenCode's free models may use what you send to improve them | To use your plan, or OpenCode's free models, without an API key |
-| OpenAI sign-in (auth.openai.com), only if you sign in with ChatGPT | The sign-in itself, which happens on OpenAI's page, and later requests to keep the sign-in fresh | To use your ChatGPT plan without an API key |
+| The AI provider you choose: OpenCode (OpenCode Go, or OpenCode CLI on your computer), OpenAI (ChatGPT, or Codex CLI on your computer), or Anthropic through Claude Code on your computer | Your messages; the text of pages and tabs the agent reads; screenshots of tabs when a page shows something that isn't text (a chart, a scan), when Computer use is on, or when you ask it to read a browser-internal page; your instructions and saved facts; your API key or ChatGPT sign-in token | To generate answers and decide on the agent's next steps |
+| A coding agent CLI on your computer (Claude Code, OpenCode CLI or Codex CLI), only if you use it | The same as for any provider; it goes to Rold's bridge on your computer, then from the CLI to its provider (Anthropic, OpenCode and the model's provider, or OpenAI) with the CLI's own sign-in or API key. Rold never sees, stores or passes on that sign-in. OpenCode's free models may use what you send to improve them | To use the CLI's account (a plan or an API key), or OpenCode's free models |
+| OpenAI sign-in (auth.openai.com), only if you sign in with ChatGPT | The sign-in itself, which happens on OpenAI's page, and later requests to keep the sign-in fresh. The resulting tokens are stored in your browser profile and sent only to OpenAI | To use your ChatGPT plan without an API key |
+| GitHub (api.github.com and github.com), unless Rold was installed from a store | A request for the latest release's version, at most every 30 minutes while a Rold tab is open (nothing about you is in it, beyond what any web request shows), and the update zip when you install one. The bridge's setup command also downloads the bridge package from Rold's GitHub release | To tell you about updates and install them, and to set up the bridge |
 | DuckDuckGo or Bing | Search queries | Web search |
 | The websites the agent opens | Normal page requests, like any visit from your browser | To read pages and act on them |
 
-How each AI provider handles what it receives is governed by that provider's own terms and privacy policy:
+How each AI provider handles what it receives is governed by that provider's own terms and privacy policy. Whether your plan may be used through Rold is up to those terms too: see the [Terms of Use](TERMS.md).
 
 - [OpenCode](https://opencode.ai)
 - [OpenAI](https://openai.com/policies/privacy-policy/)
@@ -44,7 +45,7 @@ How each AI provider handles what it receives is governed by that provider's own
 - **Browsing history:** read only if you turn on *Use browsing history* in Settings. You can turn it off at any time.
 - **Debugger:** used only while a task is running, to take screenshots and send mouse and keyboard input. The browser shows a bar while it's active, and Rold detaches when the task ends. This is only in Chromium browsers: Firefox has no debugger for extensions, so Rold doesn't use one there.
 - **Sensitive fields:** the agent never types into password, one-time-code or payment card fields.
-- **Apps on this computer (native messaging):** asked for only when you connect a coding agent CLI in Settings. Rold talks only to its own bridge (`com.rold.claude`), which you install yourself, and only while a task with that CLI runs. In the Default mode the CLI's file and command tools are off or refused; with *Files and terminal* on, every command or file change asks you first. In both, the MCP servers you set up in OpenCode or Codex stay off.
+- **Apps on this computer (native messaging):** asked for only when you set up a coding agent CLI in Settings (when you copy the setup command or press Connect). Rold talks only to its own bridge (`com.rold.claude`), which you install yourself with that command. The bridge is copied to a folder for your user (`%LOCALAPPDATA%Roldclaude-host` on Windows, `~/Library/Application Support/Rold/bridge` on macOS, `~/.local/share/rold/bridge` on Linux), along with a list of where your CLIs are installed. Rold contacts it to check which CLIs are installed when Settings is open, and to run a task with a CLI. In the Default mode the CLI's file and command tools are off or refused; with *Files and terminal* on, every command or file change asks you first. In both, the MCP servers you set up in OpenCode or Codex stay off. Running the setup command with `--uninstall` removes the bridge.
 
 ## Analytics and tracking
 

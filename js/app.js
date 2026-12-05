@@ -3,7 +3,7 @@ import {
   getMemories, saveMemories, getRoutines, saveRoutine, deleteRoutine,
 } from './storage.js';
 import { renderMarkdown, esc } from './markdown.js';
-import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, CLI_NAMES, bridgeCmd, nativeRuntime } from './agent.js';
+import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, CLI_NAMES, bridgeCmd, nativeRuntime, modelName } from './agent.js';
 import { clearPoint, setBlockedSites } from './tools.js';
 import { connectChatGPT } from './oauth.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
@@ -498,7 +498,7 @@ function messageHTML(m, idx) {
       ${m.status !== 'running' ? `<div class="msg-actions">
         ${m.text ? `<button class="act" data-act="copy" title="Copy">${ICONS.copy}</button>` : ''}
         <button class="act" data-act="retry" title="Regenerate">${ICONS.retry}</button>
-        <span class="meta" title="${esc(PROVIDERS[m.provider]?.label || '')}">${esc(m.model || '')}</span>
+        <span class="meta" title="${esc([m.model, PROVIDERS[m.provider]?.label].filter(Boolean).join(' on '))}">${esc(modelName(m.model))}</span>
       </div>` : ''}
     </div>
   </div>`;
@@ -653,10 +653,10 @@ function renderModelPill() {
   const key = settings.provider;
   const p = PROVIDERS[key];
   const cfg = settings.providers[key];
-  const model = cfg.model || 'Choose a model';
+  const model = cfg.model ? modelName(cfg.model) : 'Choose a model';
   const signedIn = hasCredentials(cfg);
   $('#modelPill').innerHTML = `${ICONS.chip}<span class="t-main${cfg.model ? '' : ' t-empty'}">${esc(model)}</span><span class="t-sub">${p.label}</span>${signedIn ? '' : '<span class="t-warn">Sign in</span>'}`;
-  $('#modelPill').title = cfg.model ? `Model: ${model} on ${p.label}` : `No model chosen on ${p.label}`;
+  $('#modelPill').title = cfg.model ? `Model: ${model} (${cfg.model}) on ${p.label}` : `No model chosen on ${p.label}`;
   renderEffortPill();
 }
 
@@ -756,7 +756,7 @@ function modelOptions(cfg) {
   if (cfg.model && !list.includes(cfg.model)) list.unshift(cfg.model);
   if (!list.length) return `<option value="" disabled selected>${hasCredentials(cfg) ? 'No models loaded yet' : 'oauth' in cfg ? 'Sign in to load models' : 'connected' in cfg ? 'Connect to load models' : 'Add your API key to load models'}</option>`;
   const none = cfg.model ? '' : '<option value="" disabled selected>Choose a model</option>';
-  return none + list.map((m) => `<option value="${esc(m)}" ${m === cfg.model ? 'selected' : ''}>${esc(m)}</option>`).join('');
+  return none + list.map((m) => `<option value="${esc(m)}" ${m === cfg.model ? 'selected' : ''} title="${esc(m)}">${esc(modelName(m))}</option>`).join('');
 }
 
 function renderModelMenu() {
@@ -2066,7 +2066,7 @@ function bindSettings() {
       }
       settings.provider = key;
       renderModelPill();
-      toast(`Using ${cfg.model} on ${PROVIDERS[key].label}`);
+      toast(`Using ${modelName(cfg.model)} on ${PROVIDERS[key].label}`);
       return saveSettings(settings);
     }
     if (e.target.closest('[data-update]')) return updateClick();

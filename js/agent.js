@@ -1589,6 +1589,36 @@ export async function agentHello(cli) {
 }
 
 export const CLAUDE_MODELS = ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'];
+
+// A model id as people write it: "claude-sonnet-5-5" → "Claude Sonnet 5.5", "gpt-5.1-codex-max" →
+// "GPT-5.1 Codex Max", "opencode/deepseek-v4.1-flash-free" → "DeepSeek V4.1 Flash (free)".
+const MODEL_WORDS = {
+  gpt: 'GPT', glm: 'GLM', deepseek: 'DeepSeek', minimax: 'MiniMax', mimo: 'MiMo', vl: 'VL', ai: 'AI',
+  oss: 'OSS', subq: 'SubQ', hy4: 'Hy4', qwen: 'Qwen', kimi: 'Kimi', mini: 'mini',
+};
+export function modelName(id) {
+  const raw = String(id || '').trim();
+  if (!raw) return '';
+  let parts = raw.slice(raw.lastIndexOf('/') + 1).toLowerCase().split('-').filter(Boolean);
+  const free = parts.at(-1) === 'free';
+  if (free) parts = parts.slice(0, -1);
+  if (parts.at(-1) && /^(?:\d{8}|latest)$/.test(parts.at(-1))) parts = parts.slice(0, -1); // a date stamp
+  const out = [];
+  for (let i = 0; i < parts.length; i++) {
+    const t = parts[i];
+    // Claude writes versions with dashes: claude-opus-4-5 is Opus 4.5.
+    if (parts[0] === 'claude' && /^\d{1,2}$/.test(t) && /^\d{1,2}$/.test(parts[i + 1] || '')) { out.push(`${t}.${parts[++i]}`); continue; }
+    if (MODEL_WORDS[t]) out.push(MODEL_WORDS[t]);
+    else if (/^\d+b$/.test(t)) out.push(t.toUpperCase()); // 120b
+    else if (/^\d/.test(t) || /^o\d/.test(t)) out.push(t); // versions, OpenAI's o3
+    else if (/^[a-z]\d/.test(t)) out.push(t.toUpperCase()); // v4.1, k3, m2.5
+    else if (/^qwen\d/.test(t)) out.push(`Qwen${t.slice(4)}`);
+    else out.push(t[0].toUpperCase() + t.slice(1));
+  }
+  // GPT-5.5 and GLM-5.3 keep the dash before the version.
+  const name = out.join(' ').replace(/\b(GPT|GLM) (?=\d|OSS)/g, '$1-');
+  return free ? `${name} (free)` : name;
+}
 const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 const FILES_SECTION = `
