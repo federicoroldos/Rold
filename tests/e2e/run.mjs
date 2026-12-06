@@ -191,7 +191,7 @@ function firefoxBuild(dir) {
   for (const item of RUNTIME) fs.cpSync(path.join(EXT, item), path.join(dir, item), { recursive: true });
   const m = JSON.parse(fs.readFileSync(path.join(EXT, 'manifest.json'), 'utf8'));
   for (const k of ['minimum_chrome_version', 'sandbox', 'content_security_policy']) delete m[k];
-  m.permissions = m.permissions.filter((p) => !['favicon', 'debugger'].includes(p));
+  m.permissions = m.permissions.filter((p) => !['favicon', 'debugger', 'nativeMessaging'].includes(p));
   m.background = { scripts: ['background.js'], type: 'module' };
   m.browser_specific_settings = { gecko: { id: 'rold@federicoroldos', strict_min_version: '142.0' } };
   m.web_accessible_resources = [{ resources: ['newtab.html'], matches: ['http://127.0.0.1/*'] }];

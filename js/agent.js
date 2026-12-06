@@ -677,7 +677,7 @@ Current date: ${nowText()}.${placeText()}${instructionsSection(instructions)}`;
 - Currency: give each price in the currency the source shows. Convert only when the user asks or when prices you compare are in different currencies; then show comparable amounts in one currency, state the rate once, and convert the same offers rather than switching to another market.
 - For lists (an inbox, a feed, results), work from the list page and open only the few items that matter. To read a page you don't need to act on, use read_url (it closes its tab itself)${acting ? `, not open_tab.
 - Tabs you open close by themselves when you finish the task, so put everything the user needs (findings, prices, links) in your answer. Pass keep=true to open_tab for a page the user asked you to open or should look at afterwards; tabs you typed into (a draft, a filled form) and tabs opened with active=true stay open too.` : '.'} Prefer URLs that filter directly, e.g. mail.google.com/mail/u/0/#search/is:unread.
-- Answer directly and concisely in markdown: short paragraphs, bullets, tables for comparisons. Don't narrate your tool use. Never use em dashes (—) or en dashes (–); hyphens are fine.${formatsSection()}${
+- Answer directly and concisely in markdown: short paragraphs, bullets, tables for comparisons. Keep tables narrow: at most 4 columns, and cells of a few words, a figure or a link. A table of items with explanations gets at most 3 columns (rating; the item: its link or place, <br>, then what it is; what to do), so the link goes in the item's cell instead of a column of its own, and anything longer in bullets after the table. Don't narrate your tool use. Never use em dashes (—) or en dashes (–); hyphens are fine.${formatsSection()}${
     headless ? '' : '\n\n## Routines\nFor things on a schedule ("every morning", "weekly") or later ("remind me at 5", "check back in an hour"), use create_routine. list_routines and update_routine manage existing ones.'
   }${guidesIndex()}
 
@@ -1513,34 +1513,16 @@ export const bridgeCmd = () =>
 const BRIDGE_OLD = "Rold's bridge to the coding agent CLIs is out of date. Run the command from Settings (the CLI's tab) in a terminal, then press Connect.";
 export const cliSetup = () => "Rold's bridge isn't set up on this computer yet. Run the command from Settings (the CLI's tab) in a terminal, then press Connect.";
 
-// A page that was already open when the permission was granted gets chrome.runtime.connectNative
-// only after a reload; a new frame of Rold's own has it, so the bridge is reached through one.
-let nativeFrame = null;
+// nativeMessaging is a required permission, so the bridge can be reached (and found as soon as
+// the setup command runs) without the user allowing anything first.
 export async function nativeRuntime() {
   const rt = globalThis.chrome?.runtime;
-  if (rt?.connectNative) return rt;
-  if (!globalThis.document || !(await chrome.permissions?.contains({ permissions: ['nativeMessaging'] }).catch(() => false))) return null;
-  nativeFrame ??= new Promise((resolve) => {
-    const f = document.createElement('iframe');
-    f.hidden = true;
-    const done = () => {
-      const frameRt = f.contentWindow?.chrome?.runtime;
-      if (frameRt?.connectNative) return resolve(frameRt);
-      f.remove();
-      nativeFrame = null;
-      resolve(null);
-    };
-    f.onload = done;
-    f.onerror = done;
-    f.src = chrome.runtime.getURL('blank.html');
-    document.documentElement.append(f);
-  });
-  return nativeFrame;
+  return rt?.connectNative ? rt : null;
 }
 
 async function agentPort(cli) {
   const rt = await nativeRuntime();
-  if (!rt) throw new Error('Rold needs your permission to talk to apps on this computer. Press Connect and allow it.');
+  if (!rt) throw new Error(`This browser doesn't let Rold talk to ${CLI_NAMES[cli]} on this computer.`);
   const port = rt.connectNative(AGENT_HOST);
   const queue = [];
   let wake = null;

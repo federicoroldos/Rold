@@ -47,6 +47,13 @@ const RE = {
   tableSep: /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/,
 };
 
+// Table cells that rate something (severity, priority, risk), in English and Spanish.
+const LEVELS = Object.fromEntries([
+  ['high', ['critical', 'high', 'crítica', 'critica', 'crítico', 'critico', 'alta', 'alto']],
+  ['medium', ['medium', 'moderate', 'media', 'medio', 'moderada', 'moderado']],
+  ['low', ['low', 'minor', 'baja', 'bajo', 'menor']],
+].flatMap(([lvl, words]) => words.map((w) => [w, lvl])));
+
 const splitRow = (line) =>
   line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
 
@@ -197,8 +204,24 @@ export function renderMarkdown(md) {
       i += 2;
       const rows = [];
       while (i < lines.length && lines[i].includes('|') && lines[i].trim()) rows.push(splitRow(lines[i++]));
-      const cell = (t, c, j) => `<${t}${aligns[j] ? ` style="text-align:${aligns[j]}"` : ''}>${inline(c)}</${t}>`;
-      html += `<div class="table-wrap"><table><thead><tr>${head.map((c, j) => cell('th', c, j)).join('')}</tr></thead><tbody>${rows
+      // A cell that is only a level (High, Medium, Low…) gets a colored dot before it.
+      const dot = (c) => {
+        const lvl = LEVELS[c.replace(/[*_`]/g, '').trim().toLowerCase()];
+        return lvl ? `<span class="lvl lvl-${lvl}"></span>` : '';
+      };
+      // Sentences in the cells (not just values): smaller text, so the columns fit the answer.
+      const prose = rows.some((r) => r.some((c) => c.replace(/\]\([^)]*\)/g, ']').length > 60));
+      // <br> is the only way to break a line inside a markdown table cell. In a table of sentences,
+      // a short first line before the text (the item's place or link) is drawn as a small label.
+      const cellBody = (t, c) => {
+        const parts = c.split(/<br\s*\/?>/i).map(inline);
+        if (t === 'td' && prose && parts.length > 1 && parts[0].replace(/<[^>]+>/g, '').length <= 60) {
+          return `<span class="cell-top">${parts[0]}</span>${parts.slice(1).join('<br>')}`;
+        }
+        return parts.join('<br>');
+      };
+      const cell = (t, c, j) => `<${t}${aligns[j] ? ` style="text-align:${aligns[j]}"` : ''}>${t === 'td' ? dot(c) : ''}${cellBody(t, c)}</${t}>`;
+      html += `<div class="table-wrap"><table${prose ? ' class="prose"' : ''}><thead><tr>${head.map((c, j) => cell('th', c, j)).join('')}</tr></thead><tbody>${rows
         .map((r) => `<tr>${head.map((_, j) => cell('td', r[j] || '', j)).join('')}</tr>`)
         .join('')}</tbody></table></div>`;
       continue;

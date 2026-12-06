@@ -11,9 +11,9 @@ Lets [Rold](https://github.com/federicoroldos/Rold), the AI browsing agent exten
    npx -y https://github.com/federicoroldos/Rold/releases/download/v1.0.5/rold-bridge.tgz mdfkhjpaghpedjknjoeamnfiojokpmee
    ```
 
-3. In Rold, open Settings, pick the CLI's tab and press Connect.
+3. That's it: with Settings open, Rold notices the bridge within a few seconds and each installed CLI connects on its own.
 
-It finds every CLI you have and works with Edge, Chrome, Brave, Chromium, Vivaldi and Opera. A CLI you install later is found when you press Connect. No admin rights needed.
+It finds every CLI you have and works with Edge, Chrome, Brave, Chromium, Vivaldi and Opera (not Firefox yet). A CLI you install later is found when you press Connect in its tab. No admin rights needed.
 
 The same command with `--uninstall` in place of the id removes the bridge.
 

@@ -10,6 +10,7 @@ These are saved only in your browser profile, with `chrome.storage.local`. They 
 
 - the API keys you enter, and your ChatGPT sign-in tokens if you sign in with ChatGPT
 - your chats, instructions, facts, routines and settings
+- the pages the agent read (address, title and opening text), while *Remember pages it reads* is on in Settings → Privacy. Turning it off deletes that list.
 
 Uninstalling the extension deletes all of it.
 
@@ -45,7 +46,7 @@ How each AI provider handles what it receives is governed by that provider's own
 - **Browsing history:** read only if you turn on *Use browsing history* in Settings. You can turn it off at any time.
 - **Debugger:** used only while a task is running, to take screenshots and send mouse and keyboard input. The browser shows a bar while it's active, and Rold detaches when the task ends. This is only in Chromium browsers: Firefox has no debugger for extensions, so Rold doesn't use one there.
 - **Sensitive fields:** the agent never types into password, one-time-code or payment card fields.
-- **Apps on this computer (native messaging):** asked for only when you set up a coding agent CLI in Settings (when you copy the setup command or press Connect). Rold talks only to its own bridge (`com.rold.claude`), which you install yourself with that command. The bridge is copied to a folder for your user (`%LOCALAPPDATA%Roldclaude-host` on Windows, `~/Library/Application Support/Rold/bridge` on macOS, `~/.local/share/rold/bridge` on Linux), along with a list of where your CLIs are installed. Rold contacts it to check which CLIs are installed when Settings is open, and to run a task with a CLI. In the Default mode the CLI's file and command tools are off or refused; with *Files and terminal* on, every command or file change asks you first. In both, the MCP servers you set up in OpenCode or Codex stay off. Running the setup command with `--uninstall` removes the bridge.
+- **Apps on this computer (native messaging):** used only for the coding agent CLIs. Rold talks only to its own bridge (`com.rold.claude`), which you install yourself with the command shown in Settings. The bridge is copied to a folder for your user (`%LOCALAPPDATA%Roldclaude-host` on Windows, `~/Library/Application Support/Rold/bridge` on macOS, `~/.local/share/rold/bridge` on Linux), along with a list of where your CLIs are installed. Rold contacts it to check which CLIs are installed when Settings is open, and to run a task with a CLI. In the Default mode the CLI's file and command tools are off or refused; with *Files and terminal* on, every command or file change asks you first. In both, the MCP servers you set up in OpenCode or Codex stay off. Running the setup command with `--uninstall` removes the bridge.
 
 ## Analytics and tracking
 

@@ -2918,10 +2918,10 @@ function scheduleFrom(a) {
   return normalizeSchedule({ type: a.schedule, time: a.time, day: a.weekday, minutes: a.interval_minutes });
 }
 
-// Pages the agent reads go into the "past reads" log when memory is on.
+// Pages the agent reads go into the "past reads" log while Settings → Privacy → "Remember pages it
+// reads" is on (it doesn't depend on learning facts).
 function noteRead(ctx, page) {
-  const m = ctx?.settings?.memory;
-  if (!m?.enabled || m.reads === false || ctx.sub) return;
+  if (ctx?.settings?.memory?.reads === false || ctx?.sub) return;
   addRead(page).catch(() => {});
 }
 

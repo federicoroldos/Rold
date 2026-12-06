@@ -16,6 +16,10 @@ export const HAS_FAVICONS = !!manifest.permissions?.includes('favicon');
 // Computer use needs the debugger API, which only Chromium browsers have.
 export const HAS_DEBUGGER = !!chrome.debugger;
 
+// The coding agent CLIs go through Rold's bridge (native messaging), which is set up for Chromium
+// browsers only: the Firefox build leaves the permission out.
+export const HAS_NATIVE = !!manifest.permissions?.includes('nativeMessaging');
+
 // "Microsoft Edge 131.0.2903.70", "Firefox 140.0", "Brave 131"…
 export async function browserName() {
   if (IS_FIREFOX) {

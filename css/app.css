@@ -290,7 +290,7 @@ svg { flex: none; }
 .popover {
   position: absolute; bottom: calc(100% + 6px); left: 0; width: 280px;
   background: var(--raised); border-radius: 12px;
-  box-shadow: var(--shadow); padding: 6px; z-index: 40;
+  box-shadow: var(--shadow); padding: 6px; z-index: 40; overflow-y: auto;
 }
 .main.is-empty .popover { bottom: auto; top: calc(100% + 6px); }
 .mm-title { font-size: 12px; color: var(--text-3); padding: 8px 10px 4px; }
@@ -374,13 +374,12 @@ select option { background: var(--raised); color: var(--text); }
 
 /* Anything that waits on you floats above the thread. */
 .notice { display: flex; align-items: flex-start; gap: 14px; margin: 18px 0 8px; padding: 14px 14px 14px 16px; border-radius: 12px; background: var(--raised); box-shadow: var(--shadow-sheet); flex-wrap: wrap; }
-.notice-btns { align-self: center; }
 .notice > svg { margin-top: 3px; color: var(--accent); }
 .notice.err > svg { color: var(--bad); }
 .notice-text { flex: 1; min-width: 200px; display: flex; flex-direction: column; }
 .notice-text strong { font-weight: 600; }
 .notice-text span { color: var(--text-2); word-wrap: break-word; }
-.notice-btns { display: flex; align-items: center; gap: 6px; }
+.notice-btns { display: flex; align-items: center; align-self: center; gap: 6px; }
 
 /* ---------- markdown ---------- */
 .md { word-wrap: break-word; }
@@ -410,6 +409,18 @@ select option { background: var(--raised); color: var(--text); }
 .md th, .md td { padding: 7px 14px 7px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 .md th { font-weight: 600; color: var(--text); border-bottom-color: var(--line-strong); }
 .md tr:last-child td { border-bottom: 0; }
+/* Long links and code (a URL, an id) break inside a cell instead of widening the table past the
+   answer and hiding the last column. */
+.md td a, .md td code { overflow-wrap: anywhere; }
+/* Tables with sentences in their cells: smaller text and roomier rows, so they read like the answer. */
+.md table.prose { font-size: 13.5px; }
+.md table.prose th, .md table.prose td { padding: 9px 14px 9px 0; line-height: 1.5; }
+.md table.prose .cell-top { display: block; margin-bottom: 2px; font-size: 12.5px; color: var(--text-2); }
+.md .lvl { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; position: relative; top: -1px; }
+.md .lvl-high { background: var(--bad); }
+.md .lvl-medium { background: #e0a43a; }
+.md .lvl-low { background: var(--accent); }
+.md td:has(> .lvl) { white-space: nowrap; }
 
 /* ---------- buttons ---------- */
 .btn { display: inline-flex; align-items: center; gap: 8px; border-radius: 8px; padding: 8px 14px; border: 0; background: none; font-weight: 500; font-size: 14px; text-decoration: none; color: var(--text-2); white-space: nowrap; }
@@ -442,12 +453,11 @@ select option { background: var(--raised); color: var(--text); }
 /* Scrolls sideways when the accounts don't fit; the line under them is a shadow so the active
    tab's underline isn't clipped. */
 .tabs { display: flex; gap: 20px; box-shadow: inset 0 -1px var(--line); margin-bottom: 4px; overflow-x: auto; scrollbar-width: none; }
-/* Account tabs: the name (and a check once connected) on top, the plan underneath. */
+/* Account tabs: the name, and a check once connected. */
 .tab { display: inline-grid; grid-template-columns: auto auto; justify-content: start; align-items: center; gap: 2px 6px; border: 0; background: none; padding: 6px 0 8px; border-bottom: 2px solid transparent; flex: none; font-size: 14px; color: var(--text-3); white-space: nowrap; }
 .tab:hover { color: var(--text); }
 .tab.active { color: var(--text); border-bottom-color: var(--text); font-weight: 500; }
 .tab .ok { color: var(--text-3); display: inline-flex; order: 1; }
-.tab .plan { grid-column: 1 / -1; font-size: 12px; text-align: left; order: 2; }
 .tab .ok svg { width: 14px; height: 14px; }
 .btn svg { width: 16px; height: 16px; }
 .dlg-body h3 svg { width: 16px; height: 16px; }
@@ -468,10 +478,9 @@ select option { background: var(--raised); color: var(--text); }
 .acct-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .status { font-size: 13px; color: var(--text-3); word-break: break-word; }
 .cli-setup { display: contents; }
-.set-help { margin: 0 0 6px; font-size: 13px; line-height: 1.5; color: var(--text-3); }
-.set-help code { font-size: 12px; }
 .set-steps { margin: 2px 0 12px; padding-left: 20px; font-size: 13px; line-height: 1.6; color: var(--text-2); }
 .set-steps code { font-size: 12px; }
+.cli-note { margin: 2px 0 0; font-size: 13px; line-height: 1.6; color: var(--text-2); }
 .set-steps li + li { margin-top: 2px; }
 .set-cmd { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0 2px; padding: 4px 4px 4px 10px; border-radius: 8px; background: var(--line); }
 .set-cmd code { min-width: 0; font-size: 12px; line-height: 1.45; color: var(--text); user-select: all; background: none; word-break: break-all; }
@@ -479,6 +488,10 @@ select option { background: var(--raised); color: var(--text); }
 /* A coding agent CLI that isn't connected shows only its setup and Connect (the status line stays). */
 .pane:has(.cli-setup[data-off]) .field:has([data-f="model"]),
 .pane:has(.cli-setup[data-off]) [data-use] { display: none; }
+/* Connect is then the pane's last row: no gap under it unless the status line has something. */
+.cli-setup[data-off] > .field { margin-bottom: 0; }
+.pane:has(.cli-setup[data-off]) .pane-actions { margin-top: 0; }
+.pane:has(.cli-setup[data-off]) .pane-actions:has(.status:not(:empty)) { margin-top: 8px; }
 .status.good { color: var(--text-2); }
 .status.bad { color: var(--bad); }
 .up-status { padding: 0 0 14px; }
@@ -546,10 +559,14 @@ select option { background: var(--raised); color: var(--text); }
   .greeting { font-size: 23px; }
   .thread, .composer-wrap, .hero { padding-left: 16px; padding-right: 16px; }
 }
+/* Too narrow for every label under the message box: effort, permissions and mode keep only their
+   icon (the name is in the tooltip), and the model button drops its provider. */
+@media (max-width: 600px) {
+  .tool-btn .t-label, .tool-btn .t-sub { display: none; }
+}
 
 /* ---- 0.8: attachments, checklist, questions, drafts, visuals, screenshots ---- */
 .field.row > span small { display: block; font-size: 12px; color: var(--text-3); margin-top: 1px; }
-.row-ctl, .field.row > .row-ctl { display: inline-flex; flex: none; align-items: center; gap: 10px; }
 
 .attach-row:empty { display: none; }
 .attach-row, .msg-files { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; white-space: normal; }

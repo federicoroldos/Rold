@@ -1,6 +1,6 @@
 import {
   PROVIDERS, getSettings, saveSettings, isConfigured, hasCredentials, getChats, saveChat, deleteChat, clearChats,
-  getMemories, saveMemories, getRoutines, saveRoutine, deleteRoutine,
+  getMemories, saveMemories, getRoutines, saveRoutine, deleteRoutine, clearReads,
 } from './storage.js';
 import { renderMarkdown, esc } from './markdown.js';
 import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, CLI_NAMES, bridgeCmd, nativeRuntime, modelName } from './agent.js';
@@ -8,7 +8,7 @@ import { clearPoint, setBlockedSites } from './tools.js';
 import { connectChatGPT } from './oauth.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
 import { SHARE_DEFAULTS, shareInventory, shareFileName, buildShareHTML, orderSources } from './share.js';
-import { BROWSER, CAN_RUN_VISUALS, HAS_FAVICONS, HAS_DEBUGGER } from './compat.js';
+import { BROWSER, CAN_RUN_VISUALS, HAS_FAVICONS, HAS_DEBUGGER, HAS_NATIVE } from './compat.js';
 import { checkForUpdate, installIntoFolder, downloadUpdate, afterUpdate, installMode, UpdateBlocked } from './update.js';
 
 const MODE = document.body.dataset.mode; // 'newtab'
@@ -713,6 +713,7 @@ function toggleClaudeModeMenu(show) {
   const open = show ?? menu.hidden;
   if (open) { closeMenus('ccModeMenu'); renderClaudeModeMenu(); }
   menu.hidden = !open;
+  if (open) fitMenu(menu);
 }
 
 function renderPermMenu() {
@@ -727,6 +728,16 @@ function togglePermMenu(show) {
   const open = show ?? menu.hidden;
   if (open) { closeMenus('permMenu'); renderPermMenu(); }
   menu.hidden = !open;
+  if (open) fitMenu(menu);
+}
+
+// A menu that would run past the window's edge (the model menu in a new chat, on a short window)
+// gets just the room there is, and scrolls.
+function fitMenu(menu) {
+  menu.style.maxHeight = '';
+  const r = menu.getBoundingClientRect();
+  const room = r.top < 8 ? r.bottom - 8 : r.bottom > innerHeight - 8 ? innerHeight - 8 - r.top : 0;
+  if (room) menu.style.maxHeight = `${Math.max(120, room)}px`;
 }
 
 const MENUS = ['modelMenu', 'effortMenu', 'permMenu', 'ccModeMenu'];
@@ -749,6 +760,7 @@ function toggleEffortMenu(show) {
   const open = show ?? menu.hidden;
   if (open) { closeMenus('effortMenu'); renderEffortMenu(); }
   menu.hidden = !open;
+  if (open) fitMenu(menu);
 }
 
 function modelOptions(cfg) {
@@ -765,7 +777,7 @@ function renderModelMenu() {
       const cfg = settings.providers[key];
       const sub = !hasCredentials(cfg) ? 'Not connected' : cfg.model ? '' : 'No model chosen';
       return `<button type="button" class="mm-item ${settings.provider === key ? 'active' : ''}" data-provider="${key}">
-        <span class="mm-text"><span class="mm-name">${p.label} <span class="plan">(${p.plan})</span></span>${sub ? `<span class="mm-sub">${sub}</span>` : ''}</span>
+        <span class="mm-text"><span class="mm-name">${p.label}</span>${sub ? `<span class="mm-sub">${sub}</span>` : ''}</span>
         ${settings.provider === key ? ICONS.check : ''}
       </button>`;
     })
@@ -785,6 +797,7 @@ function toggleModelMenu(show) {
   const open = show ?? menu.hidden;
   if (open) { closeMenus('modelMenu'); renderModelMenu(); }
   menu.hidden = !open;
+  if (open) fitMenu(menu);
 }
 
 // ---------------------------------------------------------------------------
@@ -939,7 +952,6 @@ function updateSendBtn() {
   $('#pauseBtn').innerHTML = run?.paused ? ICONS.play : ICONS.pause;
   $('#pauseBtn').title = run?.paused ? 'Resume' : 'Pause and take over';
 }
-const setRunning = updateSendBtn;
 
 function pauseRun(reason) {
   if (!run || run.paused) return;
@@ -1329,15 +1341,30 @@ function localField(key) {
   const cfg = settings.providers[key];
   const cli = PROVIDERS[key].cli;
   const name = CLI_NAMES[cli];
+  if (!HAS_NATIVE) {
+    return `<div class="cli-setup" data-off><div class="field">
+      <p class="cli-note">${esc(name)} works in Chromium browsers (Chrome, Edge, Brave…), not in ${esc(BROWSER)} yet. Here, use OpenCode Go or ChatGPT.</p>
+    </div></div>`;
+  }
   if (!cfg.connected) {
     // Not connected yet: only the setup steps and Connect. Model, folder and Use come after.
-    // Once the bridge is set up (for any CLI), Rold connects by itself (see autoConnect).
+    // Rold looks for the bridge every few seconds (see watchCliSetup); once it answers, for any
+    // CLI, the command leaves every CLI's tab and the CLIs that are installed connect by themselves.
+    if (settings.bridge && autoBusy.has(key)) {
+      return `<div class="cli-setup" data-off><div class="field">
+        <div class="key-row acct-row"><span class="acct-name">Connecting to ${esc(name)}</span></div>
+      </div></div>`;
+    }
+    const steps = settings.bridge
+      ? `<li>${CLI_SETUP[cli]}</li>
+        <li>Press Connect.</li>`
+      : `<li>${CLI_SETUP[cli]}</li>
+        <li>Run this in a terminal:
+          <div class="set-cmd"><code>${esc(bridgeCmd())}</code><button type="button" class="btn small" data-copycmd>Copy</button></div></li>
+        <li>Rold connects on its own.</li>`;
     return `<div class="cli-setup" data-off><div class="field">
       <ol class="set-steps">
-        <li>${CLI_SETUP[cli]}</li>
-        <li>Run this in a terminal (once for all the CLIs):
-          <div class="set-cmd"><code>${esc(bridgeCmd())}</code><button type="button" class="btn small" data-copycmd>Copy</button></div></li>
-        <li>Rold connects on its own. If it doesn't, press Connect.</li>
+        ${steps}
       </ol>
       <div class="key-row acct-row"><button type="button" class="btn" data-loadmodels>Connect</button></div>
     </div></div>`;
@@ -1372,13 +1399,14 @@ function providerPane(key) {
 
 function openSettings(tab = settings.provider) {
   const m = $('#settingsModal');
+  usedSnap = useSnap(settings.provider);
   m.innerHTML = `<div class="dialog" role="dialog" aria-label="Settings">
     <div class="dlg-head"><h2>Settings</h2><button class="icon-btn" data-close title="Close">${ICONS.x}</button></div>
     <div class="dlg-body">
       <h3>${ICONS.key}Accounts</h3>
       <section class="set-card">
       <div class="tabs">${Object.entries(PROVIDERS)
-        .map(([k, p]) => `<button type="button" class="tab ${k === tab ? 'active' : ''}" data-tab="${k}">${p.label} <span class="plan">(${p.plan})</span>${isConfigured(settings, k) ? `<span class="ok" title="Connected">${ICONS.check}</span>` : ''}</button>`)
+        .map(([k, p]) => `<button type="button" class="tab ${k === tab ? 'active' : ''}" data-tab="${k}">${p.label}${isConfigured(settings, k) ? `<span class="ok" title="Connected">${ICONS.check}</span>` : ''}</button>`)
         .join('')}</div>
       <div class="panes">${Object.keys(PROVIDERS).map(providerPane).join('')}</div>
       </section>
@@ -1603,7 +1631,7 @@ function openShare() {
   m.innerHTML = `<div class="dialog share-dialog" role="dialog" aria-label="Share chat">
     <div class="dlg-head"><h2>Share chat</h2><button class="icon-btn" data-close title="Close">${ICONS.x}</button></div>
     <div class="dlg-body">
-      <p class="share-lede">Save this chat as an HTML file, feel free to share it with anyone.</p>
+      <p class="share-lede">Save this chat as one web page (an HTML file) that anyone can open, even without Rold.</p>
       ${has.steps || has.sources || has.visuals || has.files || has.screenshots ? `<section class="set-card">
         ${has.steps ? `<label class="field row"><span>What the agent did<small data-stephint></small></span>
           <select data-s="steps"><option value="none">Leave out</option><option value="summary" selected>Summary</option><option value="all">Every step</option></select></label>` : ''}
@@ -1701,7 +1729,8 @@ function refreshTabDots() {
     if (on && !dot) t.insertAdjacentHTML('beforeend', `<span class="ok" title="Connected">${ICONS.check}</span>`);
     if (!on && dot) dot.remove();
   });
-  // "Use <provider>" stays greyed out until it has a key (or sign-in) and a chosen model.
+  // "Use <provider>" stays greyed out until it has a key (or sign-in) and a chosen model, and
+  // until something differs from what is in use.
   $$('#settingsModal .pane').forEach((p) => {
     const btn = $('[data-use]', p);
     if (!btn) return;
@@ -1711,11 +1740,19 @@ function refreshTabDots() {
   });
 }
 
+// The account and choices in use: "Use <provider>" stays greyed out until something changes.
+const useSnap = (key) => {
+  const c = settings.providers[key];
+  return JSON.stringify([key, c.model || '', c.folder || '', c.apiKey || '']);
+};
+let usedSnap = '';
+
 // Why a provider can't be used yet ('' when it can).
 function useBlock(key) {
   const cfg = settings.providers[key];
   if (!hasCredentials(cfg)) return PROVIDERS[key].cli ? 'Connect first' : PROVIDERS[key].oauth ? 'Sign in first' : 'Add your API key first';
-  return cfg.model ? '' : 'Choose a model first';
+  if (!cfg.model) return 'Choose a model first';
+  return key === settings.provider && useSnap(key) === usedSnap ? 'Already in use' : '';
 }
 
 async function signIn(pane) {
@@ -1773,6 +1810,7 @@ async function loadModels(key, { quiet = false } = {}) {
   const seq = (loadSeq[key] = (loadSeq[key] || 0) + 1);
   if (!quiet) setStatus('', PROVIDERS[key].cli ? 'Connecting' : 'Loading models');
   let ok = false;
+  const bridgeWas = settings.bridge;
   try {
     const models = await listModels(key, cfg);
     if (seq !== loadSeq[key]) return false; // a newer load (newer key) won
@@ -1781,21 +1819,22 @@ async function loadModels(key, { quiet = false } = {}) {
     setStatus('good', `Connected, ${models.length} models`);
     // First connected account: start using it right away.
     if (!hasCredentials(settings.providers[settings.provider])) settings.provider = key;
+    if (PROVIDERS[key].cli) settings.bridge = true;
     ok = true;
   } catch (err) {
     if (seq !== loadSeq[key]) return false;
-    if (quiet) { quietErr[key] = err.message; return false; }
-    setStatus('bad', err.message);
+    // Any answer but "not set up" / "out of date" means the bridge is there (the CLI may not be).
+    if (PROVIDERS[key].cli) settings.bridge = !BRIDGE_MISSING.test(err.message);
+    if (quiet) quietErr[key] = err.message;
+    else setStatus('bad', err.message);
   }
+  if (quiet && !ok && settings.bridge === bridgeWas) return false;
   await saveSettings(settings);
   const p = pane();
-  // The connection line (Connected / Connect) and the setup help change with the result.
-  if (p && PROVIDERS[key].cli) {
-    const field = $('.cli-setup', p);
-    const tmp = document.createElement('div');
-    tmp.innerHTML = localField(key);
-    field.replaceWith(tmp.firstElementChild);
-  }
+  // The connection line (Connected / Connect) and the setup help change with the result; when
+  // the bridge turns up (or goes), every CLI's tab drops (or shows) the setup command.
+  if (settings.bridge !== bridgeWas) Object.keys(PROVIDERS).forEach((k) => k !== key && redrawCliSetup(k));
+  if (PROVIDERS[key].cli) redrawCliSetup(key);
   if (p) {
     $('[data-f="model"]', p).innerHTML = modelOptions(cfg);
     refreshTabDots();
@@ -1804,16 +1843,30 @@ async function loadModels(key, { quiet = false } = {}) {
   return ok;
 }
 
+// The bridge's answers that mean the setup command still has to run.
+const BRIDGE_MISSING = /isn't set up|out of date/;
+
+// Redraws a CLI tab's connection line (Connected / the setup steps and Connect).
+function redrawCliSetup(key) {
+  const field = PROVIDERS[key].cli && $(`#settingsModal .pane[data-pane="${key}"] .cli-setup`);
+  if (!field) return;
+  const tmp = document.createElement('div');
+  tmp.innerHTML = localField(key);
+  field.replaceWith(tmp.firstElementChild);
+}
+
 // Once Rold's bridge is set up (the command ran once, for any CLI), the CLIs connect by themselves:
-// when Settings opens, and every few seconds while Settings shows a CLI that isn't
-// connected yet (so it connects right after the command runs). Never picks a model.
+// when Settings opens, and every few seconds while Settings is open, for every CLI that isn't
+// connected yet (so all of them connect right after the command runs). Never picks a model.
 const autoBusy = new Set();
 async function autoConnect(keys = Object.keys(PROVIDERS)) {
+  if (!HAS_NATIVE) return;
   const todo = keys.filter((k) => PROVIDERS[k].cli && !settings.providers[k].connected && !autoBusy.has(k));
   if (!todo.length || !(await nativeRuntime())) return;
   await Promise.all(todo.map(async (k) => {
     autoBusy.add(k);
-    try { await loadModels(k, { quiet: true }); } finally { autoBusy.delete(k); }
+    redrawCliSetup(k); // "Connecting" once the bridge is known to be there
+    try { await loadModels(k, { quiet: true }); } finally { autoBusy.delete(k); redrawCliSetup(k); }
   }));
 }
 
@@ -1821,13 +1874,10 @@ let autoTimer = 0;
 function watchCliSetup() {
   clearInterval(autoTimer);
   autoTimer = setInterval(() => {
-    const m = $('#settingsModal');
-    if (m.hidden) return clearInterval(autoTimer);
-    const key = $('#settingsModal .tab.active')?.dataset.tab;
-    if (!key || !PROVIDERS[key].cli || settings.providers[key].connected) return;
-    // Keep trying only while the bridge isn't set up; a CLI that isn't installed waits for Connect.
-    if (quietErr[key] && !/isn't set up/.test(quietErr[key])) return;
-    autoConnect([key]);
+    if ($('#settingsModal').hidden) return clearInterval(autoTimer);
+    // Keep trying while the bridge isn't set up (or one CLI hasn't been tried since it was);
+    // a CLI that isn't installed waits for Connect.
+    autoConnect(Object.keys(PROVIDERS).filter((k) => !quietErr[k] || BRIDGE_MISSING.test(quietErr[k])));
   }, 3000);
 }
 
@@ -2025,10 +2075,7 @@ function bindSettings() {
     const pane = e.target.closest('.pane');
     const copyCmd = e.target.closest('[data-copycmd]');
     if (copyCmd) {
-      const copied = navigator.clipboard.writeText(bridgeCmd());
-      // Copying is the click that lets Rold ask for the permission, so it connects by itself later.
-      chrome.permissions.request({ permissions: ['nativeMessaging'] }).catch(() => false);
-      copied.then(() => {
+      navigator.clipboard.writeText(bridgeCmd()).then(() => {
         copyCmd.textContent = 'Copied';
         setTimeout(() => { copyCmd.textContent = 'Copy'; }, 1500);
       }).catch(() => toast("Couldn't copy. Select the command and copy it."));
@@ -2040,19 +2087,7 @@ function bindSettings() {
       e.target.closest('[data-showkey]').textContent = inp.type === 'password' ? 'Show' : 'Hide';
       return;
     }
-    if (e.target.closest('[data-loadmodels]')) {
-      const key = pane.dataset.pane;
-      if (PROVIDERS[key].cli && !(await nativeRuntime())) {
-        const granted = await chrome.permissions.request({ permissions: ['nativeMessaging'] }).catch(() => false);
-        if (!granted) {
-          const s = $('[data-status]', pane);
-          s.className = 'status bad';
-          s.textContent = `${BROWSER} did not allow Rold to talk to ${CLI_NAMES[PROVIDERS[key].cli]}.`;
-          return;
-        }
-      }
-      return loadModels(key);
-    }
+    if (e.target.closest('[data-loadmodels]')) return loadModels(pane.dataset.pane);
     if (e.target.closest('[data-signin]')) return signIn(pane);
     if (e.target.closest('[data-signout]')) return signOut(pane);
     if (e.target.closest('[data-use]')) {
@@ -2065,6 +2100,8 @@ function bindSettings() {
         return;
       }
       settings.provider = key;
+      usedSnap = useSnap(key);
+      refreshTabDots();
       renderModelPill();
       toast(`Using ${modelName(cfg.model)} on ${PROVIDERS[key].label}`);
       return saveSettings(settings);
@@ -2142,6 +2179,7 @@ function bindSettings() {
     if (mk) {
       const val = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
       settings.memory = { ...settings.memory, [mk]: val };
+      if (mk === 'reads' && !val) clearReads().catch(() => {}); // turned off: forget the pages it kept
       if (mk === 'history' && val) {
         // Browsing history is an optional permission: ask the browser for it now (needs this click).
         chrome.permissions.request({ permissions: ['history'] }).then((granted) => {
@@ -2558,7 +2596,7 @@ async function init() {
     if (hasCredentials(c) && modelsStale(k, c)) loadModels(k);
   }
   if (!Object.keys(PROVIDERS).some((k) => hasCredentials(settings.providers[k]))) {
-    setTimeout(() => openSettings('opencodecli'), 300);
+    setTimeout(() => openSettings(HAS_NATIVE ? 'opencodecli' : 'opencodego'), 300);
   }
   $('#input').focus();
   // After an update: delete leftover update zips, and say once that it worked.

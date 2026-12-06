@@ -4,7 +4,7 @@
 //   --uninstall           remove the bridge
 // Rold's Settings shows the command, with the package attached to its GitHub release and its id. Run again without one, it keeps the ids allowed before.
 // It copies the bridge (host.mjs) to a folder of its own, records where each CLI is installed and
-// registers the bridge with Edge, Chrome, Brave and Chromium.
+// registers the bridge with Edge, Chrome, Brave and Chromium (Vivaldi and Opera read Chrome's).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -113,8 +113,8 @@ function install(extraIds) {
 
   const found = Object.entries(paths).map(([cli, p]) => `  ${CLIS[cli].padEnd(12)}${p}`);
   console.log(found.length
-    ? ['', 'Done. Rold can now use:', ...found, '', "In Rold, open Settings, pick the CLI's tab and press Connect.",
-      'A CLI you install later is found when you press Connect.', ''].join('\n')
+    ? ['', 'Done. Rold can now use:', ...found, '', 'Rold connects to them on its own while its Settings is open.',
+      "A CLI you install later is found when you press Connect in its tab.", ''].join('\n')
     : ['', "Done. No coding agent CLI is installed yet. Install one and sign in once, then press Connect in Rold's Settings:",
       '  Claude Code   https://claude.com/claude-code, then run: claude',
       '  OpenCode      npm i -g opencode-ai, then run: opencode',

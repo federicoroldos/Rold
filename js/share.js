@@ -119,6 +119,8 @@ function assistantHTML(m, o, I, summary) {
 }
 
 // Runs inside the shared page: draws the visuals in sandboxed frames and makes the Copy buttons work.
+// Visuals take the page's colors, so they're drawn again if the reader's light/dark setting changes.
+// Its source goes into the shared file as it is, so it has no comments inside.
 function pageScript() {
   const scheme = matchMedia('(prefers-color-scheme: dark)');
   const themeCSS = () => {
@@ -147,7 +149,6 @@ svg{max-width:100%}
     });
     send();
   }
-  // Visuals take the page's colors, so they're drawn again if the reader's light/dark setting changes.
   const draw = () => {
     const { dark, base } = themeCSS();
     document.querySelectorAll('.visual-host').forEach((host) => {

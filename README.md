@@ -118,7 +118,7 @@ To build both zips from the source, run `store/build.ps1` (they land in `dist/`)
 
 ChatGPT and Codex usage counts toward your plan's Codex limits (or your API bill), and Claude Code usage toward your Claude plan's limits (or your API bill). OpenCode's free models have their own usage limits, and their providers may use what you send to improve them. Under the chat box you switch provider, model and thinking effort.
 
-**Coding agent CLIs: Claude Code, OpenCode CLI, Codex CLI (setup once):** install the CLI and run it once to sign in (`claude`, `opencode` or `codex`). Then copy the command from Settings → the CLI's tab (`npx -y` with the bridge package from Rold's GitHub release, and Rold's id) and run it in a terminal; it finds every CLI you have (Windows, macOS and Linux). Copy asks the browser to let Rold talk to apps on this computer; once the command has run, every CLI connects on its own when Settings opens (Connect is there if it doesn't). Rold sends your messages to the CLI, which works with Rold's browser tools. A CLI you install later is found when you press Connect. With a CLI, a switch under the chat box picks:
+**Coding agent CLIs: Claude Code, OpenCode CLI, Codex CLI (setup once):** install the CLI and run it once to sign in (`claude`, `opencode` or `codex`). Then copy the command from Settings → the CLI's tab (`npx -y` with the bridge package from Rold's GitHub release, and Rold's id) and run it in a terminal; it finds every CLI you have (Windows, macOS and Linux). While Settings is open, Rold notices the command ran within a few seconds: the command leaves every CLI's tab and each installed CLI connects on its own. The CLIs work in Chromium browsers, not in Firefox yet. Rold sends your messages to the CLI, which works with Rold's browser tools. A CLI you install later is found when you press Connect. With a CLI, a switch under the chat box picks:
 - **Default**: the browser and web search only. The CLI runs from an empty folder, and its own file and command tools are off or refused.
 - **Files and terminal**: adds the CLI's tools for files and commands in one folder (Documents\Rold, or the one you set). Every command or file change asks you first, and Read only refuses them all.
 
@@ -170,8 +170,8 @@ A provider can limit, block or suspend accounts that use their plans this way. R
 
 ## Privacy
 
-- Your API keys, ChatGPT sign-in, chats and memories stay in this browser profile. They're never synced or sent anywhere else.
-- Your messages, and the pages the agent reads, go only to the provider you picked. Web searches go to DuckDuckGo or Bing. That includes your company's internal systems.
+- Your API keys, ChatGPT sign-in, chats, facts and the list of pages it read stay in this browser profile. They're never synced or sent anywhere else.
+- Your messages, and the pages the agent reads (your company's internal systems too), go only to the provider you picked. Web searches go to DuckDuckGo or Bing.
 - **Settings → Privacy** lists sites Rold never reads, scans, captures or acts on (your bank, HR, anything you shouldn't share).
 - No analytics, no tracking, no servers of its own.
 
@@ -199,12 +199,13 @@ js/place.js           the user's country from the time zone
 js/skills.js          built-in guides for popular sites
 js/update.js          Settings → Updates: checks GitHub and installs new versions
 js/oauth.js           ChatGPT sign-in
-native/               the bridge to the coding agent CLIs (host.mjs) and its setup (install.mjs), attached to each release as rold-bridge.tgz
 js/compat.js          what differs between Chromium browsers and Firefox
 js/markdown.js        safe markdown renderer
 js/page.js            scripts run inside web pages: element snapshot, clicks, typing, highlights
 js/pdf.js             reads the text of PDFs
+js/timer.js           a worker that keeps short waits on time while Rold's tab is in the background
 lib/pdfjs/            Mozilla's pdf.js, unmodified (Apache 2.0)
+native/               the bridge to the coding agent CLIs (host.mjs) and its setup (install.mjs), attached to each release as rold-bridge.tgz
 store/build.ps1       builds the Chromium and Firefox zips
 tests/e2e/            end-to-end tests: the real extension, a real model, local test pages
 ```

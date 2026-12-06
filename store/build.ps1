@@ -16,7 +16,7 @@ $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
 
 # Only what the extension needs at runtime.
-$items = @('manifest.json', 'background.js', 'newtab.html', 'routine.html', 'visual.html', 'blank.html', 'LICENSE', 'css', 'js', 'icons', 'lib')
+$items = @('manifest.json', 'background.js', 'newtab.html', 'routine.html', 'visual.html', 'LICENSE', 'css', 'js', 'icons', 'lib')
 $allFiles = foreach ($item in $items) {
   $p = Join-Path $root $item
   if (Test-Path $p -PathType Container) { Get-ChildItem $p -Recurse -File } else { Get-Item $p }
@@ -55,10 +55,11 @@ function New-Package($name, $manifest, $skip = @()) {
 New-Package "Rold-$version-chromium.zip" $manifestText
 
 # Firefox: no sandbox pages (visuals are drawn without scripts there), no debugger (no computer
-# use) and no favicon service. Background scripts instead of a service worker.
+# use), no native messaging (the CLI bridge is set up for Chromium browsers only) and no favicon
+# service. Background scripts instead of a service worker.
 $m = $manifestText | ConvertFrom-Json
 foreach ($key in 'minimum_chrome_version', 'sandbox', 'content_security_policy') { $m.PSObject.Properties.Remove($key) }
-$m.permissions = @($m.permissions | Where-Object { $_ -notin 'favicon', 'debugger' })
+$m.permissions = @($m.permissions | Where-Object { $_ -notin 'favicon', 'debugger', 'nativeMessaging' })
 $m.background = [ordered]@{ scripts = @('background.js'); type = 'module' }
 $m | Add-Member -NotePropertyName browser_specific_settings -NotePropertyValue ([ordered]@{
   gecko = [ordered]@{

@@ -59,7 +59,7 @@ The Chrome Web Store and Edge ask for one per permission. Firefox doesn't ask, a
 | `bookmarks` (optional) | Requested only when the user turns on "Search on bookmarks" in Settings, so the assistant can find and add bookmarks when asked. |
 | `sessions` (optional) | Requested only when the user turns on "Find and reopen closed tabs" in Settings, so the assistant can find and reopen a tab the user closed. |
 | `history` (optional) | Requested only when the user turns on "Use browsing history" in Settings, so the assistant can find pages the user visited before. |
-| `nativeMessaging` (optional) | Requested only when the user sets up a coding agent CLI in Settings (OpenCode CLI, Codex or Claude Code). Rold then talks only to its own bridge, `com.rold.claude`, which the user installs on their computer with the command shown in Settings. The bridge starts the CLI the user picked and passes messages between it and Rold. |
+| `nativeMessaging` | Used only for the coding agent CLIs in Settings (OpenCode CLI, Codex or Claude Code), so Rold finds its bridge as soon as the user installs it, with no extra prompt. Rold talks only to its own bridge, `com.rold.claude`, which the user installs on their computer with the command shown in Settings. The bridge starts the CLI the user picked and passes messages between it and Rold. |
 | Host permission `<all_urls>` | The user can ask the agent to read or act on any website they choose. Pages are read only for tasks the user starts, or for routines they created. It also captures the visible area of the tab in front when a page shows something that isn't text (a chart, a scanned PDF) that the assistant needs to see. The user can list sites Rold must never read in Settings > Privacy. |
 
 ### Remote code
@@ -179,7 +179,7 @@ How to test:
 4. Computer use: ask "Open https://excalidraw.com and draw a rectangle." The browser shows its debugging bar while the agent works. The bar goes away when the task ends.
 5. Open any article in another tab, go back to Rold and ask "Summarize the page I was just on".
 
-The debugger permission is used only during a task the user starts (screenshots and mouse/keyboard input), and it can be turned off in Settings → Agent → Computer use. ChatGPT sign-in (Settings → Accounts → ChatGPT) is optional and needs a paid ChatGPT account. The coding agent CLI tabs (OpenCode CLI, Codex, Claude Code) are optional too: they need the CLI installed on the computer plus Rold's bridge, and use the optional nativeMessaging permission only then. No remote code, analytics or developer-side servers.
+The debugger permission is used only during a task the user starts (screenshots and mouse/keyboard input), and it can be turned off in Settings → Agent → Computer use. ChatGPT sign-in (Settings → Accounts → ChatGPT) is optional and needs a paid ChatGPT account. The coding agent CLI tabs (OpenCode CLI, Codex, Claude Code) are optional too: they need the CLI installed on the computer plus Rold's bridge, and the nativeMessaging permission is used only for them. No remote code, analytics or developer-side servers.
 ```
 
 ### Firefox

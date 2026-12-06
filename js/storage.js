@@ -54,6 +54,7 @@ const DEFAULTS = {
     codexcli: { connected: false, model: '', models: [], mode: 'default', folder: '' },
   },
   effortByModel: {},
+  bridge: false, // Rold's CLI bridge answered once: the setup command is no longer shown
   nativeSearch: true,
   computerUse: true, // screenshots + real mouse/keyboard input through the debugger
   permission: 'guard', // 'read' | 'guard' | 'full'
