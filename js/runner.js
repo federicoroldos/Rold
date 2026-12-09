@@ -62,7 +62,9 @@ async function main() {
         am.sources.push({ title: s.title || s.url, url: s.url, ...(s.read ? { read: true } : {}) });
       },
       text(t) { am.text = t; },
-      log(entry) { (am.log ||= []).push(entry); if (am.log.length > 150) am.log.splice(0, am.log.length - 150); },
+      log(entry) { (am.log ||= []).push(entry); if (am.log.length > 150) am.log.splice(0, am.log.length - 150);
+      // Only the last three page texts are kept: older ones are the shortened result.
+      am.log.filter((x) => x.page).slice(0, -3).forEach((x) => delete x.page); },
       todos(list) { am.todos = list; },
       image(img) { am.images = [...(am.images || []), `data:${img.mediaType};base64,${img.data}`].slice(-4); },
       async confirm(desc) {

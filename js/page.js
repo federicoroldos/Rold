@@ -365,6 +365,7 @@ export function snapshotPage(opts) {
   // A popup or ad whose backdrop covers the whole window swallows every click on the page behind it,
   // and its close button is easy to miss in a long list: name it up front.
   let blocker = '';
+  let blockerOpened = false;
   if (!o.selector) {
     const at = (x, y) => { let t = document.elementFromPoint(x, y); while (t && t.shadowRoot) { const n = t.shadowRoot.elementFromPoint(x, y); if (!n || n === t) break; t = n; } return t; };
     const back = at(innerWidth * 0.03, innerHeight / 2);
@@ -378,6 +379,8 @@ export function snapshotPage(opts) {
           if (c) { blocker = `[${idOf(c)}] ${labelOf(c) || 'close button'}`; break; }
         }
         blocker = blocker || 'no close button found: try Escape';
+        // A menu or panel opened on purpose (its button is expanded) covers the page the same way.
+        blockerOpened = [...document.querySelectorAll('[aria-expanded="true"]')].some((e) => e.getClientRects().length && e.getAttribute('role') !== 'combobox');
       }
     }
   }
@@ -414,6 +417,7 @@ export function snapshotPage(opts) {
     changes,
     dialog,
     blocker,
+    blockerOpened,
     dlgN,
     missed,
     omitted,

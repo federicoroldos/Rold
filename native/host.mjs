@@ -18,7 +18,7 @@ import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { findCli } from './find.mjs';
 
-const HOST_VERSION = 2;
+const HOST_VERSION = 3; // 3: Codex runs Rold's tools that are not read-only (it used to refuse them)
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const config = (() => { try { return JSON.parse(fs.readFileSync(path.join(HERE, 'config.json'), 'utf8')); } catch { return {}; } })();
 const MAX_OUT = 900000; // the browser takes messages up to 1 MB from a host
@@ -508,7 +508,10 @@ async function startCodex(msg, { mcp, cwd }) {
       if (m.method === 'item/fileChange/requestApproval') return ask('Edit', { reason: p.reason || '' }, (ok) => ({ decision: ok ? 'accept' : 'decline' }));
       if (m.method === 'execCommandApproval') return ask('Shell', { command: [].concat(p.command || []).join(' ') }, (ok) => ({ decision: ok ? 'approved' : 'denied' }));
       if (m.method === 'applyPatchApproval') return ask('Edit', {}, (ok) => ({ decision: ok ? 'approved' : 'denied' }));
-      if (m.method === 'mcpServer/elicitation/request') return peer.reply(m.id, { action: 'decline' });
+      // Codex asks before each call to a tool not marked read-only (clicks, typing, forms). For
+      // Rold's own tools, Rold already asks the user before anything consequential, so say yes;
+      // other servers' questions are declined.
+      if (m.method === 'mcpServer/elicitation/request') { debug('??', JSON.stringify(p)); return peer.reply(m.id, p.serverName === 'rold' && p._meta?.codex_approval_kind === 'mcp_tool_call' ? { action: 'accept', content: {} } : { action: 'decline' }); }
       peer.fail(m.id, 'Not supported by Rold.');
     },
   };

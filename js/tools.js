@@ -543,6 +543,31 @@ function readPage(maxLen, docArg, selector, start, part) {
     .replace(/\n\n(?=- )/g, '\n') // a list is one line per item, not one per two
     .trim()
     .replace(/\u0001/g, ' ');
+  // Carousels often clone their entire visible card list to create an endless scroll.
+  // Keep the first copy and say that another was omitted; never collapse table rows.
+  // Matching whole consecutive blocks avoids merging different offers with similar titles.
+  {
+    const lines = text.split('\n');
+    const out = [];
+    let checks = 0;
+    for (let i = 0; i < lines.length;) {
+      let repeated = 0;
+      if (lines[i] && checks < 25000) {
+        for (let n = 4; n <= 120 && i + n * 2 <= lines.length && checks < 25000; n++) {
+          checks++;
+          if (lines[i] !== lines[i + n]) continue;
+          const block = lines.slice(i, i + n);
+          if (block.join('\n').length < 120 || block.some((line) => line.includes(' | '))) continue;
+          if (block.every((line, j) => line === lines[i + n + j])) { repeated = n; break; }
+        }
+      }
+      if (repeated) {
+        out.push(...lines.slice(i, i + repeated), '[Repeated block omitted.]');
+        i += repeated * 2;
+      } else out.push(lines[i++]);
+    }
+    text = out.join('\n');
+  }
   const total = text.length;
   // Store and marketplace results (dozens of prices) get twice the room, so one read covers the
   // whole results page instead of cutting it halfway and sending the agent into each listing.
@@ -841,7 +866,9 @@ async function pageView(tabId, opts = {}) {
 
   const head = [];
   if (top.missed) head.push(`Nothing matches the selector ${top.missed}, so this is the whole page.`);
-  if (top.blocker) head.push(`A popup covers the whole page and blocks every click behind it: close it first (${top.blocker}).`);
+  if (top.blocker) head.push(top.blockerOpened
+    ? `A menu or panel that was opened covers the page: use its items, or close it (${top.blocker}) to reach the page behind.`
+    : `A popup covers the whole page and blocks every click behind it: close it first (${top.blocker}).`);
   if (top.dialog) head.push(`A dialog is open ("${top.dialog}"). If it blocks the task, deal with it first (close, accept or fill it).`);
   let body;
   let changed = 0;
@@ -863,12 +890,12 @@ async function pageView(tabId, opts = {}) {
       for (const f of frameAdds) body += `\nIn frame f${f.frameId}:\n${fmtItems(f.result.changes.added, `f${f.frameId}:`)}`;
     }
   } else {
-    body = fmtItems(top.items, '') || '(nothing interactive on this page)';
+    // Dialog controls may live in a frame; show them before a long page can truncate them.
+    const frameText = frames.map((f) => `--- frame f${f.frameId} (${String(f.result.url).slice(0, 100)}) ---\n${fmtItems(f.result.items, `f${f.frameId}:`)}`).join('\n');
+    body = (top.dialog && frameText ? frameText + '\n' : '') + (fmtItems(top.items, '') || '(nothing interactive on this page)');
     if (top.omitted) body += `\n[${top.omitted} offscreen elements not listed. Scroll, or pass a selector to focus on one part.]`;
     if (top.cut) body += `\n[${top.cut} more elements not listed. Pass a selector to focus on one part.]`;
-    for (const f of frames) {
-      body += `\n--- frame f${f.frameId} (${String(f.result.url).slice(0, 100)}) ---\n${fmtItems(f.result.items, `f${f.frameId}:`)}`;
-    }
+    if (!top.dialog && frameText) body += '\n' + frameText;
   }
   if (top.scroll?.max > 0) head.push(`Scroll position ${top.scroll.y}/${top.scroll.max}px.`);
   let text = `${head.length ? head.join(' ') + '\n' : ''}${body}`;
@@ -1287,7 +1314,22 @@ async function nudgeLazy(tabId, ctx) {
       scrollTo(0, y);
       await new Promise((r) => setTimeout(r, 350));
     }
-    await new Promise((r) => setTimeout(r, 1800)); // what scrolling asked for takes a moment to arrive
+    // Wait for lazy content to settle without spending the full timeout on a quiet page.
+    await new Promise((resolve) => {
+      const start = Date.now();
+      let changed = start;
+      const observer = new MutationObserver(() => { changed = Date.now(); });
+      observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+      const check = () => {
+        const now = Date.now();
+        const loading = /\b(?:loading|cargando)\b/i.test((document.body.innerText || '').slice(0, 20000));
+        if (now - start >= 1800 || (!loading && now - changed >= 700)) {
+          observer.disconnect();
+          resolve();
+        } else setTimeout(check, 100);
+      };
+      setTimeout(check, 100);
+    });
     scrollTo(0, 0);
     return document.body.innerText.length > before * 1.1;
   }).catch(() => false);
@@ -2702,7 +2744,11 @@ async function fillField(tabId, ctx, field, value, formLabels = []) {
     const r = await typeOrPickDate(tabId, 0, f.id, v, false, false);
     if (!r?.ok) throw new Error(r?.error || 'failed');
     // A place or search box lists suggestions as you type: take the one that matches.
-    if (f.tag !== 'textarea' && !dates.length && !/^(number|email|tel|date|time|month|week|datetime-local)$/.test(f.type) && /[\p{L}]/u.test(v)) {
+    // Search suggestions can be links that navigate immediately; leave a query in the
+    // box for the requested submit instead of opening a suggestion and then clicking
+    // a different Search button on the destination page.
+    const queryBox = f.type === 'search' && /\b(search|buscar|busca|pesquisar|recherche|suche)\b/i.test(`${field} ${f.name}`);
+    if (!queryBox && f.tag !== 'textarea' && !dates.length && !/^(number|email|tel|date|time|month|week|datetime-local)$/.test(f.type) && /[\p{L}]/u.test(v)) {
       let p = await injectAt(tabId, 0, pickOption, [f.id, v, f.ac ? 2400 : 600, !!f.ac]);
       // Some autocompletes only search prefixes: retry the first city word, but match
       // suggestions against the original request and report the actual selection.

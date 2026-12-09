@@ -19,7 +19,7 @@ const deep = () => new Proxy(function () {}, {
   apply: () => deep(),
 });
 globalThis.chrome = deep();
-const { runAgent, OFFER_FIGURE } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
+const { runAgent, OFFER_FIGURE, execTool, buildHistory } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
 
 const MODELS = {
   anthropic: ['claude-sonnet-5-5', 'messages'],
@@ -58,6 +58,31 @@ const msgs = (b) => b.messages || b.input;
 const hasTool = (b, pred) => (b.tools || []).some(pred);
 let passed = 0;
 const test = async (name, fn) => { await fn(); passed++; console.log('ok -', name); };
+
+await test('repeated observations stop, interactions and transient failures allow retries', async () => {
+  let count = 0;
+  let result = { content: 'Visible page data '.repeat(10) };
+  const read = { name: 'read_tab', kind: 'read', label: () => 'Reading', run: async () => { count++; return { ...result }; } };
+  const click = { name: 'click_element', label: () => 'Click', run: async () => ({ content: 'clicked' }) };
+  const tools = [read, click];
+  const ctx = { gate: async () => {}, skillsSeen: new Set() };
+  const ui = { step: () => 1, updateStep() {}, source() {} };
+  await execTool(tools, 'read_tab', { tab_id: 1 }, ctx, ui);
+  assert.match((await execTool(tools, 'read_tab', { tab_id: 1 }, ctx, ui)).content, /already returned/);
+  assert.equal(count, 1);
+  await execTool(tools, 'click_element', { tab_id: 1 }, ctx, ui);
+  await execTool(tools, 'read_tab', { tab_id: 1 }, ctx, ui);
+  assert.equal(count, 2);
+  const other = { gate: async () => {} };
+  result = { content: 'Temporary failure', isError: true };
+  await execTool(tools, 'read_tab', { tab_id: 1 }, other, ui);
+  await execTool(tools, 'read_tab', { tab_id: 1 }, other, ui);
+  assert.equal(count, 4);
+  result = { content: 'site returned a security check', isError: true };
+  await execTool(tools, 'read_tab', { tab_id: 1 }, other, ui);
+  assert.match((await execTool(tools, 'read_tab', { tab_id: 1 }, other, ui)).content, /Change source/);
+  assert.equal(count, 5);
+});
 
 await test('offer questions include singular and plural plans', async () => {
   assert.ok(OFFER_FIGURE.test('mejor plan de celular prepago en Uruguay'));
@@ -187,6 +212,16 @@ await test('chat: tool round and answer', async () => {
   assert.equal(second[2].role, 'assistant');
   assert.equal(second[3].role, 'tool');
   assert.match(second[3].content, /^\[Rold tool result/);
+});
+
+await test('chat: a memory answer that calls a past event "not yet played" is sent back once', async () => {
+  const year = new Date().getFullYear();
+  const { answer, sent } = await chat('chat', [
+    () => json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Todavía no se jugó.' } }] }),
+    () => json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Ganó X ([fifa.com](https://www.fifa.com/a)).' } }] }),
+  ], { userText: `quién ganó el mundial ${year}` });
+  assert.match(answer, /Ganó X/);
+  assert.match(JSON.stringify(msgs(sent[1])), /not in the future/);
 });
 
 await test('chat: streamed reply with a split tool call', async () => {
@@ -371,6 +406,18 @@ await test('a bridge that stops says so', async () => {
   }, { cli: 'opencode' }), /OpenCode stopped \(code 1\): opencode: not signed in/);
 });
 
+
+await test('the latest turn replays the text of the pages it read, so a follow-up needs no re-read', async () => {
+  const msgs = [
+    { role: 'user', text: 'cuál es el más barato' },
+    { role: 'assistant', text: 'El A.', log: [{ name: 'read_tab', args: '', result: 'short', page: 'OLD PAGE' }] },
+    { role: 'user', text: 'y el segundo?' },
+    { role: 'assistant', text: 'El B.', log: [{ name: 'read_tab', args: '', result: 'short2', page: 'LATEST PAGE' }] },
+  ];
+  const h = buildHistory(msgs);
+  assert.ok(!h[1].text.includes('OLD PAGE'), 'an older turn keeps only the shortened result');
+  assert.ok(h[3].text.includes('LATEST PAGE'), 'the latest turn keeps the page text');
+});
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${passed} passed`);
