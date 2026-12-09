@@ -19,7 +19,7 @@ const deep = () => new Proxy(function () {}, {
   apply: () => deep(),
 });
 globalThis.chrome = deep();
-const { runAgent, OFFER_FIGURE, execTool, buildHistory } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
+const { runAgent, OFFER_FIGURE, wantsPresearch, execTool, buildHistory, warmAgent } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
 
 const MODELS = {
   anthropic: ['claude-sonnet-5-5', 'messages'],
@@ -252,11 +252,13 @@ await test('chat: backend that ignores the stream request', async () => {
 // ---- Coding agent CLIs (Claude Code, OpenCode, Codex through Rold's native host): a scripted
 // host replies with the bridge's messages (text, call, permission, turn_end...).
 const CLI_PROVIDER = { claude: ['claudecli', 'claude-sonnet-5-5', 'low'], opencode: ['opencodecli', 'opencode/deepseek-v4.1-flash-free', ''], codex: ['codexcli', 'gpt-6-luna', 'low'] };
-async function cliChat(host, { cli = 'claude', mode = 'default', permission = 'guard', confirm = async () => false, userText = 'quién ganó el mundial 2022', headless = true } = {}) {
+async function cliChat(host, { cli = 'claude', mode = 'default', permission = 'guard', confirm = async () => false, userText = 'quién ganó el mundial 2022', headless = true, warm = false } = {}) {
   const posted = [];
   const asked = [];
   const base = globalThis.chrome;
+  let connects = 0;
   const connect = () => {
+    connects++;
     const onMsg = [];
     return {
       onMessage: { addListener: (f) => onMsg.push(f) },
@@ -275,9 +277,10 @@ async function cliChat(host, { cli = 'claude', mode = 'default', permission = 'g
       providers: { [key]: { connected: true, model, models: [model], efforts: { [model]: effort ? [effort] : [] }, mode } },
       effortByModel: effort ? { [`${key}:${model}`]: effort } : {},
     };
+    if (warm) { await warmAgent(settings); await new Promise((r) => setTimeout(r, 5)); }
     const answer = await runAgent({ settings, history: [], userText, ui, headless, mode: 'chat' });
     await new Promise((r) => setTimeout(r, 10));
-    return { answer, posted, asked };
+    return { answer, posted, asked, connects };
   } finally {
     globalThis.chrome = base;
   }
@@ -394,6 +397,21 @@ await test('opencode: tools asked for on the last turn come back unrun, and the 
   assert.equal(posted.filter((m) => m.type === 'result' && m.isError && /no time/.test(m.content[0].text)).length, 1);
 });
 
+await test('codex: a connection warmed while the user types is the one the task uses', async () => {
+  const { answer, posted, connects } = await cliChat((m, emit) => {
+    if (m.type === 'user') said(LINKED).forEach(emit);
+  }, { cli: 'codex', warm: true });
+  assert.match(answer, /Argentina/);
+  assert.equal(connects, 1, 'one bridge connection, not a second one for the task');
+  assert.deepEqual(posted.map((m) => m.type).slice(0, 3), ['warm', 'start', 'user']);
+  assert.equal(posted[0].model, CLI_PROVIDER.codex[1]);
+});
+
+await test('warming only happens for Codex', async () => {
+  const { posted } = await cliChat((m, emit) => { if (m.type === 'user') said(LINKED).forEach(emit); }, { cli: 'claude', warm: true });
+  assert.ok(!posted.some((m) => m.type === 'warm'));
+});
+
 await test("the bridge's first version asks to run the installer again", async () => {
   await assert.rejects(cliChat((m, emit) => {
     if (m.type === 'user') emit({ type: 'event', ev: { type: 'system', subtype: 'init' } });
@@ -417,6 +435,16 @@ await test('the latest turn replays the text of the pages it read, so a follow-u
   const h = buildHistory(msgs);
   assert.ok(!h[1].text.includes('OLD PAGE'), 'an older turn keeps only the shortened result');
   assert.ok(h[3].text.includes('LATEST PAGE'), 'the latest turn keeps the page text');
+});
+
+await test('questions that need the web start with the search run; chit-chat, page tasks and actions do not', async () => {
+  for (const q of ['dólar hoy BROU', 'cuánto sale un iphone 16', 's25 fe vs pixel 10a', 'quien gano el mundial 2026', 'noticias de hoy uruguay', 'pizzería cerca para cenar']) {
+    assert.ok(wantsPresearch(q), q);
+  }
+  for (const q of ['hola como andas', 'resumí esta página', 'abrí wikipedia.org y buscá Uruguay', 'cuánto es 15% de 200', 'ayudame a escribir un mail',
+    'barco de Montevideo a Buenos Aires el 20 de diciembre, horarios y precio', 'flight prices Madrid to Rome Dec 3', 'precio hotel en Salto 12/1']) {
+    assert.ok(!wantsPresearch(q), q);
+  }
 });
 
 fs.rmSync(tmp, { recursive: true, force: true });

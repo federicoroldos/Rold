@@ -7,7 +7,7 @@
 //   - The agent's own tools (files, commands) ask Rold first, and Rold asks the user.
 // Each agent speaks its own protocol; this bridge gives Rold the same messages for all of them:
 //   to Rold:   hello, ready, text, native, native_done, call, permission, turn_end, error, exit
-//   from Rold: hello, start, user, result, permission, stop
+//   from Rold: hello, warm, start, user, result, permission, stop
 // Messages with Rold use the native messaging format: 4-byte length, then JSON.
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -18,7 +18,7 @@ import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { findCli } from './find.mjs';
 
-const HOST_VERSION = 3; // 3: Codex runs Rold's tools that are not read-only (it used to refuse them)
+const HOST_VERSION = 4; // 4: Codex can be started ahead (warm). 3: Codex runs Rold's tools that are not read-only
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const config = (() => { try { return JSON.parse(fs.readFileSync(path.join(HERE, 'config.json'), 'utf8')); } catch { return {}; } })();
 const MAX_OUT = 900000; // the browser takes messages up to 1 MB from a host
@@ -112,10 +112,13 @@ let promptFile = '';
 const calls = new Map(); // MCP call id -> pending MCP response
 const early = new Map(); // results that came before the agent's call reached this server
 let errText = '';
+const emptyDir = () => path.join(os.tmpdir(), 'rold-agent-empty');
 
 function shutdown() {
-  try { agent?.child.kill(); } catch {}
-  if (IS_WIN && agent?.child.pid) try { execFile('taskkill', ['/pid', String(agent.child.pid), '/t', '/f'], () => {}); } catch {}
+  for (const c of [agent?.child, warm?.child]) {
+    try { c?.kill(); } catch {}
+    if (IS_WIN && c?.pid) try { execFile('taskkill', ['/pid', String(c.pid), '/t', '/f'], () => {}); } catch {}
+  }
   try { server?.close(); } catch {}
   if (promptFile) try { fs.unlinkSync(promptFile); } catch {}
   setTimeout(() => process.exit(0), 300);
@@ -126,6 +129,7 @@ function shutdown() {
 let starting = null;
 async function handle(msg) {
   if (msg.type === 'hello') return hello(msg.cli || 'claude');
+  if (msg.type === 'warm') return warmUp(msg);
   if (msg.type === 'start') {
     starting = start(msg);
     try { return await starting; } finally { starting = null; }
@@ -233,7 +237,7 @@ async function start(msg) {
   fs.writeFileSync(promptFile, msg.system || '', 'utf8');
   // Default mode: Rold's browser tools only, from an empty folder. Files and terminal: the agent's
   // own tools in the folder the user chose; anything that changes files or runs a command asks first.
-  const cwd = msg.files ? (msg.folder || path.join(os.homedir(), 'Documents', 'Rold')) : path.join(os.tmpdir(), 'rold-agent-empty');
+  const cwd = msg.files ? (msg.folder || path.join(os.homedir(), 'Documents', 'Rold')) : emptyDir();
   fs.mkdirSync(cwd, { recursive: true });
   const make = { claude: startClaude, opencode: startOpenCode, codex: startCodex }[cli];
   if (!make) throw new Error(`Unknown agent "${cli}".`);
@@ -449,12 +453,57 @@ async function startOpenCode(msg, { mcp, cwd }) {
 }
 
 // ---- Codex: codex app-server (JSON-RPC, one message per line) ----
+// `handlers` can be replaced later (a process started ahead gets its owner when the task starts).
 async function codexPeer(cwd, handlers = { onNotify() {}, onRequest() {} }) {
   const child = run('codex', ['app-server'], { cwd, env: agentEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
-  const peer = rpcPeer(child, { ...handlers, jsonrpc: false });
+  const peer = rpcPeer(child, { onNotify: (m) => handlers.onNotify(m), onRequest: (m) => handlers.onRequest(m), jsonrpc: false });
   await peer.request('initialize', { clientInfo: { name: 'rold', title: 'Rold', version: String(HOST_VERSION) }, capabilities: null });
   peer.notify('initialized');
   return { child, peer };
+}
+
+// Codex needs about a second and a half before its first thread can answer: it starts the app
+// server, then sets up its first thread (a connection to the model, tools, plugins). Rold's
+// composer sends `warm` when the user starts typing, so that happens while they write: the
+// process is started and one throwaway thread (no tools of Rold's) is opened and left idle. The
+// task's own thread then starts on this process and pays only for what is new to it.
+let warm = null; // { child, peer, handlers, ready }
+// The settings both kinds of thread share. Default mode: none of Codex's own tools for commands,
+// browsers or apps. The user's own MCP servers, Codex's memories and its web search (Rold has its
+// own) stay off. `rold` adds Rold's tool server.
+function codexConfig(files, rold) {
+  const off = files ? {} : { shell_tool: false, unified_exec: false, browser_use: false, browser_use_external: false, computer_use: false, apps: false };
+  return {
+    mcp_servers: { ...Object.fromEntries(codexMcpNames().map((n) => [n, { enabled: false }])), ...(rold ? { rold } : {}) },
+    features: { ...off, memories: false }, web_search: 'disabled',
+  };
+}
+function warmUp(msg) {
+  if (warm || agent || starting || (msg.cli || 'codex') !== 'codex' || !msg.model) return;
+  const w = { handlers: { onNotify() {}, onRequest(m) { w.peer?.fail(m.id, 'Not supported by Rold.'); } } };
+  warm = w;
+  w.ready = (async () => {
+    const cwd = emptyDir();
+    fs.mkdirSync(cwd, { recursive: true });
+    const { child, peer } = await codexPeer(cwd, w.handlers);
+    Object.assign(w, { child, peer });
+    child.on('exit', () => { if (warm === w) warm = null; });
+    await peer.request('thread/start', { model: msg.model, cwd, ephemeral: true, approvalPolicy: 'untrusted', sandbox: 'read-only', developerInstructions: '', config: codexConfig(false) });
+  })();
+  w.ready.catch(() => { if (warm === w) warm = null; try { w.child?.kill(); } catch {} });
+}
+// The process started ahead if there is one that works, else a new one.
+async function takeCodex(cwd, handlers) {
+  const w = warm;
+  warm = null;
+  if (w) {
+    try {
+      await w.ready;
+      if (w.child.exitCode === null && !w.child.killed) { Object.assign(w.handlers, handlers); return { child: w.child, peer: w.peer }; }
+    } catch {}
+    try { w.child?.kill(); } catch {}
+  }
+  return codexPeer(cwd, handlers);
 }
 
 async function codexModels() {
@@ -484,6 +533,7 @@ async function startCodex(msg, { mcp, cwd }) {
   const handlers = {
     onNotify(m) {
       const p = m.params || {};
+      if (p.threadId && thread && p.threadId !== thread) return; // the throwaway thread of a process started ahead
       if (m.method === 'item/agentMessage/delta') send({ type: 'text', delta: p.delta || '' });
       else if (m.method === 'item/started' && ITEM[p.item?.type]) {
         const n = ITEM[p.item.type](p.item);
@@ -515,18 +565,13 @@ async function startCodex(msg, { mcp, cwd }) {
       peer.fail(m.id, 'Not supported by Rold.');
     },
   };
-  const { child, peer } = await codexPeer(cwd, handlers);
-  // Default mode: none of Codex's own tools for commands, browsers or apps, and a read-only sandbox.
-  const off = msg.files ? {} : { shell_tool: false, unified_exec: false, browser_use: false, browser_use_external: false, computer_use: false, apps: false };
+  const { child, peer } = await takeCodex(cwd, handlers);
+  // Default mode: a read-only sandbox.
   const t = await peer.request('thread/start', {
     model: msg.model, cwd, ephemeral: true,
     approvalPolicy: 'untrusted', sandbox: msg.files ? 'workspace-write' : 'read-only',
     developerInstructions: msg.system || '',
-    // The user's own MCP servers, Codex's memories and its web search (Rold has its own) stay off.
-    config: {
-      mcp_servers: { ...Object.fromEntries(codexMcpNames().map((n) => [n, { enabled: false }])), rold: { url: mcp.url, http_headers: { Authorization: `Bearer ${mcp.token}` } } },
-      features: { ...off, memories: false }, web_search: 'disabled',
-    },
+    config: codexConfig(msg.files, { url: mcp.url, http_headers: { Authorization: `Bearer ${mcp.token}` } }),
   });
   thread = t?.thread?.id;
   send({ type: 'ready' });

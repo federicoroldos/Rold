@@ -102,8 +102,8 @@ async function openAgentTab(url, ctx, active = false, remember = true) {
 
 // Native dialogs and new windows around one of the agent's own actions (see armDialogs in page.js).
 const DIALOG = {
-  dialog: { type: 'string', enum: ['accept', 'dismiss'], description: 'How to answer an alert/confirm/prompt the page opens because of this action. Default: dismiss (Cancel), or OK after a click the user approved. accept answers OK and counts as consequential.' },
-  dialog_text: { type: 'string', description: 'Answer to type into a prompt dialog this action opens (optional).' },
+  dialog: { type: 'string', enum: ['accept', 'dismiss'], description: 'Answer to an alert/confirm/prompt this action opens: dismiss (default; OK after a click the user approved) or accept (counts as consequential).' },
+  dialog_text: { type: 'string', description: 'Text to type into a prompt dialog (optional).' },
 };
 const dialogPlan = (a, approvedCrucial) => ({ accept: a.dialog === 'accept' || (a.dialog !== 'dismiss' && approvedCrucial), text: a.dialog_text ?? null });
 const tabIds = async () => new Set((await chrome.tabs.query({})).map((t) => t.id));
@@ -180,7 +180,7 @@ async function approve(ctx, text, crucial) {
 
 const CONSEQUENTIAL = {
   type: 'boolean',
-  description: 'true if it sends, posts, pays, buys, books, deletes, submits or changes settings. Not for adding to a cart, filtering, searching or moving to the next step.',
+  description: 'true if it sends, posts, pays, buys, books, deletes, submits or changes settings; not for cart adds, filters, searches or next steps.',
 };
 
 // ---------------------------------------------------------------------------
@@ -850,7 +850,7 @@ async function pageView(tabId, opts = {}) {
   await guardTab(tabId);
   let results;
   try {
-    results = await chrome.scripting.executeScript({ target: { tabId, allFrames: !opts.selector }, func: snapshotPage, args: [opts] });
+    results = await chrome.scripting.executeScript({ target: { tabId, allFrames: !opts.selector }, injectImmediately: true, func: snapshotPage, args: [opts] });
   } catch (e) {
     throw new Error(`Can't access this tab (${e.message}). Browser-internal pages and the add-ons store are off limits.`);
   }
@@ -1043,7 +1043,7 @@ async function targetTab(tabId) {
 async function inject(tabId, func, args = []) {
   await guardTab(tabId);
   try {
-    const [res] = await withTimeout(chrome.scripting.executeScript({ target: { tabId }, func, args }), 45000, FROZEN);
+    const [res] = await withTimeout(chrome.scripting.executeScript({ target: { tabId }, injectImmediately: true, func, args }), 45000, FROZEN);
     return res ? res.result : undefined;
   } catch (e) {
     if (e.message === FROZEN) throw new Error(FROZEN + (await unfreeze(tabId)));
@@ -1078,6 +1078,7 @@ async function waitForText(tabId, ctx, timeout = 20000, needPrices = false) {
     try {
       const [r] = await withTimeout(chrome.scripting.executeScript({
         target: { tabId },
+        injectImmediately: true,
         func: pageProgress,
         args: [store ? { empty: STORE_EMPTY.source, price: STORE_PRICE.source } : null],
       }), 2000, 'probe');
@@ -1092,7 +1093,8 @@ async function waitForText(tabId, ctx, timeout = 20000, needPrices = false) {
     const n = p ? p.n : -1;
     const done = t.status === 'complete';
     // Scripts still fetching data (scoreboards, social feeds) add requests before their text shows.
-    const busy = p && lastRes >= 0 && p.res > lastRes;
+    // Ads and images may keep arriving after the text is ready.
+    const busy = n < 3000 && Date.now() - start < 4500 && p && lastRes >= 0 && p.res > lastRes;
     if (p) lastRes = p.res;
     if (n >= 0 && Math.abs(n - last) <= n * 0.02 && !busy) steady++;
     else steady = 0;
@@ -1290,9 +1292,36 @@ function keepRead(key, r) {
   while (READ_CACHE.size > 40) READ_CACHE.delete(READ_CACHE.keys().next().value);
   return r;
 }
+// While the model decides what to read next, the top search results are already being fetched
+// (plain fetch only, never a tab), so its read_url of one of them comes back at once.
+// True when the page was read ahead and is ready to hand over.
+export function readAheadReady(url, ctx) {
+  try { return READ_CACHE.has(`${ctx.chatId || ''} ${normalizeUrl(url)} `); } catch { return false; }
+}
+export function prefetchReads(sources, ctx) {
+  if (!sources?.length || ctx.noTab) return;
+  const read = TOOLS.find((t) => t.name === 'read_url');
+  const map = (ctx.prefetch ||= new Map());
+  const hosts = new Set();
+  let started = 0;
+  for (const s of sources) {
+    if (started >= 4) break;
+    let url;
+    try { url = normalizeUrl(s.url); const u = new URL(url); if (!/^https?:$/.test(u.protocol) || hosts.has(u.hostname)) continue; hosts.add(u.hostname); } catch { continue; }
+    if (isBlockedUrl(url) || wantsTab(url) || isPdfUrl(url)) continue;
+    const key = `${ctx.chatId || ''} ${url} `;
+    if (map.has(key) || READ_CACHE.has(key)) continue;
+    started++;
+    const own = { ...ctx, noTab: true, readBarriers: new Map(ctx.readBarriers || []) };
+    const job = read.run({ url }, own).then(() => { const e = READ_CACHE.get(key); if (e) e.ahead = true; }).catch(() => {}).finally(() => { map.delete(key); });
+    map.set(key, job);
+  }
+}
 function cachedRead(key) {
   const e = READ_CACHE.get(key);
   if (!e || Date.now() - e.at > READ_TTL) { READ_CACHE.delete(key); return null; }
+  // A page read ahead of the model's request is simply the read, not "read earlier".
+  if (e.ahead) { e.ahead = false; return { ...e.r, detail: 'Read ahead' }; }
   const min = Math.round((Date.now() - e.at) / 60000);
   return {
     ...e.r,
@@ -2167,7 +2196,7 @@ async function inFrames(tabId, func, args) {
   await guardTab(tabId);
   let results;
   try {
-    results = await withTimeout(chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func, args }), 15000, 'frames');
+    results = await withTimeout(chrome.scripting.executeScript({ target: { tabId, allFrames: true }, injectImmediately: true, func, args }), 15000, 'frames');
   } catch {
     return [];
   }
@@ -3062,6 +3091,8 @@ export const TOOLS = [
       // forgot it read it) comes from memory for a few minutes instead of loading it again.
       const key = `${ctx.chatId || ''} ${url} ${pages || ''}`;
       if (!isBlockedUrl(url)) {
+        const ahead = !ctx.noTab && ctx.prefetch?.get(key);
+        if (ahead) await ahead;
         const hit = cachedRead(key);
         if (hit) return hit;
       }
@@ -3150,7 +3181,8 @@ export const TOOLS = [
       // A few hundred characters out of a big scripted page (a sports site's fixtures, a dashboard,
       // a comparison tool or spec sheet drawn from its data) are its menus and footer: a tab shows
       // the real content.
-      if (!empty && (!page || emptyShell || (scripted && (page.text.length < 400 || (bulky && page.text.length < 2500))) || shell || (ctx.computer && needsScreenshot(page)))) {
+      if (ctx.noTab && (!page || emptyShell || shell || !page.text)) return { content: 'Not read ahead.', isError: true };
+      if (!empty && !ctx.noTab && (!page || emptyShell || (scripted && (page.text.length < 400 || (bulky && page.text.length < 2500))) || shell || (ctx.computer && needsScreenshot(page)))) {
         try {
           const viaTab = await readViaTab(url, ctx, shell, part);
           if (viaTab?.barrier) {
@@ -3193,7 +3225,7 @@ export const TOOLS = [
       }
       // A store shell has no prices and should stay out of the read cache.
       const thin = TAB_FIRST.test(hostOf(url)) && !page.listings && !PRICE_RE.test(page.text);
-      noteRead(ctx, { url: page.url || url, title: page.title, text: page.text });
+      if (!ctx.noTab) noteRead(ctx, { url: page.url || url, title: page.title, text: page.text });
       const result = {
         content: `Title: ${page.title}\nURL: ${page.url || url}\n\n${page.text}${page.tabId != null ? screenshotNote(page.tabId) : thin ? '\n\n[This read contains no listings or prices. Use another source for those details.]' : ''}`,
         sources: [{ title: page.title || host(url), url: page.url || url }],
@@ -3219,6 +3251,12 @@ export const TOOLS = [
       }
       const read = TOOLS.find((t) => t.name === 'read_url');
       const addresses = [...new Set(urls.map((url) => url.trim()))];
+      // Once two useful sources are in (or every page of a pair), the rest get a short grace period:
+      // one fast page alone may be the stale one, so it never cuts the batch by itself.
+      const pending = new Set();
+      let graceTimer;
+      let good = 0;
+      const enough = Math.min(2, addresses.length);
       const results = await Promise.all(addresses.map(async (url) => {
         // A slow page should not hold every other result in a batch hostage. Abort its own
         // read so a tab opened for it is closed, without cancelling the other reads.
@@ -3226,22 +3264,33 @@ export const TOOLS = [
         const stop = () => ctl.abort();
         if (ctx.signal?.aborted) stop();
         ctx.signal?.addEventListener('abort', stop, { once: true });
-        let timer;
+        let timer, finishEarly;
+        const early = new Promise((resolve) => { finishEarly = () => {
+          resolve({ content: `Could not read ${url} before returning the other pages; its contents are unconfirmed. Read it separately if needed.`, isError: true });
+          ctl.abort();
+        }; });
+        pending.add(finishEarly);
         const limit = ctx.deadline ? Math.max(1, Math.min(12000, ctx.deadline - Date.now() - 500)) : 12000;
         const timeout = new Promise((resolve) => { timer = setTimeout(() => {
           ctl.abort();
           resolve({ content: `Could not read ${url} in time; its contents are unconfirmed.`, isError: true });
         }, limit); });
         try {
-          return await Promise.race([read.run({ url }, { ...ctx, signal: ctl.signal }), timeout]);
+          const result = await Promise.race([read.run({ url }, { ...ctx, signal: ctl.signal }), timeout, early]);
+          if (result.sources?.length && !result.thin && ++good >= enough && !graceTimer) {
+            graceTimer = setTimeout(() => { for (const finish of pending) finish(); }, 4000);
+          }
+          return result;
         } catch (e) {
           if (ctx.signal?.aborted) throw e;
           return { content: `Could not read ${url}: ${e.message}`, isError: true };
         } finally {
           clearTimeout(timer);
+          pending.delete(finishEarly);
           ctx.signal?.removeEventListener('abort', stop);
         }
       }));
+      clearTimeout(graceTimer);
       const count = results.filter((r) => r.sources?.length && !r.thin).length;
       const images = [];
       const sections = results.map((r, i) => {

@@ -3,7 +3,7 @@ import {
   getMemories, saveMemories, getRoutines, saveRoutine, deleteRoutine, clearReads,
 } from './storage.js';
 import { renderMarkdown, esc } from './markdown.js';
-import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, CLI_NAMES, bridgeCmd, nativeRuntime, modelName } from './agent.js';
+import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, CLI_NAMES, bridgeCmd, nativeRuntime, modelName, warmAgent } from './agent.js';
 import { clearPoint, setBlockedSites } from './tools.js';
 import { connectChatGPT } from './oauth.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
@@ -2219,7 +2219,8 @@ function bind() {
   $('#topTitle').addEventListener('click', editTitle);
   bindShare();
   const input = $('#input');
-  input.addEventListener('input', () => { autosize(); updateSendBtn(); });
+  // Codex gets going while the user types (it needs a moment before its first answer).
+  input.addEventListener('input', () => { autosize(); updateSendBtn(); if (inputMode === 'chat' && !controller && input.value.trim()) warmAgent(settings); });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing && !chat?.messages?.length) {
       e.preventDefault();
