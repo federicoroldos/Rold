@@ -19,7 +19,7 @@ const deep = () => new Proxy(function () {}, {
   apply: () => deep(),
 });
 globalThis.chrome = deep();
-const { runAgent, OFFER_FIGURE, RESEARCH, NO_OPEN, wantsPresearch, execTool, buildHistory, warmAgent } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
+const { runAgent, OFFER_FIGURE, RESEARCH, NO_OPEN, productPage, wantsPresearch, execTool, buildHistory, warmAgent } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
 
 const MODELS = {
   anthropic: ['claude-sonnet-5-5', 'messages'],
@@ -99,7 +99,8 @@ await test('anthropic: tool round, source check, answer', async () => {
     () => json({ content: [{ type: 'text', text: 'Argentina ([fifa.com](https://www.fifa.com/a)).' }], stop_reason: 'end_turn' }),
   ]);
   assert.match(answer, /Argentina/);
-  assert.ok(hasTool(sent[0], (t) => t.type === 'web_search_20250305'), 'built-in search offered');
+  assert.ok(!hasTool(sent[0], (t) => String(t.type).startsWith('web_search')), 'no built-in search: Rold searches with Exa');
+  assert.ok(hasTool(sent[0], (t) => t.name === 'web_search' && t.input_schema), "Rold's search offered");
   const third = msgs(sent[2]);
   assert.equal(third[1].content[1].type, 'tool_use');
   assert.equal(third[2].content[0].type, 'tool_result');
@@ -118,16 +119,6 @@ await test('anthropic: search citations become links', async () => {
     ], stop_reason: 'end_turn' }),
   ]);
   assert.match(answer, /Argentina won \(\[fifa\.com\]\(https:\/\/www\.fifa\.com\/a\)\)\./);
-});
-
-await test('anthropic: refused built-in search falls back to Rold search', async () => {
-  const { answer, sent } = await chat('anthropic', [
-    () => json({ type: 'error', error: { type: 'invalid_request_error', message: 'tools.0: web_search_20250305 is not supported for this model' } }, 400),
-    () => json({ content: [{ type: 'text', text: 'Argentina ([fifa.com](https://www.fifa.com/a)).' }], stop_reason: 'end_turn' }),
-  ]);
-  assert.match(answer, /Argentina/);
-  assert.ok(!hasTool(sent[1], (t) => String(t.type).startsWith('web_search')), 'built-in search removed');
-  assert.ok(hasTool(sent[1], (t) => t.name === 'web_search' && t.input_schema), 'Rold search added');
 });
 
 await test('anthropic: streamed reply with a tool call', async () => {
@@ -166,10 +157,10 @@ await test('responses: tool round, source check, answer', async () => {
     () => json({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'Argentina ([fifa.com](https://www.fifa.com/a)).' }] }] }),
   ]);
   assert.match(answer, /Argentina/);
-  assert.ok(hasTool(sent[0], (t) => t.type === 'web_search'), 'built-in search offered outside ChatGPT sign-in');
+  assert.ok(!hasTool(sent[0], (t) => t.type === 'web_search'), 'no built-in search: Rold searches with Exa');
+  assert.ok(hasTool(sent[0], (t) => t.type === 'function' && t.name === 'web_search'), "Rold's search offered");
   const third = msgs(sent[2]);
   assert.ok(third.some((i) => i.type === 'function_call_output' && /^\[Rold tool result/.test(i.output)));
-  assert.ok(third.some((i) => i.type === 'web_search_call'), 'search kept for a backend that accepts it');
   assert.ok(!third.some((i) => i.type === 'message'), 'draft text hidden');
 });
 
@@ -178,15 +169,6 @@ await test('citation marker cleanup preserves line breaks', async () => {
     () => json({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'First row\nciteturn0search0Second row ([source](https://example.com))' }] }] }),
   ]);
   assert.match(answer, /First row\nSecond row/);
-});
-
-await test('responses: refused built-in search falls back to Rold search', async () => {
-  const { sent } = await chat('responses', [
-    () => json({ error: { message: "Unsupported tool type: 'web_search'" } }, 400),
-    () => json({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'Argentina ([fifa.com](https://www.fifa.com/a)).' }] }] }),
-  ]);
-  assert.ok(!hasTool(sent[1], (t) => t.type === 'web_search'));
-  assert.ok(hasTool(sent[1], (t) => t.type === 'function' && t.name === 'web_search'));
 });
 
 await test('responses: streamed answer', async () => {
@@ -489,19 +471,23 @@ await test('"the best X under Y" is research; a question about what is near gets
     assert.equal(nearHere(q, uy), q);
 });
 
-await test('"don\'t open the listings": page reads are refused unless the user gave the address', async () => {
-  let reads = 0;
-  const read = { name: 'read_url', kind: 'read', label: () => 'Reading', run: async () => { reads++; return { content: 'page '.repeat(50) }; } };
-  const ctx = { gate: async () => {}, noOpen: true, userText: 'mira https://exm.com.uy/notebooks y no abras cada publicacion' };
+await test('"don\'t open the listings": product pages are refused, store list pages and the user\'s own address are read', async () => {
+  for (const u of ['https://articulo.mercadolibre.com.uy/MLU-696624288-notebook-lenovo-thinkpad-14-core-i7-32gb-_JM', 'https://www.mercadolibre.com.uy/notebook-acer-aspire-lite-ryzen-7-32gb-2tb-ssd-156-fhd/up/MLUU3548992748',
+    'https://loi.com.uy/notebooks-y-accesorios/notebooks/clasicas/notebook-chuwi-corebook-x-core-i9-32gb-1tb', 'https://exm.com.uy/producto/noteboo-lenovo-ryzen-ai-7-445/', 'https://www.amazon.com/dp/B0CX123', 'https://www.tiendainglesa.com.uy/supermercado/refrigerador-samsung-300-l.producto?1600153='])
+    assert.ok(productPage(u), u);
+  for (const u of ['https://listado.mercadolibre.com.uy/notebook-32gb-ram', 'https://www.wavecomp.net/categoria/computacion-y-hardware/notebooks', 'https://www.geant.com.uy/products/category/heladeras/221312',
+    'https://loi.com.uy/notebooks-y-accesorios/notebooks/clasicas', 'https://www.zonatecno.com.uy/busqueda?q=32gb', 'https://www.pcstore.com.uy/'])
+    assert.ok(!productPage(u), u);
+  let read = [];
+  const tool = { name: 'read_urls', kind: 'read', label: () => 'Reading', run: async ({ urls }) => { read = urls; return { content: 'pages '.repeat(50) }; } };
   const ui = { step: () => 1, updateStep() {}, source() {} };
-  const r = await execTool([read], 'read_url', { url: 'https://pcstore.com.uy/x' }, ctx, ui);
-  assert.equal(r.isError, true);
-  assert.match(r.content, /not to open/);
-  assert.equal(reads, 0);
-  await execTool([read], 'read_url', { url: 'https://exm.com.uy/notebooks' }, ctx, ui);
-  assert.equal(reads, 1, "the user's own address is read");
+  const ctx = { gate: async () => {}, noOpen: 'listings', userText: 'mira https://exm.com.uy/producto/x-y-z y no abras cada publicacion' };
+  const r = await execTool([tool], 'read_urls', { urls: ['https://www.wavecomp.net/categoria/notebooks', 'https://articulo.mercadolibre.com.uy/MLU-696624288-x-_JM', 'https://exm.com.uy/producto/x-y-z'] }, ctx, ui);
+  assert.deepEqual(read, ['https://www.wavecomp.net/categoria/notebooks', 'https://exm.com.uy/producto/x-y-z']);
+  assert.match(r.content, /Not read[\s\S]*MLU-696624288/);
+  const all = await execTool([tool], 'read_urls', { urls: ['https://www.wavecomp.net/categoria/notebooks'] }, { gate: async () => {}, noOpen: 'all', userText: 'no abras las paginas' }, ui);
+  assert.equal(all.isError, true, '"don\'t open the pages" reads nothing');
 });
-
 await test('a page shown one day at a time (Hoy / Mañana tabs) is marked, so another day gets picked on the page', async () => {
   const { dayTabs } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);
   assert.ok(dayTabs('## Arribos y Partidas\nlun, 21 dic\nHoy\nmar, 22 dic\nMañana\nmié, 23 dic\nPasado mañana\n| Colonia | 11:20 |'));

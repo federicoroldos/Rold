@@ -468,6 +468,7 @@ select option { background: var(--raised); color: var(--text); }
 .field.row { flex-direction: row; align-items: center; justify-content: space-between; gap: 16px; margin: 0; padding: 9px 0; }
 .field.row > span { flex: 1; min-width: 0; color: var(--text); font-size: 14px; }
 .field.row select { width: auto; min-width: 160px; text-align: left; }
+.field.row > .row-input { flex: none; width: 200px; }
 .key-row { display: flex; gap: 8px; align-items: center; }
 .key-row input, .key-row select { flex: 1; min-width: 0; }
 .pane-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 4px; }

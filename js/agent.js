@@ -713,6 +713,23 @@ const DEEP = /\b(?:a fondo|in depth|in-depth|detailed|thorough|comprehensive|det
 export const RESEARCH = /\b(?:research\w*|investig\w*|relevamiento|survey|(?:pretty |bien |muy )?complet[eoa]s?|every (?:\w+ )?(?:store|shop|site|website|option|listing|seller)s?|check every|all (?:the )?(?:stores|shops|sites|websites|options|listings|sellers)|tod[oa]s (?:las |los )?(?:tiendas|sitios|webs|paginas|opciones|publicaciones|vendedores)|cada (?:tienda|sitio|web|pagina)|as many as|todo lo que (?:encuentres|puedas)|lo mas (?:que|posible))\b|\b(?:(?:the )?best\b[^.?\n]{0,60}?\b(?:under|below|for less than|up to)\s*(?:US\$|u\$s|usd|\$|€|£)?\s*\d|mejor(?:es)?\b[^.?\n]{0,60}?\b(?:por menos de|menos de|hasta|por debajo de|que no pase de)\s*(?:US\$|u\$s|usd|\$|€)?\s*\d)/i;
 // "Don't open every listing": the user wants the search results, not a visit to each page.
 export const NO_OPEN = /\b(?:don'?t|do not|no|sin|without|never|nunca)\s+(?:need to\s+)?(?:open\w*|abr\w*|entr\w*|visit\w*|click\w*)\b[^.\n]{0,40}?\b(?:listings?|publicacion\w*|paginas?|pages?|links?|productos?|products?|avisos?|sites?|sitios?)\b/i;
+// Which pages "don't open" is about: each listing or product (a store's list pages are fine), or any page.
+const NO_OPEN_LISTINGS = /\b(?:don'?t|do not|no|sin|without|never|nunca)\s+(?:need to\s+)?(?:open\w*|abr\w*|entr\w*|visit\w*|click\w*)\b[^.\n]{0,40}?\b(?:listings?|publicacion\w*|productos?|products?|avisos?|items?|articulos?)\b/i;
+// A single product's page: /producto/…, Mercado Libre's articulo.… and MLU-123…, Amazon's /dp/, or a
+// long model-like slug (notebook-chuwi-corebook-x-core-i9-32gb-1tb). Category, search and list
+// pages (/categoria/, /products/category/, ?q=, listado.…) are not.
+const LIST_PAGE = /\/(?:categor(?:y|ia|ias|ies)|collections?|busqueda|buscar|search|listado|tienda|shop|catalog(?:o|ue)?\/?$)|[?&](?:q|s|query|search|busqueda|k)=|^listado\./i;
+const PRODUCT_PAGE = /\/(?:producto|productos|product|products|p|item|items|articulo|dp|gp\/product|ficha)\/[^/?#]+|^articulo\.mercado(?:libre|livre)\.|\/ML[A-Z]{1,2}U?-?\d{6,}|\.producto\b|-_JM\b/i;
+export function productPage(u) {
+  let x;
+  try { x = new URL(u); } catch { return false; }
+  const where = x.hostname.replace(/^www\./, '') + x.pathname + x.search;
+  const path = x.hostname.replace(/^www\./, '').startsWith('listado.') ? '' : x.pathname;
+  if (!path || LIST_PAGE.test(x.hostname.replace(/^www\./, '') + x.pathname + x.search) && !/\/(?:producto|product|item|articulo|dp)\/[^/?#]+$/i.test(x.pathname)) return false;
+  if (PRODUCT_PAGE.test(where)) return true;
+  const last = decodeURIComponent(x.pathname.split('/').filter(Boolean).pop() || '');
+  return (last.match(/-/g) || []).length >= 4 && /\d/.test(last);
+}
 const RESEARCH_LONG_MS = 170000; // work time for research; the answer fits in the rest of ~3 min
 
 // Notes for this one request, at the end of the prompt (they change with each message).
@@ -720,7 +737,8 @@ function requestSection({ research, noOpen, priorChoice }) {
   if (priorChoice || (!research && !noOpen)) return '';
   const lines = [];
   if (research) lines.push("- This is a research request: you have about 3 minutes, not one. Cover many sources, the way a person going through them all would: several searches in each turn (one per store, marketplace or comparator with site:, other models and wordings), not pages read one by one. Before each round of searches, write one short line on what the last round turned up and what you'll check next; the user sees it as progress. Stop when new searches stop turning up new options, then answer: the best picks first, then tables grouped by kind, then short notes, and the sites you checked.");
-  if (noOpen) lines.push("- The user asked you not to open each listing: work from the search results, which carry each page's text (price, specs, stock); page reads are turned off for this request. Cover a site with web_search and site:, and say in the answer what the results didn't show.");
+  if (noOpen === 'all') lines.push("- The user asked you not to open the pages: work from the search results, which carry each page's text (price, specs, stock); page reads are turned off for this request. Cover a site with web_search and site:, and say in the answer what the results didn't show.");
+  if (noOpen === 'listings') lines.push("- The user asked you not to open each listing: work from the search results, which carry each page's text, and from stores' category, list or search pages (one read shows many products with their prices). Reads of single product pages are turned off for this request. Say in the answer what you couldn't price.");
   return `\n\n## This request\n${lines.join('\n')}`;
 }
 
@@ -820,15 +838,24 @@ export async function execTool(tools, name, args, ctx, ui) {
   if (ctx.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   if (ctx.deadline && Date.now() >= ctx.deadline) return { content: BUDGET_MESSAGE, isError: true };
   args = args || {};
-  // "Don't open the listings" is the user's call, not a default the model may weigh: page reads of
-  // anything but an address the user gave are refused, and the reason points to what to do instead.
+  // "Don't open the listings" is the user's call, not a default the model may weigh. "Every laptop
+  // listing" means each product's own page: a store's category or search page, with many products
+  // and their prices on it, is still read. "Don't open the pages / links" turns off every read.
+  // An address the user gave is always read.
+  let skipped = [];
   if (ctx.noOpen && (name === 'read_url' || name === 'read_urls')) {
     const asked = (name === 'read_url' ? [args.url] : args.urls || []).filter(Boolean);
-    if (asked.length && !asked.every((u) => ctx.userText?.includes(String(u).replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')))) {
-      const content = "The user asked you not to open the pages: this read was not made. Work from the search results' page text; for a site not covered yet, search it with site:. Say in the answer what the results didn't show.";
+    const given = (u) => ctx.userText?.includes(String(u).replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''));
+    const barred = (u) => !given(u) && (ctx.noOpen === 'all' || productPage(u));
+    skipped = asked.filter(barred);
+    if (skipped.length === asked.length && asked.length) {
+      const content = ctx.noOpen === 'all'
+        ? "The user asked you not to open the pages: this read was not made. Work from the search results' page text; for a site not covered yet, search it with site:. Say in the answer what the results didn't show."
+        : "The user asked you not to open each product's page: this read was not made. A store's category, list or search page (many products with their prices) can be read; otherwise work from the search results' page text.";
       ui.log?.({ name, args: logArgs(args), result: content, error: true });
       return { content, isError: true };
     }
+    if (skipped.length) args = { ...args, urls: asked.filter((u) => !barred(u)) };
   }
   const toolStarted = performance.now();
   let label = tool.name;
@@ -905,6 +932,7 @@ export async function execTool(tools, name, args, ctx, ui) {
   }
   if (typeof r.content !== 'string') r.content = String(r.content ?? '');
   if ((name === 'read_url' || name === 'read_urls') && !r.isError && dayTabs(r.content)) r.content += `\n\n${DAY_TABS_NOTE}`;
+  if (skipped.length) r.content += `\n\nNot read, as the user asked not to open each product's page: ${skipped.join(', ')}`;
   // Thin reads and transient errors may improve on retry; explicit walls will not.
   if (observation && ((!r.isError && !r.thin && r.content.trim().length >= 100) ||
       (r.isError && /security check|sign-in wall|redirected to the homepage|site unavailable/i.test(r.content)))) {
@@ -2084,13 +2112,14 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
   const seesImages = settings.providers[settings.provider]?.vision?.[route.model] !== false;
   if (!seesImages) route.noVision = true;
   const computer = settings.computerUse !== false && !!globalThis.chrome?.debugger && seesImages;
-  // Claude Code always searches with Rold's own web_search (Exa, with page text), whatever the
-  // setting: side by side on the same questions, Claude's search found fewer stores and prices.
-  route.native = !priorChoice && settings.nativeSearch !== false && ['responses', 'anthropic'].includes(route.format);
+  // Every model searches with Rold's own web_search (Exa, with page text). Side by side on the same
+  // questions, Claude's built-in search found fewer stores and prices, and with an API key the
+  // providers' searches are billed on top of the model; the setting that chose them is gone.
+  route.native = false;
   const plainText = userText.normalize('NFD').replace(/\p{M}/gu, '');
   const deep = mode === 'routine' || DEEP.test(plainText);
   const research = !deep && !quick && !priorChoice && !guideTurn && RESEARCH.test(plainText);
-  const noOpen = NO_OPEN.test(plainText);
+  const noOpen = NO_OPEN.test(plainText) ? (NO_OPEN_LISTINGS.test(plainText) ? 'listings' : 'all') : false;
   const tools = priorChoice ? [] : selectTools({
     nativeSearch: route.native, permission, memory: true, history: useHistory, headless, computer, vision: seesImages,
     extras: settings.extras, reads: mem.reads !== false,

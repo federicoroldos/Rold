@@ -1421,10 +1421,8 @@ function openSettings(tab = settings.provider) {
         <select data-g="followUp"><option value="steer" ${settings.followUp !== 'queue' ? 'selected' : ''}>Steer</option><option value="queue" ${settings.followUp === 'queue' ? 'selected' : ''}>Queue</option></select></label>
       ${HAS_DEBUGGER ? `<label class="field row"><span>Computer use</span>
         <input type="checkbox" class="switch" data-g="computerUse" ${settings.computerUse ? 'checked' : ''}></label>` : ''}
-      <label class="field row"><span>Use the provider's own web search (API keys only; Claude Code, Codex and OpenCode use Rold's)</span>
-        <input type="checkbox" class="switch" data-g="nativeSearch" ${settings.nativeSearch ? 'checked' : ''}></label>
-      <label class="field row"><span>Exa API key (optional, free at dashboard.exa.ai: more searches than without one)</span>
-        <input data-g="exaKey" type="password" value="${esc(settings.exaKey || '')}" placeholder="Not needed" spellcheck="false" autocomplete="off"></label>
+      <label class="field row"><span>Exa API key (optional)</span>
+        <input class="row-input" data-g="exaKey" type="password" value="${esc(settings.exaKey || '')}" placeholder="Paste key" spellcheck="false" autocomplete="off"></label>
       <label class="field row"><span>Search on bookmarks</span>
         <input type="checkbox" class="switch" data-x="bookmarks" ${settings.extras?.bookmarks && chrome.bookmarks ? 'checked' : ''}></label>
       <label class="field row"><span>Find and reopen closed tabs</span>
