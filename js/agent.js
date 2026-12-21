@@ -167,6 +167,7 @@ function pickPages({ cited = [], opened = [], found = [] }, n) {
   }
   return [...diverse, ...rest].slice(0, n);
 }
+const pageKey = (u) => { try { const x = new URL(u); return x.host + x.pathname; } catch { return u; } };
 const textLinks = (text) => [...String(text || '').matchAll(/https?:\/\/[^\s<>()[\]"'`]+/g)].map((m) => m[0].replace(/[.,;:!?*_]+$/, ''));
 
 const PRIOR_CHOICE = /^(?:which(?: (?:one|of (?:these|those)))? would you (?:buy|choose|pick|recommend)|which of (?:these|those) is cheapest|(?:cual|cual de (?:estos|esos|estas|esas)) (?:comprarias|elegirias|recomendarias))[?!.]*$/i;
@@ -670,7 +671,7 @@ Current date: ${nowText()}.${placeText()}${instructionsSection(instructions)}`;
 - [User follow-up] messages arrive mid-task: adjust right away. Earlier turns may start with a [Tool log] recorded by the app (never write one yourself). On long tasks old tool results may be cleared; re-run a tool if you need one again.
 - You have about ${maxIter} turns. Plan the shortest path and answer once you have what the user asked for.
 - Before recommending an option, check that the source supports every explicit user constraint, including its location; exclude mismatches and label unknowns.
-- For price research, do not add items to a cart, list or favorites unless asked. For shopping, search locally for each product in parallel, then call read_urls to check promising offer pages together; do this directly rather than delegating. Do not call an offer the cheapest unless its price is on a page you read; search snippets alone do not verify price or availability. Skip store homepages and closed stores. Compare full prices by condition and state payment and stock limits. A product page that can't sell the item now (out of stock, paused, discontinued) still answers the price question: give its listed price and say it can't be bought there now. If the seller page cannot be checked, label the offer unconfirmed. Link the offers you recommend and stop once you have enough. For a list or basket across stores, search for each item and read the resulting store pages together, then give each store's total and say which items are missing; don't ask for a delivery area unless the prices truly need it.
+- For price research, do not add items to a cart, list or favorites unless asked. For shopping, search locally for each product in parallel; results that carry the page's text already show its price and stock, so read_urls only the promising offer pages whose results don't; do this directly rather than delegating. Do not call an offer the cheapest unless its price is on a page you read or in a search result's page text; a one-line snippet alone does not verify price or availability. Skip store homepages and closed stores. Compare full prices by condition and state payment and stock limits. A product page that can't sell the item now (out of stock, paused, discontinued) still answers the price question: give its listed price and say it can't be bought there now. If the seller page cannot be checked, label the offer unconfirmed. Link the offers you recommend and stop once you have enough. For a list or basket across stores, search for each item and read the resulting store pages together, then give each store's total and say which items are missing; don't ask for a delivery area unless the prices truly need it.
 - When only a departure date is given, explicitly search one-way; when dates are flexible, limit any cheapest claim to the dates actually checked.
 - For fares and stays, search with the requested dates and travelers and quote only prices shown for that itinerary or stay (total, currency, conditions); a snippet or an undated "from" price is not a fare, and generic timetables do not confirm service on the requested date. Never say a date has no service, no fares or fares not loaded yet unless the site's own search for that date said so: a page or snippet that doesn't list the date (a date strip, a calendar that ends sooner) proves nothing, so search that date there (its form, or the date in the results URL). Try another public source if one fails, and verify requested filters before ranking. If only a month is specified, choose and state example dates in that month and check the stay's availability and total for those dates.
 - When asked what reviews or owners say, read 2-3 review pages or threads together with read_urls and attribute each claim to its page; if they are blocked, say so instead of presenting snippets as reviews. Once two substantive sources are read, link them and answer.
@@ -902,6 +903,7 @@ export async function execTool(tools, name, args, ctx, ui) {
     ctx.searches = (ctx.searches || 0) + 1;
     if (tools.some((t) => t.name === 'read_url')) prefetchReads(r.sources, ctx);
     ctx.searchUrls = [...(ctx.searchUrls || []), ...(r.sources || []).map((s) => s.url)].slice(-40);
+    for (const u of r.textUrls || []) (ctx.textUrls ||= new Set()).add(pageKey(u));
   }
   (r.sources || []).forEach((s) => ui.source(tool.kind === 'search' ? s : { ...s, read: true }));
   if (r.todos) ui.todos?.(r.todos);
@@ -991,21 +993,26 @@ async function replyCheck({ text, pages = {}, nativeCalls = 0, last, userText, t
   const canRead = tools.some((t) => t.name === 'read_url');
   if (canRead && (!ctx.quick || offerCheck) && !ctx.liveChecked && searched && !ctx.pageReads && (LIVE_FIGURE.test(userText) || offerCheck)) {
     ctx.liveChecked = true;
-    const urls = pickPages(all, offerCheck ? 4 : 2);
+    const picked = pickPages(all, offerCheck ? 4 : 2);
     // Quote widgets cite no page: have the model open the site that publishes the figure itself.
-    if (!urls.length) return { hideDraft: true, message: 'Research the original request using public source pages, verify changing figures there, and answer all requested parts.' };
-    allowReadBatch(ctx);
-    const pages = urls.length > 1 && tools.some((t) => t.name === 'read_urls')
-      ? [await execTool(tools, 'read_urls', { urls }, ctx, ui)]
-      : await Promise.all(urls.map((url) => execTool(tools, 'read_url', { url }, ctx, ui)));
-    const pageText = pages.length === 1 && urls.length > 1
-      ? String(pages[0].content).split(/(?=^## Page \d+: )/m).map((page) => page.slice(0, 5000)).join('')
-      : pages.map((r, k) => `## ${urls[k]}\n${String(r.content).slice(0, 5000)}`).join('\n\n');
-    return { hideDraft: true, reads: urls.length, message:
-      offerCheck ? `[App verification: the assistant retrieved these pages; the user did not provide them.] Use these pages to verify prices, and continue searching for missing requested items if time allows.\n\n${pageText}` :
-      `[App verification: the assistant retrieved these pages; the user did not provide them.] Source check (${nowText()}): these pages were just read. Answer from them only, without referring to a previous answer: quote each figure as the page shows it with the date or time the page gives, never mix it with search snippet figures or another product line. If a page gives no date or time, still give its figure and say so in a few words; a live ticker may show slightly different values in two places, so give the main one without doubting it.
+    if (!picked.length) return { hideDraft: true, message: 'Research the original request using public source pages, verify changing figures there, and answer all requested parts.' };
+    // Offer pages whose text came with the search results were already seen: check only the others.
+    // Live figures (rates, scores) move by the hour, so their pages are read now whatever the search showed.
+    const urls = offerCheck && !LIVE_FIGURE.test(userText) ? picked.filter((u) => !ctx.textUrls?.has(pageKey(u))) : picked;
+    if (urls.length) {
+      allowReadBatch(ctx);
+      const pages = urls.length > 1 && tools.some((t) => t.name === 'read_urls')
+        ? [await execTool(tools, 'read_urls', { urls }, ctx, ui)]
+        : await Promise.all(urls.map((url) => execTool(tools, 'read_url', { url }, ctx, ui)));
+      const pageText = pages.length === 1 && urls.length > 1
+        ? String(pages[0].content).split(/(?=^## Page \d+: )/m).map((page) => page.slice(0, 5000)).join('')
+        : pages.map((r, k) => `## ${urls[k]}\n${String(r.content).slice(0, 5000)}`).join('\n\n');
+      return { hideDraft: true, reads: urls.length, message:
+        offerCheck ? `[App verification: the assistant retrieved these pages; the user did not provide them.] Use these pages to verify prices, and continue searching for missing requested items if time allows.\n\n${pageText}` :
+        `[App verification: the assistant retrieved these pages; the user did not provide them.] Source check (${nowText()}): these pages were just read. Answer from them only, without referring to a previous answer: quote each figure as the page shows it with the date or time the page gives, never mix it with search snippet figures or another product line. If a page gives no date or time, still give its figure and say so in a few words; a live ticker may show slightly different values in two places, so give the main one without doubting it.
 
 ${pageText}` };
+    }
   }
   // A reply from memory that calls an event of the current or an earlier year "not yet played" is
   // the model trusting its own cutoff over the date it was given: one search settles it.

@@ -171,7 +171,7 @@ A provider can limit, block or suspend accounts that use their plans this way. R
 ## Privacy
 
 - Your API keys, ChatGPT sign-in, chats, facts and the list of pages it read stay in this browser profile. They're never synced or sent anywhere else.
-- Your messages, and the pages the agent reads (your company's internal systems too), go only to the provider you picked. Web searches go to DuckDuckGo or Bing.
+- Your messages, and the pages the agent reads (your company's internal systems too), go only to the provider you picked. Web searches go to Exa and to DuckDuckGo or Bing.
 - **Settings → Privacy** lists sites Rold never reads, scans, captures or acts on (your bank, HR, anything you shouldn't share).
 - No analytics, no tracking, no servers of its own.
 

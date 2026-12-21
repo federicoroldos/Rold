@@ -2309,7 +2309,101 @@ function decodeBody(buf, type) {
 }
 
 // ---------------------------------------------------------------------------
-// Web search: DuckDuckGo HTML → Bing HTML → Bing in a background tab.
+// Web search: Exa, with DuckDuckGo alongside it for the user's region. Without Exa:
+// DuckDuckGo HTML → Bing HTML → Bing in a background tab.
+
+// Exa is a search engine made for AI agents (the one OpenCode uses), on its free public endpoint:
+// no key, about half a second. Each result comes with text from the page as Exa last saw it, so
+// specs, listed prices and stock often arrive without opening the page. More than about three
+// searches starting within a second or so are refused (HTTP 429, or a "rate limit" error inside a
+// normal answer), so searches wait their turn here and a refused one tries again shortly.
+const EXA_URL = 'https://mcp.exa.ai/mcp';
+const EXA_TEXT = 1400; // characters of page text kept per result
+const EXA_AT_ONCE = 3; // searches started per EXA_WINDOW
+const EXA_WINDOW = 1600;
+const EXA_TIMEOUT = 8000;
+const EXA_LIMITED = /rate limit|too many requests/i;
+let exaStarts = [];
+let exaTurn = Promise.resolve();
+let exaRestUntil = 0; // after repeated refusals, searches skip Exa for a little while
+
+// Resolves when this search may start: at most EXA_AT_ONCE starts in any EXA_WINDOW.
+function exaSlot() {
+  const turn = exaTurn.then(async () => {
+    for (;;) {
+      exaStarts = exaStarts.filter((t) => Date.now() - t < EXA_WINDOW);
+      if (exaStarts.length < EXA_AT_ONCE) break;
+      await sleep(EXA_WINDOW - (Date.now() - exaStarts[0]) + 20);
+    }
+    exaStarts.push(Date.now());
+  });
+  exaTurn = turn;
+  return turn;
+}
+
+// The answer is one MCP tool result (as a server-sent event): results separated by "---", each
+// with Title, URL, Published and Author lines, then the page text.
+export function parseExa(body, limit) {
+  let msg = null;
+  for (const line of String(body).split('\n')) {
+    const raw = line.startsWith('data:') ? line.slice(5).trim() : line.trim();
+    if (!raw.startsWith('{')) continue;
+    try { const j = JSON.parse(raw); if (j.result || j.error) msg = j; } catch { /* not this line */ }
+  }
+  if (!msg) throw new Error('Exa sent an answer it could not read');
+  const text = (msg.result?.content || []).map((c) => c.text || '').join('\n');
+  if (msg.result?._meta?.['ai.exa/rateLimited']) throw new Error('Exa rate limit');
+  if (msg.error || msg.result?.isError || (!/^URL:/m.test(text) && EXA_LIMITED.test(text))) throw new Error(msg.error?.message || text.slice(0, 200) || 'Exa search failed');
+  const out = [];
+  for (const block of text.split(/\n---\n/)) {
+    const url = /^URL:\s*(\S+)/m.exec(block)?.[1];
+    if (!url || !/^https?:\/\//.test(url)) continue;
+    const title = /^Title:\s*(.*)$/m.exec(block)?.[1]?.trim() || url;
+    const date = /^Published:\s*(\d{4}-\d{2}-\d{2})/m.exec(block)?.[1] || '';
+    let page = block
+      .replace(/^(?:Title|URL|Published|Author|Image|Favicon|ID|Score):.*$/gm, '')
+      .replace(/^(?:Highlights|Text|Summary):\s*$/gm, '')
+      .replace(/[ \t]+/g, ' ').replace(/ ?\n[ \n]*/g, '\n').replace(/^\.\.\.$/gm, '…').trim();
+    if (page.length > EXA_TEXT) page = `${page.slice(0, EXA_TEXT).replace(/\s+\S*$/, '')} …`;
+    out.push({ title, url, date, page, snippet: '' });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+export async function searchExa(query, limit, signal) {
+  for (let tries = 0; ; tries++) {
+    if (Date.now() < exaRestUntil) throw new Error('Exa refused recent searches; resting');
+    await exaSlot();
+    if (signal?.aborted) throw new DOMException('Stopped', 'AbortError');
+    const time = AbortSignal.timeout(EXA_TIMEOUT);
+    let limited = false;
+    try {
+      const res = await fetch(EXA_URL, {
+        method: 'POST',
+        credentials: 'omit',
+        signal: signal ? AbortSignal.any([signal, time]) : time,
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'web_search_exa', arguments: { query, numResults: limit } } }),
+      });
+      limited = res.status === 429;
+      if (!limited && !res.ok) throw new Error(`Exa HTTP ${res.status}`);
+      if (!limited) return parseExa(await res.text(), limit);
+    } catch (e) {
+      if (!EXA_LIMITED.test(e.message)) throw e;
+      limited = true;
+    }
+    // Refused for going too fast: one more try after a moment. Refused again, the free allowance
+    // is used up for now: searches go to the regional engine alone for a while.
+    if (tries >= 1) {
+      exaRestUntil = Date.now() + 30000;
+      throw new Error('Exa rate limit');
+    }
+    await sleep(1200);
+  }
+}
+
+const sameUrl = (u) => { try { const x = new URL(u); return x.host.replace(/^www\./, '') + x.pathname.replace(/\/+$/, '') + x.search; } catch { return u; } };
 
 async function fetchDoc(url, signal, init = {}) {
   const res = await fetch(url, { credentials: 'omit', signal, ...init });
@@ -2384,16 +2478,21 @@ async function searchBing(query, limit, signal) {
 // else entirely (a torrent client for "galaxy s25 fe specs"). Results where almost none mention any
 // of the query's words are that, not an answer: treated as no results, so the next engine is tried.
 const SEARCH_STOP = new Set('the and for with what how who when where which why are was its from this that best new near vs versus about does can into your you de la el los las del en con por para que una uno como cual cuál mejor precio y o un'.split(' '));
+const queryWords = (query) => query.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\b(site|intitle|inurl):\S+/g, ' ')
+  .split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !SEARCH_STOP.has(w));
+const resultHits = (words, r) => {
+  const t = `${r.title} ${r.url} ${r.snippet}`.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return words.filter((w) => t.includes(w)).length;
+};
 function offTopic(query, results) {
-  const words = query.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\b(site|intitle|inurl):\S+/g, ' ')
-    .split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !SEARCH_STOP.has(w));
+  const words = queryWords(query);
   if (!words.length || results.length < 3) return false;
-  const hits = results.filter((r) => {
-    const t = `${r.title} ${r.url} ${r.snippet}`.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    return words.some((w) => t.includes(w));
-  }).length;
-  return hits * 4 < results.length;
+  return results.filter((r) => resultHits(words, r) > 0).length * 4 < results.length;
 }
+// For results added next to Exa's: at least half the words of a longer query, so "notebook 32GB RAM
+// Uruguay" doesn't bring "Gemini Notebook" along. A short one keeps them all ("dólar hoy": BROU's
+// page is titled "Cotizaciones").
+const onTopic = (query) => { const words = queryWords(query); return (r) => words.length < 3 || resultHits(words, r) * 2 >= words.length; };
 
 async function searchBingTab(query, limit, ctx) {
   const tab = await openAgentTab(`https://www.bing.com/search?q=${encodeURIComponent(query)}${bingCc()}`, ctx, false, false);
@@ -3008,14 +3107,41 @@ export const TOOLS = [
     kind: 'search',
     clientSearch: true, // replaced by the provider's native search when available
     description:
-      'Search the web. Returns titles, URLs and snippets (which often include prices, dates and specs). Batch independent searches for broad questions, and read pages when you need details the results did not settle.',
+      "Search the web. Returns titles, URLs and, for most results, text from the page itself (specs, listed prices, stock, dates), so a survey of many stores or sources often needs no page opened. The search engine doesn't know where the user is: for anything local (stores, prices, places, rates, news) put the country or city in the query. site:example.com limits a search to one site. Batch independent searches for broad questions, and read a page when the results didn't settle it or its figure changes by the hour.",
     parameters: obj({ query: str('The search query.'), max_results: int('Number of results, 1-15 (default 8).') }, ['query']),
     label: (a) => `Searching “${a.query}”`,
     async run({ query, max_results }, ctx) {
       const limit = Math.max(1, Math.min(15, max_results || 8));
       let results = [];
       const errors = [];
-      for (const engine of [searchDdg, searchBing]) {
+      // A search for the user's region (DuckDuckGo, or Bing when DuckDuckGo refuses or misses) runs
+      // while Exa answers, so a local question ("dólar hoy", "pizzería cerca") still gets local pages
+      // when Exa's are from another country.
+      const regional = searchDdg(query, limit, ctx.signal)
+        .catch((e) => { if (e.name === 'AbortError') throw e; errors.push(e.message); return []; })
+        .then((r) => (r.length && !offTopic(query, r) ? r : searchBing(query, limit, ctx.signal)));
+      regional.catch(() => {}); // awaited below, or left behind once Exa has answered
+      try {
+        results = await searchExa(query, limit, ctx.signal);
+        if (offTopic(query, results)) results = [];
+      } catch (e) {
+        if (e.name === 'AbortError') throw e;
+        errors.push(e.message);
+      }
+      if (results.length) {
+        const local = await Promise.race([regional.catch(() => []), sleep(2500).then(() => [])]);
+        const seen = new Set(results.map((r) => sameUrl(r.url)));
+        const extra = local.filter(onTopic(query)).filter((r) => !seen.has(sameUrl(r.url)) && seen.add(sameUrl(r.url)))
+          .slice(0, Math.max(3, Math.ceil(limit / 2))).map((r, i) => ({ ...r, regional: i === 0 }));
+        // Exa's pages all from abroad and the regional ones from the user's country (BROU for "dólar
+        // hoy" instead of Argentine papers): the local ones go first, and fewer of Exa's come along.
+        const cc = { gb: 'uk' }[searchRegion().country?.toLowerCase()] || searchRegion().country?.toLowerCase();
+        const isLocal = (r) => { try { return !!cc && new URL(r.url).hostname.endsWith(`.${cc}`); } catch { return false; } };
+        if (cc && cc !== 'us' && !results.some(isLocal) && extra.some(isLocal)) {
+          results = [...extra.map((r) => ({ ...r, regional: false })), ...results.slice(0, 4).map((r, i) => ({ ...r, foreign: i === 0 }))];
+        } else results.push(...extra);
+      }
+      for (const engine of results.length ? [] : [() => regional]) {
         try {
           results = await engine(query, limit, ctx.signal);
           if (offTopic(query, results)) results = [];
@@ -3054,10 +3180,15 @@ export const TOOLS = [
         ...r,
         snippet: blurbs.get(r.snippet) > 1 ? '' : r.snippet,
       })).filter((r) => !urls.has(r.url) && urls.add(r.url));
+      const withText = results.some((r) => r.page);
+      if (withText) note += 'Results with page text show the page as the search engine last saw it (dated when known): enough for specs, listings and listed prices without opening the page; figures that move by the hour (exchange rates, scores, fares) may have changed since.\n\n';
       return {
-        content: note + results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}${r.snippet ? `\n   ${r.snippet.replace(/\s*…?\s*Read more$/, ' …')}` : ''}`).join('\n'),
+        content: note + results.map((r, i) => `${r.regional ? `More results from a search in the user's region (snippets only):\n` : ''}${r.foreign ? 'Results from other countries, with page text:\n' : ''}${i + 1}. ${r.title}\n   ${r.url}${
+          r.page ? `\n   Page text${r.date ? ` (as of ${r.date})` : ''}:\n${r.page.replace(/^/gm, '   ')}`
+          : r.snippet ? `\n   ${r.snippet.replace(/\s*…?\s*Read more$/, ' …')}` : ''}`).join('\n'),
         sources: results.map(({ title, url }) => ({ title, url })),
-        detail: `${results.length} results`,
+        textUrls: results.filter((r) => r.page).map((r) => r.url),
+        detail: `${results.length} results${withText ? ', with page text' : ''}`,
       };
     },
   },

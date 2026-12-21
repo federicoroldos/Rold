@@ -447,5 +447,25 @@ await test('questions that need the web start with the search run; chit-chat, pa
   }
 });
 
+await test('Exa search results keep their page text, date and address; a rate limit is an error', async () => {
+  const { parseExa } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);
+  const text = 'Title: Notebook Chuwi 14 Core I9 32gb 1tb\nURL: https://pcstore.com.uy/Notebook-Chuwi\nPublished: 2026-09-29T10:00:00.000Z\nAuthor: N/A\nHighlights:\n# Notebook Chuwi\n\n  USD 979  \n\n...\n\nSolo quedan 3 unidades\n'
+    + '\n---\n\nTitle: Sin fecha\nURL: https://exm.com.uy/producto/x/\nPublished: N/A\nAuthor: N/A\nHighlights:\n' + 'Lenovo 32GB '.repeat(300)
+    + '\n---\n\nTitle: Not a page\nURL: telegram:@x\nHighlights:\nskip me\n';
+  const body = `event: message\ndata: ${JSON.stringify({ result: { content: [{ type: 'text', text }] }, jsonrpc: '2.0', id: 1 })}\n\n`;
+  const r = parseExa(body, 8);
+  assert.equal(r.length, 2, 'only http(s) results');
+  assert.equal(r[0].url, 'https://pcstore.com.uy/Notebook-Chuwi');
+  assert.equal(r[0].date, '2026-09-29');
+  assert.equal(r[0].page, '# Notebook Chuwi\nUSD 979\n…\nSolo quedan 3 unidades');
+  assert.equal(r[1].date, '');
+  assert.ok(r[1].page.length < 1500 && r[1].page.endsWith(' …'), 'long page text is cut');
+  assert.equal(parseExa(body, 1).length, 1, 'limit');
+  const limited = `data: ${JSON.stringify({ result: { isError: true, content: [{ type: 'text', text: "You've hit Exa's free MCP rate limit." }] } })}\n`;
+  assert.throws(() => parseExa(limited, 8), /rate limit/);
+  const flagged = `data: ${JSON.stringify({ result: { _meta: { 'ai.exa/rateLimited': true }, content: [{ type: 'text', text: 'Create a free Exa account.' }] } })}\n`;
+  assert.throws(() => parseExa(flagged, 8), /rate limit/, 'a rate limit sent as a normal answer');
+});
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${passed} passed`);
