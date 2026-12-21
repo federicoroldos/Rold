@@ -1,7 +1,7 @@
 // Provider adapters + the agent loop.
 // Formats: Anthropic Messages, OpenAI Responses, OpenAI-compatible Chat Completions.
 
-import { TOOLS, prefetchReads, readAheadReady, selectTools, releaseComputer, setBlockedSites, closeAgentTabs } from './tools.js';
+import { TOOLS, prefetchReads, readAheadReady, selectTools, releaseComputer, setBlockedSites, closeAgentTabs, dayTabs, DAY_TABS_NOTE } from './tools.js';
 import { skillForUrl, skillsForText, skillIndex, skillText } from './skills.js';
 import { PROVIDERS } from './storage.js';
 import { ensureOAuth } from './oauth.js';
@@ -904,6 +904,7 @@ export async function execTool(tools, name, args, ctx, ui) {
     ctx.resultGrace = true;
   }
   if (typeof r.content !== 'string') r.content = String(r.content ?? '');
+  if ((name === 'read_url' || name === 'read_urls') && !r.isError && dayTabs(r.content)) r.content += `\n\n${DAY_TABS_NOTE}`;
   // Thin reads and transient errors may improve on retry; explicit walls will not.
   if (observation && ((!r.isError && !r.thin && r.content.trim().length >= 100) ||
       (r.isError && /security check|sign-in wall|redirected to the homepage|site unavailable/i.test(r.content)))) {
@@ -2005,13 +2006,18 @@ async function runHelpers({ tasks, route, settings, ui, ctx, signal, loop, useHi
 // has what its first two turns would have fetched. Anything else (chit-chat, page tasks,
 // follow-ups) starts as before.
 const NEEDS_WEB = /\b(?:vs|versus|compar\w*|cu[aá]nto (?:sale|cuesta|vale|est[aá]|cobra)|how much|quien (?:gano|es el|es la|tiene)|qui[eé]n (?:gan[oó]|es)|who (?:won|is the)|noticias|news|cerca|near me|nearby|horarios?|schedules?|resultados?|[uú]ltim[oa]s?|nuevo|hoy|today|ahora|now|precios?|prices?|cotizaci[oó]n|d[oó]lar|weather|clima)\b/i;
+// "Horarios de Buquebus mañana": the same, said with a day instead of a date. The official page
+// shows one day at a time, and the read-ahead's pages were a third-party grid with the wrong times.
+// The weather or the news for tomorrow still start with the read-ahead.
+const DAY_WORD = /\b(?:manana|pasado manana|tomorrow|day after tomorrow|tonight|esta noche|(?:el |este |next |this )?(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo|monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b/i;
+const SLOT = /\b(?:horarios?|salidas?|partidas?|arribos?|llegadas?|funcion(?:es)?|cartelera|peliculas?|turnos?|vuelos?|pasajes?|boletos?|disponib\w*|lugares?|mesa|reserva\w*|ferry|barco|buquebus|bus(?:es)?|omnibus|tren(?:es)?|schedules?|timetables?|departures?|arrivals?|showtimes?|movies?|flights?|fares?|tickets?|availability|slots?|trains?)\b/i;
 // A fare, stay or slot for a given date comes from the provider's own search, which a generic
 // search's pages rarely show: those questions start as before.
 const DATED = /\b\d{1,2}(?:\s+de)?\s+(?:ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic|jan|apr|aug|dec)[a-z]*\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\b|\b\d{1,2}\/\d{1,2}\b/i;
 export function wantsPresearch(text) {
   const t = String(text || '').trim();
   const plain = t.normalize('NFD').replace(/\p{M}/gu, '');
-  return t.length >= 6 && t.length <= 140 && NEEDS_WEB.test(plain) && !ACTION.test(plain) && !DEEP.test(plain) && !DATED.test(plain) && !/[\r\n]|https?:\/\/|\b(?:rold|mi|my)\b/i.test(plain);
+  return t.length >= 6 && t.length <= 140 && NEEDS_WEB.test(plain) && !ACTION.test(plain) && !DEEP.test(plain) && !DATED.test(plain) && !(DAY_WORD.test(plain) && SLOT.test(plain)) && !/[\r\n]|https?:\/\/|\b(?:rold|mi|my)\b/i.test(plain);
 }
 // Offers are compared across sellers: more pages, a little less of each.
 const PRE_PAGES = 2;

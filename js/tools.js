@@ -2336,6 +2336,9 @@ const EXA_LIMITED = /rate limit|too many requests/i;
 let exaStarts = [];
 let exaTurn = Promise.resolve();
 let exaRestUntil = 0; // after repeated refusals, searches skip Exa for a little while
+const EXA_QUOTA = /free (?:mcp )?rate limit|usage allowance|create a free exa account/i;
+const EXA_QUOTA_REST = 10 * 60 * 1000;
+const EXA_OUT = 'Exa free searches used up for now';
 
 // Resolves when this search may start: at most EXA_AT_ONCE starts in any EXA_WINDOW.
 function exaSlot() {
@@ -2388,7 +2391,7 @@ let exaBadKey = '';
 export async function searchExa(query, limit, signal, key = '') {
   if (key && key === exaBadKey) key = '';
   for (let tries = 0; ; tries++) {
-    if (!key && Date.now() < exaRestUntil) throw new Error('Exa refused recent searches; resting');
+    if (!key && Date.now() < exaRestUntil) throw new Error(exaRestUntil - Date.now() > 60000 ? EXA_OUT : 'Exa refused recent searches; resting');
     if (!key) await exaSlot();
     if (signal?.aborted) throw new DOMException('Stopped', 'AbortError');
     const time = AbortSignal.timeout(EXA_TIMEOUT);
@@ -2410,6 +2413,12 @@ export async function searchExa(query, limit, signal, key = '') {
         key = '';
         tries--;
         continue;
+      }
+      // "You've hit Exa's free MCP rate limit": the shared allowance is gone for a good while (after
+      // about 80 searches in a quarter hour it stayed refused for over 20 minutes), not a burst.
+      if (!key && EXA_QUOTA.test(e.message)) {
+        exaRestUntil = Date.now() + EXA_QUOTA_REST;
+        throw new Error(EXA_OUT);
       }
       if (!EXA_LIMITED.test(e.message)) throw e;
       limited = true;
@@ -3138,6 +3147,15 @@ export function nearHere(query, place = userPlace()) {
   return `${query} ${add.join(', ')}`;
 }
 
+// A page that shows one day at a time (Buquebus's "Hoy / Mañana / Pasado mañana", showtimes, a
+// match day): a copy of it, from the search engine or as the page first opens, is one day only.
+// Rold once quoted "tomorrow's" sailings from such a copy, which was today's table.
+const DAY_TAB = (words) => new RegExp(`(?:^|\\n)[ \\t]*(?:${words})[ \\t]*(?:\\n|$)`, 'i');
+const TODAY_TAB = DAY_TAB('hoy|today|hoje');
+const NEXT_TAB = DAY_TAB('mañana|manana|tomorrow|amanhã|amanha|pasado mañana|pasado manana');
+export const dayTabs = (text) => TODAY_TAB.test(text || '') && NEXT_TAB.test(text || '');
+export const DAY_TABS_NOTE = "This page shows one day at a time (tabs like Hoy / Mañana): the text is the day it opened on. For another day, open_tab it and click that day's tab, then read it; don't answer for that day from this text.";
+
 export const TOOLS = [
   {
     name: 'web_search',
@@ -3199,7 +3217,8 @@ export const TOOLS = [
       // Quoted phrases (with site:, often several) are what usually leaves a search empty: try
       // once more without the quotes instead of spending a turn on it.
       // site: with a path (site:nodejs.org/en/about) matches nothing on these engines: keep the host.
-      let note = '';
+      // Without page text the answer needs more pages read; the user can lift the limit with a key.
+      let note = errors.includes(EXA_OUT) ? "Exa's free searches are used up for a few minutes, so these results are one-line snippets: read the pages that matter. (A free Exa key in Rold's Settings → Agent lifts this limit; mention it once if it held up the answer.)\n\n" : '';
       const loose = query.replace(/"/g, ' ').replace(/\bsite:([^\s/]+)\/\S*/gi, 'site:$1').replace(/\s+/g, ' ').trim();
       if (!results.length && loose !== query.trim()) {
         for (const engine of [searchDdg, searchBing]) {
@@ -3219,13 +3238,13 @@ export const TOOLS = [
         snippet: blurbs.get(r.snippet) > 1 ? '' : r.snippet,
       })).filter((r) => !urls.has(r.url) && urls.add(r.url));
       const withText = results.some((r) => r.page);
-      if (withText) note += "Results with page text show the page itself as the search engine last saw it (dated when known): enough for specs, listings and listed prices without opening the page, and cited as that page (it is not a snippet); figures that move by the hour (exchange rates, scores, fares) may have changed since.\n\n";
+      if (withText) note += "Results with page text show the page itself as the search engine last saw it (dated when known): enough for specs, listings and listed prices without opening the page, and cited as that page (it is not a snippet); figures that move by the hour (exchange rates, scores, fares) may have changed since, and a page marked as one day at a time shows that one day only.\n\n";
       return {
         content: note + results.map((r, i) => `${r.regional ? `More results from a search in the user's region (snippets only):\n` : ''}${r.foreign ? 'Results from other countries, with page text:\n' : ''}${i + 1}. ${r.title}\n   ${r.url}${
-          r.page ? `\n   Page text${r.date ? ` (as of ${r.date})` : ''}:\n${r.page.replace(/^/gm, '   ')}`
+          r.page ? `\n   Page text${r.date ? ` (as of ${r.date})` : ''}${dayTabs(r.page) ? ' (one day at a time: open the page and pick the day asked)' : ''}:\n${r.page.replace(/^/gm, '   ')}`
           : r.snippet ? `\n   ${r.snippet.replace(/\s*…?\s*Read more$/, ' …')}` : ''}`).join('\n'),
         sources: results.map(({ title, url }) => ({ title, url })),
-        textUrls: results.filter((r) => r.page).map((r) => r.url),
+        textUrls: results.filter((r) => r.page && !dayTabs(r.page)).map((r) => r.url),
         detail: `${results.length} results${withText ? ', with page text' : ''}`,
       };
     },

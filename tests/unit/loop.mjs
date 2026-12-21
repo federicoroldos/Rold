@@ -452,11 +452,12 @@ await test('the latest turn replays the text of the pages it read, so a follow-u
 });
 
 await test('questions that need the web start with the search run; chit-chat, page tasks and actions do not', async () => {
-  for (const q of ['dólar hoy BROU', 'cuánto sale un iphone 16', 's25 fe vs pixel 10a', 'quien gano el mundial 2026', 'noticias de hoy uruguay', 'pizzería cerca para cenar']) {
+  for (const q of ['dólar hoy BROU', 'cuánto sale un iphone 16', 's25 fe vs pixel 10a', 'quien gano el mundial 2026', 'noticias de hoy uruguay', 'pizzería cerca para cenar', 'clima mañana en montevideo', 'noticias de mañana']) {
     assert.ok(wantsPresearch(q), q);
   }
   for (const q of ['hola como andas', 'resumí esta página', 'abrí wikipedia.org y buscá Uruguay', 'cuánto es 15% de 200', 'ayudame a escribir un mail',
-    'barco de Montevideo a Buenos Aires el 20 de diciembre, horarios y precio', 'flight prices Madrid to Rome Dec 3', 'precio hotel en Salto 12/1']) {
+    'barco de Montevideo a Buenos Aires el 20 de diciembre, horarios y precio', 'flight prices Madrid to Rome Dec 3', 'precio hotel en Salto 12/1',
+    'horarios de buquebus montevideo buenos aires mañana', 'qué películas dan mañana en movie montevideo', 'horarios del bus a punta del este el sábado']) {
     assert.ok(!wantsPresearch(q), q);
   }
 });
@@ -499,6 +500,16 @@ await test('"don\'t open the listings": page reads are refused unless the user g
   assert.equal(reads, 0);
   await execTool([read], 'read_url', { url: 'https://exm.com.uy/notebooks' }, ctx, ui);
   assert.equal(reads, 1, "the user's own address is read");
+});
+
+await test('a page shown one day at a time (Hoy / Mañana tabs) is marked, so another day gets picked on the page', async () => {
+  const { dayTabs } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);
+  assert.ok(dayTabs('## Arribos y Partidas\nlun, 21 dic\nHoy\nmar, 22 dic\nMañana\nmié, 23 dic\nPasado mañana\n| Colonia | 11:20 |'));
+  assert.ok(dayTabs('Showtimes\nToday\nTomorrow\nSat 26'));
+  assert.ok(!dayTabs('El dólar hoy cotiza a $42,55. Mañana abre el mercado.'));
+  const read = { name: 'read_url', kind: 'read', label: () => 'Reading', run: async () => ({ content: 'Arribos\nHoy\nMañana\n11:20 Colonia' }) };
+  const r = await execTool([read], 'read_url', { url: 'https://www.buquebus.com/info/arribos-y-partidas' }, { gate: async () => {} }, { step: () => 1, updateStep() {}, source() {} });
+  assert.match(r.content, /one day at a time[\s\S]*click that day/);
 });
 
 await test('Exa search results keep their page text, date and address; a rate limit is an error', async () => {
