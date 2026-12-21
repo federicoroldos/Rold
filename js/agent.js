@@ -39,7 +39,8 @@ function timeNote(ctx) {
     return BUDGET_MESSAGE;
   }
   const s = (Date.now() - ctx.startedAt) / 1000;
-  const level = s >= TIME_HARD ? 2 : s >= TIME_SOFT ? 1 : 0;
+  // Research was given about three minutes: the two-minute nudge would cut it short.
+  const level = s >= TIME_HARD ? 2 : s >= TIME_SOFT && !ctx.research ? 1 : 0;
   if (level <= (ctx.timeNoted || 0)) return '';
   ctx.timeNoted = level;
   const min = Math.floor(s / 60);
@@ -58,6 +59,7 @@ function allowReadBatch(ctx) {
   }
 }
 const OUT_OF_STEPS = '_(I ran out of steps before writing an answer. Ask me to continue and I will pick up from here.)_';
+const SAME_REPLY_MS = 1500; // a CLI's next call this soon after a result is from the same model reply
 const NO_MORE_TOOLS = 'Not run: there is no time for more tool calls. Write your final answer now from what you already found (say what you could not check), and call no more tools.';
 const ZEN = 'https://opencode.ai/inference';
 const ZEN_GO = 'https://opencode.ai/inference/go';
@@ -651,6 +653,7 @@ Current date: ${nowText()}.${placeText()}${instructionsSection(instructions)}`;
   }
 - The user can block sites from Rold (Settings > Privacy). If a tool says a site is blocked, tell them, and don't try to reach it any other way.
 - If the user's page shows an error, a block ("access denied", "blocked"), a CAPTCHA or a sign-in wall, tell them what it shows and what they can do. Don't route around it, and never pass the address of the user's page to third-party services (proxies, page readers, caches, archives, translators): it may be private or internal.
+- When the user says how to go about a task (don't open the listings, only these sites, just model and price), that wins over the defaults below.
 - Carry tasks through without checking in on ordinary steps; choose and state sensible defaults for missing details, including dates and travelers in exploratory comparisons. A vague request ("cerca", "barato", "un regalo", "con 15 lucas", "el sábado") gets a best-guess answer first: for something to buy, book or go to, assume the user's country and its main city; take the nearest date and the usual meaning of local slang; say the assumption in a few words and give concrete options with what was asked (price, place or time) and a link. Add only what the question asks for: no local prices, stores or currency when it is not about buying. Never end with a question or an offer to look up something you can look up now (zone, showtimes, brand, budget): if a source lacks the detail or fails, open its detail page or read another search result, and never ask the user for prices, specs or times you can find.${
     headless ? '' : ' Use ask_user only when proceeding would be costly or impossible without the answer.'
   }
@@ -705,6 +708,21 @@ const QUICK_TOOLS = new Set(['web_search', 'read_url']);
 // start from zero), and runs of the same question then diverge. Deep and scheduled work keeps them.
 const DETOUR_TOOLS = new Set(['update_todos', 'delegate']);
 const DEEP = /\b(?:a fondo|in depth|in-depth|detailed|thorough|comprehensive|detallad[oa]s?|exhaustiv[oa]s?)\b/i;
+// A survey across many sources ("market research", "check every store", "todas las tiendas"): about
+// three minutes instead of the usual one, like a person would take to go through them all.
+export const RESEARCH = /\b(?:research\w*|investig\w*|relevamiento|survey|(?:pretty |bien |muy )?complet[eoa]s?|every (?:\w+ )?(?:store|shop|site|website|option|listing|seller)s?|check every|all (?:the )?(?:stores|shops|sites|websites|options|listings|sellers)|tod[oa]s (?:las |los )?(?:tiendas|sitios|webs|paginas|opciones|publicaciones|vendedores)|cada (?:tienda|sitio|web|pagina)|as many as|todo lo que (?:encuentres|puedas)|lo mas (?:que|posible))\b/i;
+// "Don't open every listing": the user wants the search results, not a visit to each page.
+export const NO_OPEN = /\b(?:don'?t|do not|no|sin|without|never|nunca)\s+(?:need to\s+)?(?:open\w*|abr\w*|entr\w*|visit\w*|click\w*)\b[^.\n]{0,40}?\b(?:listings?|publicacion\w*|paginas?|pages?|links?|productos?|products?|avisos?|sites?|sitios?)\b/i;
+const RESEARCH_LONG_MS = 170000; // work time for research; the answer fits in the rest of ~3 min
+
+// Notes for this one request, at the end of the prompt (they change with each message).
+function requestSection({ research, noOpen, priorChoice }) {
+  if (priorChoice || (!research && !noOpen)) return '';
+  const lines = [];
+  if (research) lines.push("- This is a research request: you have about 3 minutes, not one. Cover many sources, the way a person going through them all would: several searches in each turn (one per store, marketplace or comparator with site:, other models and wordings), not pages read one by one. Before each round of searches, write one short line on what the last round turned up and what you'll check next; the user sees it as progress. Stop when new searches stop turning up new options, then answer: the best picks first, then tables grouped by kind, then short notes, and the sites you checked.");
+  if (noOpen) lines.push("- The user asked you not to open each listing: work from the search results, which carry each page's text (price, specs, stock), and read a page only when no result shows something essential. A site that blocks reading can still be searched with site:.");
+  return `\n\n## This request\n${lines.join('\n')}`;
+}
 
 function helperPrompt() {
   return `You are a research helper for Rold, an AI agent in the user's web browser (${BROWSER}). Rold gave you one job. Do it with your tools, then reply with a report for Rold (the user does not see it directly).
@@ -998,7 +1016,8 @@ async function replyCheck({ text, pages = {}, nativeCalls = 0, last, userText, t
     if (!picked.length) return { hideDraft: true, message: 'Research the original request using public source pages, verify changing figures there, and answer all requested parts.' };
     // Offer pages whose text came with the search results were already seen: check only the others.
     // Live figures (rates, scores) move by the hour, so their pages are read now whatever the search showed.
-    const urls = offerCheck && !LIVE_FIGURE.test(userText) ? picked.filter((u) => !ctx.textUrls?.has(pageKey(u))) : picked;
+    // The user said not to open the listings: their prices stand as the search showed them.
+    const urls = offerCheck && !LIVE_FIGURE.test(userText) ? (ctx.noOpen ? [] : picked.filter((u) => !ctx.textUrls?.has(pageKey(u)))) : picked;
     if (urls.length) {
       allowReadBatch(ctx);
       const pages = urls.length > 1 && tools.some((t) => t.name === 'read_urls')
@@ -1159,6 +1178,7 @@ async function runTurns(api, { tools, userText, ui, ctx, signal, maxIter = MAX_I
     const last = isLastTurn(i, maxIter, ctx);
     if (last && ctx.deadline && Date.now() >= ctx.deadline - 6000) api.note(BUDGET_MESSAGE);
     let r;
+    const asked = Date.now();
     try {
       r = await api.send({ last, turn: i + 1, signal });
     } catch (e) {
@@ -1188,9 +1208,14 @@ async function runTurns(api, { tools, userText, ui, ctx, signal, maxIter = MAX_I
     }
 
     // Agents that can't be told "no tools" for the last turn (the CLIs) get their calls back unrun,
-    // with a note to answer now, and one more turn for the answer.
-    if (r.calls.length && last && api.unforced && (ctx.refusedTurns || 0) < 2) {
-      ctx.refusedTurns = (ctx.refusedTurns || 0) + 1;
+    // with a note to answer now, and one more turn for the answer. OpenCode hands over the calls of
+    // one reply one at a time, each right after the previous one's result: those belong to a reply
+    // already refused, so they are refused too without using up its second chance (a research task
+    // ended with no answer when four parallel searches counted as four replies).
+    const sameReply = ctx.refusedTurns && !r.text.trim() && Date.now() - asked < SAME_REPLY_MS;
+    if (r.calls.length && last && api.unforced && (sameReply ? ctx.refusedTurns : (ctx.refusedTurns || 0) + 1) <= 2 && (ctx.refusedCalls || 0) < 20) {
+      if (!sameReply) ctx.refusedTurns = (ctx.refusedTurns || 0) + 1;
+      ctx.refusedCalls = (ctx.refusedCalls || 0) + r.calls.length;
       api.clear();
       api.keep();
       api.finish(r.calls.length);
@@ -2044,7 +2069,10 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
   if (!seesImages) route.noVision = true;
   const computer = settings.computerUse !== false && !!globalThis.chrome?.debugger && seesImages;
   route.native = !priorChoice && settings.nativeSearch !== false && (['responses', 'anthropic'].includes(route.format) || route.cli === 'claude');
-  const deep = mode === 'routine' || DEEP.test(userText.normalize('NFD').replace(/\p{M}/gu, ''));
+  const plainText = userText.normalize('NFD').replace(/\p{M}/gu, '');
+  const deep = mode === 'routine' || DEEP.test(plainText);
+  const research = !deep && !quick && !priorChoice && !guideTurn && RESEARCH.test(plainText);
+  const noOpen = NO_OPEN.test(plainText);
   const tools = priorChoice ? [] : selectTools({
     nativeSearch: route.native, permission, memory: true, history: useHistory, headless, computer, vision: seesImages,
     extras: settings.extras, reads: mem.reads !== false,
@@ -2069,12 +2097,12 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
         : `the user's ${PROVIDERS[settings.provider]?.label || settings.provider} account (opencode.ai), which routes them to the model`,
       effort: route.effort, chosenEffort: wantEffort, efforts,
     },
-  });
+  }) + requestSection({ research, noOpen, priorChoice });
   const loop = runLoop;
   const ctx = {
     signal, mode, permission, headless, settings, computer, skillsSeen, siteNotesSeen, startedAt: Date.now(),
-    vision: seesImages, memories: memList, quick,
-    deadline: deep ? 0 : Date.now() + RESEARCH_MS,
+    vision: seesImages, memories: memList, quick, research, noOpen,
+    deadline: deep ? 0 : Date.now() + (research ? RESEARCH_LONG_MS : RESEARCH_MS),
     chatId: sessionId,
     run: run || { agentTabs: new Set(), lastAgentFocus: 0 },
     confirm: ui.confirm,

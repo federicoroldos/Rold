@@ -19,7 +19,7 @@ const deep = () => new Proxy(function () {}, {
   apply: () => deep(),
 });
 globalThis.chrome = deep();
-const { runAgent, OFFER_FIGURE, wantsPresearch, execTool, buildHistory, warmAgent } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
+const { runAgent, OFFER_FIGURE, RESEARCH, NO_OPEN, wantsPresearch, execTool, buildHistory, warmAgent } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
 
 const MODELS = {
   anthropic: ['claude-sonnet-5-5', 'messages'],
@@ -397,6 +397,20 @@ await test('opencode: tools asked for on the last turn come back unrun, and the 
   assert.equal(posted.filter((m) => m.type === 'result' && m.isError && /no time/.test(m.content[0].text)).length, 1);
 });
 
+await test('opencode: parallel calls handed over one at a time on the last turn still end in the answer', async () => {
+  // OpenCode passes each call of one reply only after the previous result: four searches asked
+  // for together on the last turn are four quick calls, not four replies.
+  let n = 0;
+  let refused = 0;
+  const { answer, posted } = await cliChat((m, emit) => {
+    if (m.type !== 'user' && m.type !== 'result') return;
+    if (m.type === 'result' && /no time for more tool calls/.test(m.content[0].text) && ++refused >= 4) return said('Montevideo ([gub.uy](https://www.gub.uy/a)).').forEach(emit);
+    emit({ type: 'call', id: `t${++n}`, name: 'rold_no_such_tool', args: {} });
+  }, { cli: 'opencode', userText: 'what is the capital of Uruguay', headless: false });
+  assert.match(answer, /Montevideo/);
+  assert.ok(posted.filter((m) => m.type === 'result' && /no time/.test(m.content[0].text)).length >= 4);
+});
+
 await test('codex: a connection warmed while the user types is the one the task uses', async () => {
   const { answer, posted, connects } = await cliChat((m, emit) => {
     if (m.type === 'user') said(LINKED).forEach(emit);
@@ -445,6 +459,19 @@ await test('questions that need the web start with the search run; chit-chat, pa
     'barco de Montevideo a Buenos Aires el 20 de diciembre, horarios y precio', 'flight prices Madrid to Rome Dec 3', 'precio hotel en Salto 12/1']) {
     assert.ok(!wantsPresearch(q), q);
   }
+});
+
+await test('surveys of many sources get the longer research time; "don\'t open the listings" is heard', async () => {
+  const plain = (t) => t.normalize('NFD').replace(/\p{M}/gu, '');
+  const laptops = 'do me a pretty complete market research for uruguay. i want the absolute best laptop specs you can find me for up to 1200usd. i need 32gb ram minimum. dont open every laptop listing, just fetch me model, rough specs, price, and store. check every uruguayan website you can find, like mercado libre, local shops, whatever.';
+  for (const q of [laptops, 'investigá precios de heladeras en todas las tiendas', 'buscá en cada tienda el iPhone 17 más barato', 'hacé un relevamiento de gimnasios en Pocitos', 'check every store for a PS6', 'compare all the stores selling the Pixel 11'])
+    assert.ok(RESEARCH.test(plain(q)), q);
+  for (const q of ['dólar hoy', 'cuánto sale un iphone 16', 'quién ganó el mundial 2026', 'abrí gmail y mandale un mail a Juan', 's25 fe vs pixel 10a'])
+    assert.ok(!RESEARCH.test(plain(q)), q);
+  for (const q of [laptops, 'no abras cada publicación, solo modelo y precio', "don't open the product pages", 'sin entrar a los links'])
+    assert.ok(NO_OPEN.test(plain(q)), q);
+  for (const q of ['abrí la página de Antel', 'no sé qué abrir', 'open the listing and read it'])
+    assert.ok(!NO_OPEN.test(plain(q)), q);
 });
 
 await test('Exa search results keep their page text, date and address; a rate limit is an error', async () => {

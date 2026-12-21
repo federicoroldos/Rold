@@ -6,7 +6,7 @@
 //   SRC="%LOCALAPPDATA%/Microsoft/Edge/User Data/Default/Local Extension Settings/<id>" \
 //   PROFILE=<test profile dir> node e2e/live.mjs "question" ["question 2" ...]
 // Env: BROWSER (msedge.exe), EFFORT (high), PROVIDER and MODEL (keep the user's), OUT (json file),
-// HEADFUL=1, TZ_EMU, TIMING=1, READ_ONLY=1.
+// HEADFUL=1, TZ_EMU, TIMING=1, READ_ONLY=1, NATIVE_SEARCH=0 or 1 (the provider's built-in web search off or on).
 // PROVIDER=claudecli, opencodecli or codexcli uses that coding agent CLI on this computer (run
 // node native/install.mjs <id> with the id this prints first). CLAUDE_MODE=files turns on
 // files and terminal in CLAUDE_FOLDER, and AUTO_APPROVE=1 approves what Rold asks (only for test
@@ -69,7 +69,7 @@ console.log('extension id', id);
 const results = [];
 let previousPermission;
 try {
-  const info = await run(async (effort, model, readOnly, provider, claude) => {
+  const info = await run(async (effort, model, readOnly, provider, claude, nativeSearch) => {
     const { settings: s } = await chrome.storage.local.get('settings');
     if (claude.cli) {
       const m = model || claude.model;
@@ -88,12 +88,13 @@ try {
     // This copy never refreshes the sign-in: OpenAI rotates refresh tokens, so a refresh here would
     // sign the user's real browser out. Without it, an expired token just fails the run.
     if (p.oauth) p.oauth.refresh = '';
+    if (nativeSearch) s.nativeSearch = nativeSearch === '1';
     const previousPermission = s.permission;
     if (readOnly) s.permission = 'read';
     s.effortByModel = { ...(s.effortByModel || {}), [`${s.provider}:${p.model}`]: effort };
     await chrome.storage.local.set({ settings: s });
-    return { provider: s.provider, model: p.model, effort, hoursLeft: p.oauth?.expires ? Math.round((p.oauth.expires - Date.now()) / 36e5) : null, permission: s.permission, previousPermission };
-  }, EFFORT, process.env.MODEL || '', !!process.env.READ_ONLY, process.env.PROVIDER || '', { cli: CLAUDE, model: CLI_MODELS[process.env.PROVIDER] || '', mode: process.env.CLAUDE_MODE || 'default', folder: process.env.CLAUDE_FOLDER || '' });
+    return { provider: s.provider, model: p.model, effort, nativeSearch: s.nativeSearch, hoursLeft: p.oauth?.expires ? Math.round((p.oauth.expires - Date.now()) / 36e5) : null, permission: s.permission, previousPermission };
+  }, EFFORT, process.env.MODEL || '', !!process.env.READ_ONLY, process.env.PROVIDER || '', { cli: CLAUDE, model: CLI_MODELS[process.env.PROVIDER] || '', mode: process.env.CLAUDE_MODE || 'default', folder: process.env.CLAUDE_FOLDER || '' }, process.env.NATIVE_SEARCH || '');
   ({ previousPermission } = info);
   console.log('setup', JSON.stringify(info));
   if (info.hoursLeft != null && info.hoursLeft < 1) throw new Error('The copied ChatGPT sign-in is about to expire; not refreshing it here.');

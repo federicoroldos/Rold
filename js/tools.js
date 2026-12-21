@@ -3107,7 +3107,7 @@ export const TOOLS = [
     kind: 'search',
     clientSearch: true, // replaced by the provider's native search when available
     description:
-      "Search the web. Returns titles, URLs and, for most results, text from the page itself (specs, listed prices, stock, dates), so a survey of many stores or sources often needs no page opened. The search engine doesn't know where the user is: for anything local (stores, prices, places, rates, news) put the country or city in the query. site:example.com limits a search to one site. Batch independent searches for broad questions, and read a page when the results didn't settle it or its figure changes by the hour.",
+      "Search the web. Returns titles, URLs and, for most results, text from the page itself (specs, listed prices, stock, dates), so a survey of many stores or sources often needs no page opened. The search engine doesn't know where the user is: for anything local (stores, prices, places, rates, news) put the country or city in the query. site:example.com limits a search to one site, also one that blocks reading its pages. Batch independent searches for broad questions, and read a page when the results didn't settle it or its figure changes by the hour.",
     parameters: obj({ query: str('The search query.'), max_results: int('Number of results, 1-15 (default 8).') }, ['query']),
     label: (a) => `Searching “${a.query}”`,
     async run({ query, max_results }, ctx) {
@@ -3181,7 +3181,7 @@ export const TOOLS = [
         snippet: blurbs.get(r.snippet) > 1 ? '' : r.snippet,
       })).filter((r) => !urls.has(r.url) && urls.add(r.url));
       const withText = results.some((r) => r.page);
-      if (withText) note += 'Results with page text show the page as the search engine last saw it (dated when known): enough for specs, listings and listed prices without opening the page; figures that move by the hour (exchange rates, scores, fares) may have changed since.\n\n';
+      if (withText) note += "Results with page text show the page itself as the search engine last saw it (dated when known): enough for specs, listings and listed prices without opening the page, and cited as that page (it is not a snippet); figures that move by the hour (exchange rates, scores, fares) may have changed since.\n\n";
       return {
         content: note + results.map((r, i) => `${r.regional ? `More results from a search in the user's region (snippets only):\n` : ''}${r.foreign ? 'Results from other countries, with page text:\n' : ''}${i + 1}. ${r.title}\n   ${r.url}${
           r.page ? `\n   Page text${r.date ? ` (as of ${r.date})` : ''}:\n${r.page.replace(/^/gm, '   ')}`
