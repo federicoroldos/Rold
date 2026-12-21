@@ -7,7 +7,7 @@ import { snapshotPage, describeEl, clickEl, findByLabel, findField, readField, f
 import { SKILLS, getSkill, skillText } from './skills.js';
 import { BROWSER, INTERNAL_URL, browserName } from './compat.js';
 import { loadPdf, pdfReading, pdfFind, isPdfUrl, pdfPageImages, pdfSparsePages } from './pdf.js';
-import { searchRegion } from './place.js';
+import { searchRegion, userPlace } from './place.js';
 
 const MAX_TEXT = 15000;
 const FETCH_TIMEOUT = 12000; // ms for read_url's direct fetch before it tries a tab
@@ -1272,10 +1272,20 @@ function needsScreenshot(page) {
 const canScreenshot = (ctx, tab) => ctx?.vision && !ctx.quick && (ctx.computer || tab?.active);
 const screenshotNote = (tabId) => `\nScreenshot available with screenshot (tab_id=${tabId}).`;
 
+// A site that walls off reading can still be searched: the search engine has its pages with their
+// text. Mercado Libre's product pages (articulo.…) carry the price; its listing pages aren't indexed.
+function searchInstead(url, type) {
+  if (!['security', 'login'].includes(type)) return '';
+  const h = hostOf(url);
+  const ml = /(^|\.)mercado(libre|livre)\./.exec(h);
+  const site = ml ? `articulo.${h.replace(/^(?:[\w-]+\.)*?(mercado(?:libre|livre)\.)/, '$1')}` : h;
+  return ` Its pages can still be found with web_search: site:${site} plus a description of what you want (results carry each page's text${ml ? ', with price and condition' : ''}).`;
+}
+
 function readBarrierResult(url, type, tabId) {
   const [what, detail] = READ_BARRIER[type];
   return {
-    content: `${host(url)} returned ${what}.${type === 'unavailable' ? ' Report the outage and move on; do not repeatedly retry the same failed action.' : tabId == null ? ' Use another source for this question.' : screenshotNote(tabId)}`,
+    content: `${host(url)} returned ${what}.${type === 'unavailable' ? ' Report the outage and move on; do not repeatedly retry the same failed action.' : tabId == null ? ` Use another source for this question.${searchInstead(url, type)}` : screenshotNote(tabId) + searchInstead(url, type)}`,
     isError: true,
     detail,
   };
@@ -2371,15 +2381,20 @@ export function parseExa(body, limit) {
   return out;
 }
 
-export async function searchExa(query, limit, signal) {
+// With the user's own free Exa key (Settings → Agent) searches count against their account, which
+// allows far more than the shared keyless one and isn't paced. A key Exa turns down is set aside
+// until it changes, and searches go on without it.
+let exaBadKey = '';
+export async function searchExa(query, limit, signal, key = '') {
+  if (key && key === exaBadKey) key = '';
   for (let tries = 0; ; tries++) {
-    if (Date.now() < exaRestUntil) throw new Error('Exa refused recent searches; resting');
-    await exaSlot();
+    if (!key && Date.now() < exaRestUntil) throw new Error('Exa refused recent searches; resting');
+    if (!key) await exaSlot();
     if (signal?.aborted) throw new DOMException('Stopped', 'AbortError');
     const time = AbortSignal.timeout(EXA_TIMEOUT);
     let limited = false;
     try {
-      const res = await fetch(EXA_URL, {
+      const res = await fetch(key ? `${EXA_URL}?exaApiKey=${encodeURIComponent(key)}` : EXA_URL, {
         method: 'POST',
         credentials: 'omit',
         signal: signal ? AbortSignal.any([signal, time]) : time,
@@ -2390,6 +2405,12 @@ export async function searchExa(query, limit, signal) {
       if (!limited && !res.ok) throw new Error(`Exa HTTP ${res.status}`);
       if (!limited) return parseExa(await res.text(), limit);
     } catch (e) {
+      if (key && /invalid api key|\b401\b|unauthori[sz]ed/i.test(e.message)) {
+        exaBadKey = key;
+        key = '';
+        tries--;
+        continue;
+      }
       if (!EXA_LIMITED.test(e.message)) throw e;
       limited = true;
     }
@@ -3100,6 +3121,23 @@ function noteRead(ctx, page) {
 }
 
 
+// "Pizzería cerca para cenar hoy" names no place, and Exa doesn't know where the user is: it
+// answered with Valencia and Madrid. A question about what's near gets the user's city and country
+// (from the time zone) added for Exa; the regional search already knows the country.
+const NEAR = /(?:^|[^\p{L}])(?:cerca|near(?:by)?|close to me|a domicilio|delivery|para (?:cenar|almorzar|comer|desayunar)|abiert[oa]s? (?:ahora|hoy)|open (?:now|today|tonight)|en mi (?:zona|barrio|ciudad)|in my (?:area|neighbou?rhood|city))(?![\p{L}])/iu;
+const PLACE_GIVEN = /(?:^|[^\p{L}])(?:en|in)\s+(?!mi\b|my\b|la zona\b|casa\b|home\b)\p{L}{3,}/iu;
+export function nearHere(query, place = userPlace()) {
+  if (!NEAR.test(query) || PLACE_GIVEN.test(query) || !place.country) return query;
+  const city = /^(?:America|Europe|Asia|Africa|Australia|Pacific|Atlantic)\//.test(place.zone || '') ? place.zone.split('/').pop().replace(/_/g, ' ') : '';
+  let es = '';
+  try { es = new Intl.DisplayNames(['es'], { type: 'region' }).of(place.country) || ''; } catch {}
+  const norm = (t) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const q = norm(query);
+  const add = [city, place.name || es].filter((w) => w && !q.includes(norm(w)));
+  if (add.length < [city, place.name || es].filter(Boolean).length) return query; // a place of theirs is already in it
+  return `${query} ${add.join(', ')}`;
+}
+
 export const TOOLS = [
   {
     name: 'web_search',
@@ -3122,7 +3160,7 @@ export const TOOLS = [
         .then((r) => (r.length && !offTopic(query, r) ? r : searchBing(query, limit, ctx.signal)));
       regional.catch(() => {}); // awaited below, or left behind once Exa has answered
       try {
-        results = await searchExa(query, limit, ctx.signal);
+        results = await searchExa(nearHere(query), limit, ctx.signal, ctx.settings?.exaKey?.trim());
         if (offTopic(query, results)) results = [];
       } catch (e) {
         if (e.name === 'AbortError') throw e;

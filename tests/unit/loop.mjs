@@ -303,9 +303,9 @@ for (const [cli, prefix] of [['claude', 'mcp__rold__'], ['opencode', 'rold_'], [
     assert.equal(start.model, CLI_PROVIDER[cli][1]);
     assert.equal(start.effort, CLI_PROVIDER[cli][2]);
     assert.equal(start.files, false);
-    // Only Claude Code has a web search of its own here; OpenCode and Codex use Rold's.
-    assert.equal(start.nativeSearch, cli === 'claude');
-    assert.equal(start.tools.some((t) => t.name === 'web_search'), cli !== 'claude');
+    // Every CLI searches with Rold's web_search (Exa), Claude Code too, whatever the setting.
+    assert.equal(start.nativeSearch, false);
+    assert.equal(start.tools.some((t) => t.name === 'web_search'), true);
     assert.ok(start.tools.every((t) => t.inputSchema), 'tools sent as MCP tools');
     if (prefix) assert.ok(start.system.includes(`${prefix}read_url`), 'tool names with their prefix');
     const result = posted.find((m) => m.type === 'result');
@@ -472,6 +472,33 @@ await test('surveys of many sources get the longer research time; "don\'t open t
     assert.ok(NO_OPEN.test(plain(q)), q);
   for (const q of ['abrí la página de Antel', 'no sé qué abrir', 'open the listing and read it'])
     assert.ok(!NO_OPEN.test(plain(q)), q);
+});
+
+await test('"the best X under Y" is research; a question about what is near gets the user\'s place', async () => {
+  const plain = (t) => t.normalize('NFD').replace(/\p{M}/gu, '');
+  for (const q of ['mejor celular gama media en uruguay por menos de 400 dólares', 'best laptop under $1000', 'la mejor tele hasta 600 usd'])
+    assert.ok(RESEARCH.test(plain(q)), q);
+  for (const q of ['mejor celular 2026', 'the best way to cook rice', 'completamente seguro?'])
+    assert.ok(!RESEARCH.test(plain(q)), q);
+  const { nearHere } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);
+  const uy = { zone: 'America/Montevideo', country: 'UY', name: 'Uruguay' };
+  assert.equal(nearHere('pizzería cerca para cenar hoy', uy), 'pizzería cerca para cenar hoy Montevideo, Uruguay');
+  assert.equal(nearHere('farmacia abierta ahora', uy), 'farmacia abierta ahora Montevideo, Uruguay');
+  for (const q of ['dólar hoy', 'how does a heat pump work', 'pizzería cerca del obelisco en buenos aires', 'pizzería cerca de pocitos montevideo', 'delivery de sushi en Punta del Este'])
+    assert.equal(nearHere(q, uy), q);
+});
+
+await test('"don\'t open the listings": page reads are refused unless the user gave the address', async () => {
+  let reads = 0;
+  const read = { name: 'read_url', kind: 'read', label: () => 'Reading', run: async () => { reads++; return { content: 'page '.repeat(50) }; } };
+  const ctx = { gate: async () => {}, noOpen: true, userText: 'mira https://exm.com.uy/notebooks y no abras cada publicacion' };
+  const ui = { step: () => 1, updateStep() {}, source() {} };
+  const r = await execTool([read], 'read_url', { url: 'https://pcstore.com.uy/x' }, ctx, ui);
+  assert.equal(r.isError, true);
+  assert.match(r.content, /not to open/);
+  assert.equal(reads, 0);
+  await execTool([read], 'read_url', { url: 'https://exm.com.uy/notebooks' }, ctx, ui);
+  assert.equal(reads, 1, "the user's own address is read");
 });
 
 await test('Exa search results keep their page text, date and address; a rate limit is an error', async () => {
