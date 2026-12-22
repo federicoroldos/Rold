@@ -419,6 +419,14 @@ function readPage(maxLen, docArg, selector, start, part) {
         marks.push(st);
       }
     } catch {}
+    // Parts a page leaves undrawn until they are scrolled to (content-visibility: auto) have no
+    // innerText, and in a tab in the background they are never drawn: a cinema's showtimes read as empty.
+    try {
+      const st = doc.createElement('style');
+      st.textContent = '*{content-visibility:visible !important}';
+      (doc.head || doc.documentElement).appendChild(st);
+      marks.push(st);
+    } catch {}
     text = root.innerText;
     // A cookie/consent banner (OneTrust, Didomi, Cookiebot, a site's own) is read ahead of the
     // article when it sits in the body: take its text out.
@@ -521,6 +529,17 @@ function readPage(maxLen, docArg, selector, start, part) {
     // A big block hidden only by an inline style may be the page waiting for its scripts: kept.
     clone.querySelectorAll('[aria-hidden="true"], [hidden], [style*="display:none" i], [style*="display: none" i]').forEach((e) => {
       if (isPanel(e)) return;
+      // A schedule's other days, in the page but hidden until their button is pressed.
+      const t = e.textContent || '';
+      if (t.length < 6000 && /\b\d{1,2}:\d{2}\b/.test(t)) {
+        const iso = [...e.attributes].map((a) => /^\d{4}-\d{2}-\d{2}$/.exec(a.value)?.[0]).find(Boolean);
+        // The block of something not on today at all: its days inside carry their own mark.
+        if ([...e.querySelectorAll('[hidden]')].some((x) => /\b\d{1,2}:\d{2}\b/.test(x.textContent || ''))) return;
+        if (iso || /^.{0,60}\b(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b.{0,12}\d/i.test(t.trim())) {
+          e.prepend(doc.createTextNode(` [Another day${iso ? `, ${iso}` : ''}: hidden on the page until it is picked] `));
+          return;
+        }
+      }
       if (!e.matches('[hidden], [aria-hidden="true"]') && (e.textContent || '').length > 300) return;
       e.remove();
     });
@@ -3315,6 +3334,8 @@ const DAY_TAB = (words) => new RegExp(`(?:^|\\n)[ \\t]*(?:${words})[ \\t]*(?:\\n
 const TODAY_TAB = DAY_TAB('hoy|today|hoje');
 const NEXT_TAB = DAY_TAB('mañana|manana|tomorrow|amanhã|amanha|pasado mañana|pasado manana');
 export const dayTabs = (text) => TODAY_TAB.test(text || '') && NEXT_TAB.test(text || '');
+export const DAYS_INSIDE = /\[Another day[^\]]*: hidden on the page until it is picked\]/;
+export const DAYS_INSIDE_NOTE = 'This page has a button per day, and this text already holds the other days too, each under its [Another day, date] mark: answer from the ones for the day asked, without opening the page.';
 export const DAY_TABS_NOTE = "This page shows one day at a time (tabs like Hoy / Mañana): the text is the day it opened on. For another day, open_tab it and click that day's tab, then read it; don't answer for that day from this text.";
 
 export const TOOLS = [

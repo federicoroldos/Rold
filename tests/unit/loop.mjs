@@ -672,6 +672,15 @@ await test('a model stuck on the answer of a research is asked again with less e
   } finally { LIMITS.stall = was; globalThis.fetch = fetchWas; }
 });
 
+await test('a rate is not a purchase, and a schedule with every day in its text needs no tab', async () => {
+  const { RATE } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
+  for (const q of ['a cuanto esta el dolar hoy en uruguay', 'cuánto vale el euro', 'cotización del real', 'bitcoin today']) assert.ok(RATE.test(q), q);
+  for (const q of ['cuanto sale un iphone 17 en dolares', 'precio de un aire acondicionado', 'cuanto esta el pasaje a colonia']) assert.ok(!RATE.test(q), q);
+  const { DAYS_INSIDE } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);
+  assert.ok(DAYS_INSIDE.test('[Another day, 2026-12-23: hidden on the page until it is picked] Funciones'));
+  assert.ok(!DAYS_INSIDE.test('Hoy Mañana'));
+});
+
 await test('at the top effort, a question looked up in three rounds is answered by a quick session, with every call of the last round', async () => {
   const fetchWas = globalThis.fetch;
   const was = Date.now;
