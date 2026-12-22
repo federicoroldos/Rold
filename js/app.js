@@ -1596,13 +1596,11 @@ function updateButton(busy) {
   b.classList.toggle('up-cta', updateWaiting());
 }
 
-// A green dot on Settings while an update waits.
+// The notice over the message box, and a green dot on Settings while an update (of Rold or its bridge) waits.
 function showUpdateDot() {
   const btn = $('#openSettings');
   if (!btn) return;
-  btn.classList.toggle('has-update', updateWaiting());
-  renderNotice();
-  btn.title = !updateWaiting() ? '' : update.latest ? `${update.latest} is available!` : 'An update is available';
+  renderNotice(); // also sets the dot
 }
 
 // When a Rold tab opens, check for an update in the background. One check every half hour is
@@ -1990,7 +1988,8 @@ const bridgeWaiting = () => HAS_NATIVE && updateChecked && !updateWaiting() && !
 function bridgeNote(close = false) {
   const self = bridgeSelfUpdates(settings.bridgeHost);
   return `<span>New bridge version available, please update.</span>
-    <button type="button" class="btn small up-cta" data-bridgeup ${bridgeBusy ? 'disabled' : ''}>${bridgeBusy || (self ? 'Update' : 'Copy command')}</button>${close ? `
+    ${close && !self ? '<button type="button" class="btn small up-cta" data-bridgeset>Settings</button>' // the command to copy is there
+    : `<button type="button" class="btn small up-cta" data-bridgeup ${bridgeBusy ? 'disabled' : ''}>${bridgeBusy || (self ? 'Update' : 'Copy command')}</button>`}${close ? `
     <button type="button" class="icon-btn" data-bridgelater title="Not now">${ICONS.x}</button>` : ''}`;
 }
 
@@ -1998,6 +1997,9 @@ function renderNotice() {
   const waiting = bridgeWaiting();
   const el = $('#notice');
   const rold = updateWaiting();
+  const btn = $('#openSettings');
+  btn.classList.toggle('has-update', rold || waiting);
+  btn.title = rold ? (update.latest ? `${update.latest} is available!` : 'An update is available') : waiting ? 'New bridge version available' : '';
   el.hidden = rold ? settings.updateSkipped === updateId() : !waiting || settings.bridgeSkipped === BRIDGE.host;
   el.innerHTML = el.hidden ? '' : !rold ? bridgeNote(true) : `<span>New Rold version available, please update.</span>
     <button type="button" class="btn small up-cta" data-roldup ${updateStep ? 'disabled' : ''}>${esc(updateStep || updateLabel())}</button>
@@ -2684,6 +2686,7 @@ function bind() {
   bindSettings();
   $('#notice').addEventListener('click', (e) => {
     if (e.target.closest('[data-roldup]')) return updateClick();
+    if (e.target.closest('[data-bridgeset]')) return openSettings(connectedCli());
     if (e.target.closest('[data-bridgeup]')) return bridgeClick();
     if (!e.target.closest('[data-bridgelater]')) return;
     // It stays in Settings; the next version shows here again.
