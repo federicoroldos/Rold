@@ -1090,6 +1090,10 @@ async function waitForText(tabId, ctx, timeout = 20000, needPrices = false) {
     // A visible loading message is stronger evidence than a stable page shell.
     if (p?.failed) return; // An explicit error overrides a stale loading label.
     if (p?.loading && Date.now() - start < Math.min(timeout, 12000)) continue;
+    // A store's results list is complete once the page has loaded: read it now, without
+    // waiting for the drawn text to settle (it may never be drawn in the background).
+    // While still loading, give the rest of the data a moment to arrive.
+    if (p?.listed && wantsTab(t.url) && (t.status === 'complete' || Date.now() - start > 3000)) return 'listed';
     const n = p ? p.n : -1;
     const done = t.status === 'complete';
     // Scripts still fetching data (scoreboards, social feeds) add requests before their text shows.
@@ -1160,6 +1164,10 @@ function pageProgress(store) {
     prices: store ? (storeText.match(new RegExp(store.price, 'g')) || []).length
       : (text.slice(0, 40000).match(/(?:US\$|U\$S|\$U|R\$|[$€£])\s?\d|\b(?:USD|UYU|ARS|MXN|CLP|COP|PEN|BRL|EUR|GBP)\s?\d/g) || []).length,
     cards: document.querySelectorAll('.poly-card, .ui-search-result__wrapper, .ui-pdp-price, .ui-pdp-container').length,
+    // A results list, drawn or only in the page's data: a background tab may never draw it
+    // (Mercado Libre signed in), but storeListings reads it from the data.
+    listed: document.querySelectorAll('.poly-card, .ui-search-result__wrapper').length > 0
+      || [...document.scripts].some((x) => /\\?"polycard\\?":\{/.test(x.textContent || '')),
     empty: store ? new RegExp(store.empty, 'i').test(storeText)
       : /no hay publicaciones que coincidan|no encontramos (publicaciones|resultados)|não há anúncios que correspondam/i.test(text.slice(0, 20000)),
   };
@@ -1385,8 +1393,10 @@ async function readViaTab(url, ctx, needPrices = false, part = 0) {
   const tab = await openAgentTab(url, ctx, false, false);
   let retain = false;
   try {
-    if ((await waitForText(tab.id, ctx, ctx.quick ? 3500 : 20000, needPrices)) === 'bot') return { barrier: 'security' };
-    if (!ctx.quick) await nudgeLazy(tab.id, ctx);
+    const waited = await waitForText(tab.id, ctx, ctx.quick ? 3500 : 20000, needPrices);
+    if (waited === 'bot') return { barrier: 'security' };
+    // A results list needs no scrolling: its listings are all in the page already.
+    if (!ctx.quick && waited !== 'listed') await nudgeLazy(tab.id, ctx);
     const now = await chrome.tabs.get(tab.id);
     if (wallUrl(now.url)) return { barrier: 'security' };
     const type = await inject(tab.id, readPageType);
@@ -1543,8 +1553,9 @@ function storeListings() {
     return { kind: 'product', text: `[Product page: ${title}${p ? ` | price ${money(p)}` : ''}${before ? ` (was ${money(before)})` : ''}${sub ? ` | ${sub}` : ''}. Prices: USD = US dollars ("US$" on the site), ${local} = local currency ("$").]` };
   }
   // The page's own state (a script holding JSON): the site's dollar rate.
-  const state = [...document.scripts].map((s) => s.textContent || '').filter((t) => t.includes('"conversions"') || t.includes('"next_page"')).join('\n');
-  const rate = Number((new RegExp(`"conversions":\\{"usd_${local.toLowerCase()}":([\\d.]+)`).exec(state) || [])[1]) || 0;
+  let state = [...document.scripts].map((s) => s.textContent || '').filter((t) => t.includes('"conversions"') || t.includes('"next_page"')).join('\n');
+  const rateIn = (t) => Number((new RegExp(`"conversions":\\{"usd_${local.toLowerCase()}":([\\d.]+)`).exec(t) || [])[1]) || 0;
+  let rate = rateIn(state);
   const cards = [...document.querySelectorAll('.poly-card')];
   const list = cards.length ? cards : [...document.querySelectorAll('.ui-search-result__wrapper')];
   const items = [];
@@ -1592,6 +1603,130 @@ function storeListings() {
     if (filters.length >= 14) break;
   }
   const applied = [...document.querySelectorAll('.ui-search-applied-filters .andes-tag__label, .ui-search-applied-filters .andes-tag')].map(txt).filter((x, i, all) => x && all.indexOf(x) === i).slice(0, 8);
+  // A tab in the background may never draw the results (signed in, the page waits until it is
+  // seen), but the page carries them as data from the start: read the listings from there.
+  let total = txt(document.querySelector('.ui-search-search-result__quantity-results'));
+  let query = (document.querySelector('input[name="as_word"]')?.value || '').trim();
+  if (!items.length) {
+    // The data sits in a script, wrapped differently from one visit to another: as an object
+    // (_n.ctx.r={…}) or streamed inside a quoted string (_n.ctx.s["nr"].q("0:{\\"…")). Unquote the
+    // strings that hold listings, then find each piece by its own key and read just that object.
+    const unquote = (t) => {
+      const out = [];
+      for (let i = t.indexOf('"'); i >= 0 && i < t.length; i = t.indexOf('"', i + 1)) {
+        let j = i + 1;
+        while (j < t.length && t[j] !== '"') j += t[j] === '\\' ? 2 : 1;
+        const lit = t.slice(i, j + 1);
+        if (lit.length > 200 && lit.includes('\\"polycard\\":{')) {
+          // JavaScript escapes JSON lacks: \xNN and \' (an escaped backslash is kept as it is).
+          const json = lit.replace(/\\(?:x([0-9a-fA-F]{2})|(')|\\)/g, (m, hex, q) => (hex ? `\\u00${hex}` : q ? q : m));
+          try { out.push(JSON.parse(json)); } catch {}
+        }
+        i = j;
+      }
+      return out.join('\n');
+    };
+    const data = [...document.scripts].map((x) => x.textContent || '').map((t) => [
+      t.includes('"polycard":{') ? t : '',
+      t.includes('\\"polycard\\":{') ? unquote(t) : '',
+    ].join('\n')).filter((t) => t.trim()).join('\n');
+    // The next page, the dollar rate and the site's own filters are in the same data.
+    if (data) {
+      state = `${state}\n${data}`;
+      rate ||= rateIn(data);
+    }
+    const objectAt = (at) => {
+      let depth = 0;
+      let str = false;
+      let esc = false;
+      for (let i = at; i < data.length; i++) {
+        const ch = data[i];
+        if (str) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') str = false; continue; }
+        if (ch === '"') str = true;
+        else if (ch === '{') depth++;
+        else if (ch === '}' && --depth === 0) { try { return JSON.parse(data.slice(at, i + 1)); } catch { return null; } }
+      }
+      return null;
+    };
+    const objects = (key) => {
+      const out = [];
+      for (let at = data.indexOf(key); at >= 0 && out.length < 120; at = data.indexOf(key, at + key.length)) {
+        const o = objectAt(at + key.length - 1);
+        if (o) out.push(o);
+      }
+      return out;
+    };
+    const seen = new Set();
+    const cardsData = objects('"polycard":{').filter((pc) => {
+      const id = pc?.metadata?.id || pc?.unique_id;
+      if (!id || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+    // "Sampler {icon_cockade}" with its values: the words, without the icons.
+    const fill = (o) => (o && typeof o.text === 'string' ? o.text.replace(/\{(\w+)\}/g, (_, k) => {
+      const v = (o.values || []).find((x) => x.key === k);
+      return v?.pill?.text || v?.label?.text || '';
+    }).replace(/\s+/g, ' ').trim() : '');
+    const cash = (p) => {
+      if (!p || typeof p.value !== 'number') return null;
+      const whole = Math.trunc(p.value).toLocaleString('es-UY');
+      const cents = Math.round((p.value % 1) * 100);
+      return { usd: p.currency === 'USD', amount: whole + (cents ? `,${String(cents).padStart(2, '0')}` : '') };
+    };
+    for (const pc of cardsData) {
+      if (!pc?.components) continue;
+      const part = (type) => pc.components.find((c) => c.type === type)?.[type];
+      const title = String(part('title')?.text || '').replace(/\s+/g, ' ').trim();
+      const href = pc.metadata?.url || '';
+      const p = part('price') || {};
+      const price = cash(p.current_price);
+      if (!title || !href || !price) continue;
+      const prev = (p.price_labels || []).flatMap((l) => l.values || []).find((v) => v.key === 'previous_price')?.price;
+      items.push({
+        title,
+        url: clean(/^https?:/.test(href) ? href : `https://${href}`),
+        price,
+        before: cash(prev),
+        off: fill(p.discount_polylabel),
+        other: null,
+        condition: part('item_condition')?.text
+          || ({ r: 'Reacondicionado', u: 'Usado', c: 'Caja abierta' }[((/\b(reacondicionad|usad|caja abierta)/i.exec(title) || [])[1] || '').charAt(0).toLowerCase()])
+          || 'Nuevo',
+        seller: fill(part('seller')).replace(/^Por\s+/i, ''),
+        shipping: [].concat(part('shipping_v2') || part('shipping') || []).map(fill).filter(Boolean).join(' '),
+        rating: fill(part('review_compacted')),
+        attrs: (part('attributes_list')?.texts || []).join(', '),
+        ad: pc.metadata?.is_pad === 'true' || /click1\.mercadoli/.test(href),
+      });
+      if (items.length >= 60) break;
+    }
+    // A sidebar block ({"type":"TOTAL_RESULTS",…}): the object that opens just before its type.
+    const block = (type) => {
+      const at = data.indexOf(`"type":"${type}"`);
+      return at < 0 ? null : objectAt(data.lastIndexOf('{', at));
+    };
+    if (items.length) {
+      total ||= block('TOTAL_RESULTS')?.text || '';
+      try { query ||= JSON.parse(`"${(/"query":"((?:[^"\\]|\\.)*)"/.exec(data) || [])[1] || ''}"`); } catch {}
+      for (const f of block('APPLIED_FILTERS')?.filters || []) {
+        const name = f?.values?.[0]?.name || f?.name;
+        if (name && !applied.includes(name) && applied.length < 8) applied.push(name);
+      }
+      if (!filters.length) {
+        for (const g of block('AVAILABLE_FILTERS')?.filters || []) {
+          if (g?.type === 'highlighted') continue; // a switch repeated further down the list
+          const options = (g?.values || []).slice(0, 8).map((v) => ({
+            label: v?.name || '',
+            count: String(v?.results ?? (/applied_value_results%3D(\d+)/.exec(v?.url || '') || [])[1] ?? ''),
+            url: v?.url ? clean(v.url) : '',
+          })).filter((o) => o.label && o.url);
+          if (g?.name && options.length) filters.push({ name: g.name, options });
+          if (filters.length >= 14) break;
+        }
+      }
+    }
+  }
   // The "Siguiente" link is drawn with href="" (it would read as this same page); the page's
   // state has the real next page (…_Desde_49…).
   const unjson = (s) => { try { return JSON.parse(`"${s}"`); } catch { return ''; } };
@@ -1609,8 +1744,8 @@ function storeListings() {
   }
   return {
     kind: 'list',
-    query: (document.querySelector('input[name="as_word"]')?.value || '').trim(),
-    total: txt(document.querySelector('.ui-search-search-result__quantity-results')),
+    query,
+    total,
     sort: txt(document.querySelector('.ui-search-sort-filter .andes-dropdown__display-values')),
     applied,
     items,

@@ -132,6 +132,15 @@ try {
     }
     if (!msg) { const { chats = {} } = await run(() => chrome.storage.local.get('chats')); const c = Object.values(chats).sort((a, b) => b.updated - a.updated)[0]; msg = [...(c?.messages || [])].reverse().find((m) => m.role === 'assistant') || null; if (msg) msg = { ...msg, text: '(timeout) ' + (msg.text || ''), doneAt: 0 }; }
     const seconds = Math.round((msg?.doneAt && msg.ts ? msg.doneAt - msg.ts : Date.now() - started) / 100) / 10;
+    // The chat's title is written by the model alongside the task: wait a little for it.
+    let title = '';
+    for (let i = 0; i < 10; i++) {
+      const { chats = {} } = await run(() => chrome.storage.local.get('chats'));
+      title = Object.values(chats).sort((a, b) => b.updated - a.updated)[0]?.title || '';
+      if (title && title !== q.trim().slice(0, 60)) break;
+      await sleep(2000);
+    }
+    console.log(`title: ${title}`);
     const log = msg?.log || [];
     const r = { q, seconds, answer: msg ? msg.error ? 'ERROR: ' + msg.error : msg.text : '(timeout)', tools: log.map((e) => `${e.error ? '✗' : ''}${e.name}(${String(typeof e.args === 'string' ? e.args : JSON.stringify(e.args || {})).slice(0, 160)}) → ${String(e.detail || '').slice(0, 60)}`), log, ...(process.env.TIMING ? { timeline, sources: msg?.sources, steps: msg?.steps } : {}) };
     results.push(r);

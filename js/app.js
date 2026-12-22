@@ -3,7 +3,7 @@ import {
   getMemories, saveMemories, getRoutines, saveRoutine, deleteRoutine, clearReads,
 } from './storage.js';
 import { renderMarkdown, esc } from './markdown.js';
-import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, CLI_NAMES, bridgeCmd, nativeRuntime, modelName, warmAgent } from './agent.js';
+import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, CLI_NAMES, bridgeCmd, nativeRuntime, modelName, warmAgent, generateTitle } from './agent.js';
 import { clearPoint, setBlockedSites } from './tools.js';
 import { connectChatGPT } from './oauth.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
@@ -551,6 +551,19 @@ function editTitle() {
   input.addEventListener('blur', () => finish(true));
 }
 
+// A new chat starts with its first message as its title; the model then names it in a few
+// words while the task runs. A title the user changed in the meantime is kept.
+async function nameChat(target, text) {
+  const placeholder = target.title;
+  let title = '';
+  try { title = await generateTitle({ settings, text, signal: AbortSignal.timeout(60000) }); } catch {}
+  if (!title || target.title !== placeholder || chats[target.id] !== target) return;
+  target.title = title;
+  renderChatList();
+  await saveChat(target).catch(() => {});
+  if (chat === target && !$('.title-input')) renderTopTitle();
+}
+
 function renderThread() {
   const msgs = chat?.messages || [];
   $('#main').classList.toggle('is-empty', !msgs.length);
@@ -1070,6 +1083,7 @@ async function send(text, { regenerate = false, target = null, files = null, gui
     thisChat = { id: uid(), title: text.slice(0, 60), created: Date.now(), updated: Date.now(), messages: [] };
     chats[thisChat.id] = thisChat;
     chat = thisChat;
+    nameChat(thisChat, text);
   }
   const onScreen = () => chat === thisChat;
   endGuide(thisChat.id);
