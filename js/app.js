@@ -40,6 +40,7 @@ const ICONS = {
   check: ic('<path d="m5 12 5 5 9-10"/>'),
   x: ic('<path d="M6 6l12 12M18 6 6 18"/>'),
   chevron: ic('<path d="m6 9 6 6 6-6"/>'),
+  plug: ic('<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>'),
   gauge: ic('<path d="M4.5 18.5a9 9 0 1 1 15 0"/><path d="m12 14 4-5"/><circle cx="12" cy="14" r="1.2"/>'),
   page: ic('<path d="M4 5a2 2 0 0 1 2-2h9l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M14 3v5h5"/>'),
   key: ic('<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 8.8-8.8M16 7l3 3M18.5 4.5l2 2"/>'),
@@ -147,6 +148,10 @@ function shell() {
               <button type="button" class="tool-btn" id="modelPill" title="Model"></button>
               <div class="popover" id="modelMenu" hidden></div>
             </div>
+            <div class="tool-wrap">
+              <button type="button" class="tool-btn" id="providerPill" title="Provider"></button>
+              <div class="popover" id="providerMenu" hidden></div>
+            </div>
             <div class="tool-wrap" id="effortWrap" hidden>
               <button type="button" class="tool-btn" id="effortPill"></button>
               <div class="popover effort-menu" id="effortMenu" hidden></div>
@@ -159,7 +164,7 @@ function shell() {
               <button type="button" class="tool-btn" id="ccModePill"></button>
               <div class="popover perm-menu" id="ccModeMenu" hidden></div>
             </div>
-            <span class="spacer"></span>
+            <div class="bar-end">
             <div class="mode-switch" id="modeSwitch" role="radiogroup" aria-label="Send to" title="Switch with Tab">
               <span class="ms-thumb"></span>
               <button type="button" role="radio" aria-checked="true" data-im="chat">Chat</button>
@@ -167,6 +172,7 @@ function shell() {
             </div>
             <button type="button" class="icon-btn" id="pauseBtn" title="Pause and take over" hidden>${ICONS.pause}</button>
             <button type="submit" class="send-btn" id="sendBtn" title="Send (Enter)">${ICONS.send}</button>
+            </div>
           </div>
         </form>
       </div>
@@ -217,76 +223,89 @@ function toast(msg) {
 // time of day changes (not on every tick), and never the same one twice in a row.
 const GREETINGS = {
   night: [
-    'Burning the midnight oil?',
-    "Still up? What's on your mind?",
-    'Late night rabbit hole?',
-    'What are we looking into tonight?',
-    "Can't sleep? Let's find something out.",
-    'Quiet hours. What do you need?',
-    "What's keeping you up?",
-    'One more thing before bed?',
-    'Night owl mode. Where to?',
-    'The internet never sleeps. What are we digging into?',
+    'Hello, night owl',
+    "The moon's up too",
+    'Just one more tab',
+    'Quiet hours, good company',
+    'Midnight snack for the mind?',
+    "Can't sleep either?",
+    'The late show',
+    'Soft lamp, big questions',
+    'Still up, still curious',
+    'The house is asleep',
   ],
   early: [
-    "Early start. What's first?",
-    "Good morning. What's on the list?",
-    'Up before everyone. What do you need?',
-    'Coffee and a question?',
-    'What are we looking into this morning?',
-    'Fresh day. Where do we start?',
-    'Morning. What should we check first?',
-    'Quiet morning. What can I dig up?',
+    'Hello, early bird',
+    'You beat the sun',
+    'First light, first thought',
+    'The kettle is on',
+    'Before the world wakes up',
+    'Slippers and big ideas',
+    'Shh, everyone is asleep',
+    'A brand new day, still warm',
   ],
   morning: [
-    'Good morning. What are we working on?',
-    'What are we looking into this morning?',
-    'Morning. Where should we start?',
-    "What's on today's list?",
-    'Any questions before lunch?',
-    'What should we tackle first?',
-    "Ready when you are. What's the plan?",
-    "What's the first thing on your mind?",
-    "Morning momentum. What's next?",
-    'What are we figuring out today?',
+    'Coffee and curiosity?',
+    'Morning, sunshine',
+    'Fresh cup, fresh tab',
+    'Look who it is',
+    'Well, good morning',
+    'Stretch first, then questions',
+    'Second coffee?',
+    'Toast and a good question',
+    'A good day to wonder',
+    "Oh good, you're here",
   ],
   midday: [
-    'Lunch break research?',
-    "Good afternoon. What's next?",
-    'Halfway through the day. What do you need?',
-    'What are we looking into this afternoon?',
-    'Midday check in. What can I find?',
-    'Something to read over lunch?',
-    "What's on the afternoon agenda?",
-    'Quick question over lunch?',
+    'Lunch and a little wander?',
+    'Halfway there',
+    'Something good for lunch?',
+    'Crumbs on the keyboard',
+    'A little midday mischief',
+    'Take the long lunch',
+    'Hello, sandwich hour',
+    'Sun is up, so are we',
   ],
   afternoon: [
-    'What are we looking into this afternoon?',
-    "Good afternoon. What's on your mind?",
-    'Afternoon. Where should we dig?',
-    'What can I take off your plate?',
-    'Need a hand with something?',
-    "What's left on today's list?",
-    'Afternoon slump? Hand me the busywork.',
-    'What are we figuring out next?',
-    "Let's knock something out. What is it?",
-    'Curious about something?',
+    'Back at it',
+    "The three o'clock wobble",
+    'Tea and a tangent?',
+    'Afternoon, you',
+    'A biscuit might help',
+    'Good to see you again',
+    'Shall we wander?',
+    'One small thing at a time',
+    "What's tickling your brain?",
+    'Follow that thought',
   ],
   evening: [
-    'Good evening. What are we looking into?',
-    "Evening. What's on your mind?",
-    'Winding down or just getting started?',
-    'What should we look up tonight?',
-    'Planning tomorrow or exploring tonight?',
-    'What are we looking into tonight?',
-    'Anything you meant to look up today?',
-    'Relaxed evening research?',
-    'Deciding on dinner, or something else?',
-    'What caught your eye today?',
+    'Golden hour thinking',
+    'Evening, you',
+    'Shoes off, tabs open',
+    'What a day, huh?',
+    'Something simmering?',
+    'Blanket and a rabbit hole?',
+    'Dinner first, or curiosity?',
+    'The cozy part of the day',
+    'Home stretch',
+    'Pull up a chair',
   ],
-  monday: ["Monday. Let's get ahead of the week.", 'New week, new questions. Where to?'],
-  friday: ["Friday afternoon. What's left before the weekend?", 'Almost the weekend. What do we need?'],
-  weekend: ['Weekend mode. What are we exploring?', "Slow weekend? Let's find something interesting.", 'Any weekend plans to look up?'],
+  monday: [
+    'Easy does it, Monday',
+    'Hello again, Monday',
+    'Monday, but gently',
+  ],
+  friday: [
+    'That Friday feeling',
+    'Nearly there, Friday friend',
+    'Friday, at last',
+  ],
+  weekend: [
+    'No alarms today',
+    'Weekend wandering',
+    'Slow days, good questions',
+    'Pajamas are fine here',
+  ],
 };
 
 function greetingPool(d = new Date()) {
@@ -668,7 +687,9 @@ function renderModelPill() {
   const cfg = settings.providers[key];
   const model = cfg.model ? modelName(cfg.model) : 'Choose a model';
   const signedIn = hasCredentials(cfg);
-  $('#modelPill').innerHTML = `${ICONS.chip}<span class="t-main${cfg.model ? '' : ' t-empty'}">${esc(model)}</span><span class="t-sub">${p.label}</span>${signedIn ? '' : '<span class="t-warn">Sign in</span>'}`;
+  $('#modelPill').innerHTML = `${ICONS.chip}<span class="t-main${cfg.model ? '' : ' t-empty'}">${esc(model)}</span>`;
+  $('#providerPill').innerHTML = `${ICONS.plug}<span class="t-label">${p.label}</span>${signedIn ? '' : '<span class="t-warn">Sign in</span>'}`;
+  $('#providerPill').title = `Provider: ${p.label}`;
   $('#modelPill').title = cfg.model ? `Model: ${model} (${cfg.model}) on ${p.label}` : `No model chosen on ${p.label}`;
   renderEffortPill();
 }
@@ -751,9 +772,14 @@ function fitMenu(menu) {
   const r = menu.getBoundingClientRect();
   const room = r.top < 8 ? r.bottom - 8 : r.bottom > innerHeight - 8 ? innerHeight - 8 - r.top : 0;
   if (room) menu.style.maxHeight = `${Math.max(120, room)}px`;
+  // Same sideways, for a button near the right edge of a narrow panel.
+  menu.style.left = '';
+  const over = menu.getBoundingClientRect().right - (innerWidth - 8);
+  if (over > 0) menu.style.left = `${-over}px`;
+  menu.querySelector('.mm-item.active')?.scrollIntoView({ block: 'nearest' });
 }
 
-const MENUS = ['modelMenu', 'effortMenu', 'permMenu', 'ccModeMenu'];
+const MENUS = ['modelMenu', 'providerMenu', 'effortMenu', 'permMenu', 'ccModeMenu'];
 function closeMenus(except) {
   MENUS.forEach((id) => id !== except && ($('#' + id).hidden = true));
 }
@@ -784,7 +810,7 @@ function modelOptions(cfg) {
   return none + list.map((m) => `<option value="${esc(m)}" ${m === cfg.model ? 'selected' : ''} title="${esc(m)}">${esc(modelName(m))}</option>`).join('');
 }
 
-function renderModelMenu() {
+function renderProviderMenu() {
   const items = Object.entries(PROVIDERS)
     .map(([key, p]) => {
       const cfg = settings.providers[key];
@@ -795,14 +821,28 @@ function renderModelMenu() {
       </button>`;
     })
     .join('');
+  $('#providerMenu').innerHTML = `${items}
+    <button type="button" class="mm-manage" data-manage>${ICONS.key}<span>Accounts and settings</span></button>`;
+}
+
+function toggleProviderMenu(show) {
+  const menu = $('#providerMenu');
+  const open = show ?? menu.hidden;
+  if (open) { closeMenus('providerMenu'); renderProviderMenu(); }
+  menu.hidden = !open;
+  if (open) fitMenu(menu);
+}
+
+// The models of the provider in use, and nothing else.
+function renderModelMenu() {
   const cfg = settings.providers[settings.provider];
-  $('#modelMenu').innerHTML = `
-    <div class="mm-title">Provider</div>${items}
-    <div class="mm-title">Model</div>
-    <div class="mm-model">
-      <select id="mmModel">${modelOptions(cfg)}</select>
-    </div>
-    <button type="button" class="mm-manage" id="mmManage">${ICONS.key}<span>Accounts and settings</span></button>`;
+  const list = [...(cfg.models || [])];
+  if (cfg.model && !list.includes(cfg.model)) list.unshift(cfg.model);
+  $('#modelMenu').innerHTML = list.length
+    ? list.map((m) => `<button type="button" class="mm-item ${m === cfg.model ? 'active' : ''}" data-model="${esc(m)}" title="${esc(m)}">
+      <span class="mm-text"><span class="mm-name">${esc(modelName(m))}</span></span>${m === cfg.model ? ICONS.check : ''}</button>`).join('')
+    : `<div class="mm-title">${hasCredentials(cfg) ? 'No models loaded yet' : `${PROVIDERS[settings.provider].label} is not connected`}</div>
+      <button type="button" class="mm-manage" data-manage>${ICONS.key}<span>Accounts and settings</span></button>`;
 }
 
 function toggleModelMenu(show) {
@@ -810,7 +850,7 @@ function toggleModelMenu(show) {
   const open = show ?? menu.hidden;
   if (open) { closeMenus('modelMenu'); renderModelMenu(); }
   menu.hidden = !open;
-  if (open) fitMenu(menu);
+  if (open) { fitMenu(menu); refreshModels(settings.provider, 10 * 60000); }
 }
 
 // ---------------------------------------------------------------------------
@@ -1490,6 +1530,7 @@ function openSettings(tab = settings.provider) {
   for (const k of Object.keys(PROVIDERS)) {
     const c = settings.providers[k];
     if (hasCredentials(c) && modelsStale(k, c)) loadModels(k);
+    else refreshModels(k, 10 * 60000);
   }
   for (const k in quietErr) delete quietErr[k];
   autoConnect();
@@ -1811,6 +1852,46 @@ function modelsStale(key, cfg) {
   return !list.length || !cfg.efforts || (key !== 'chatgpt' && !cfg.vision) || !list.every((m) => modelAllowed(key, m)) || !modelAllowed(key, cfg.model);
 }
 
+// Providers add models all the time: the lists of connected accounts are asked for again in the
+// background, when Rold opens or a list is about to be seen, if older than maxAge. Whatever goes
+// wrong, the list already there and the connection stay as they are.
+const HOUR = 3600000;
+const refreshTried = {}; // provider -> when this page last asked
+async function refreshModels(key, maxAge = HOUR) {
+  const cfg = settings.providers[key];
+  if (!hasCredentials(cfg) || (PROVIDERS[key].cli && !HAS_NATIVE)) return;
+  if (Date.now() - Math.max(cfg.modelsAt || 0, refreshTried[key] || 0) < maxAge) return;
+  refreshTried[key] = Date.now();
+  const seq = loadSeq[key] || 0;
+  const draft = structuredClone(cfg);
+  let models = [];
+  try { models = await listModels(key, draft); } catch { return; }
+  if (!models.length || seq !== (loadSeq[key] || 0)) return; // Settings loaded it meanwhile
+  const fresh = { models, modelsAt: Date.now() };
+  for (const f of ['efforts', 'vision', 'apis', 'version']) if (draft[f]) fresh[f] = draft[f];
+  // Only these fields are written, over what is stored now: the user may have changed something
+  // here or in another tab while the list loaded. The model in use is never changed.
+  const put = (s) => {
+    const c = s.providers[key];
+    if (!hasCredentials(c) || (c.apiKey || '') !== (cfg.apiKey || '')) return false;
+    const kept = c.model && !models.includes(c.model) ? c.efforts?.[c.model] : null;
+    Object.assign(c, fresh, kept ? { efforts: { ...fresh.efforts, [c.model]: kept } } : {});
+    return true;
+  };
+  if (!put(settings)) return;
+  const stored = await getSettings();
+  if (put(stored)) await saveSettings(stored);
+  renderModelPill();
+  if (key === settings.provider && !$('#modelMenu').hidden) {
+    const top = $('#modelMenu').scrollTop;
+    renderModelMenu();
+    fitMenu($('#modelMenu'));
+    $('#modelMenu').scrollTop = top;
+  }
+  const select = $(`#settingsModal .pane[data-pane="${key}"] [data-f="model"]`);
+  if (select && document.activeElement !== select) select.innerHTML = modelOptions(settings.providers[key]);
+}
+
 // Load the provider's model list (runs automatically when a key is entered).
 // quiet: an automatic try to connect a CLI (see autoConnect), which shows nothing if it fails.
 const loadSeq = {};
@@ -1831,6 +1912,7 @@ async function loadModels(key, { quiet = false } = {}) {
     const models = await listModels(key, cfg);
     if (seq !== loadSeq[key]) return false; // a newer load (newer key) won
     cfg.models = models;
+    cfg.modelsAt = Date.now();
     if (!models.includes(cfg.model)) cfg.model = ''; // never pick one for the user
     setStatus('good', `Connected, ${models.length} models`);
     // First connected account: start using it right away.
@@ -2421,24 +2503,27 @@ function bind() {
   $('#modelPill').addEventListener('click', (e) => { e.stopPropagation(); toggleModelMenu(); });
   $('#modelMenu').addEventListener('click', (e) => {
     e.stopPropagation();
-    const item = e.target.closest('[data-provider]');
-    if (item) {
-      const key = item.dataset.provider;
-      if (!hasCredentials(settings.providers[key])) { toggleModelMenu(false); return openSettings(key); }
-      settings.provider = key;
-      saveSettings(settings);
-      renderModelPill();
-      renderModelMenu();
-      return;
-    }
-    if (e.target.closest('#mmManage')) { toggleModelMenu(false); openSettings(); }
-  });
-  $('#modelMenu').addEventListener('change', (e) => {
-    if (e.target.id !== 'mmModel') return;
-    settings.providers[settings.provider].model = e.target.value.trim();
+    if (e.target.closest('[data-manage]')) { toggleModelMenu(false); return openSettings(settings.provider); }
+    const item = e.target.closest('[data-model]');
+    if (!item) return;
+    settings.providers[settings.provider].model = item.dataset.model;
     saveSettings(settings);
     renderModelPill();
-    renderModelMenu();
+    toggleModelMenu(false);
+  });
+  $('#providerPill').addEventListener('click', (e) => { e.stopPropagation(); toggleProviderMenu(); });
+  $('#providerMenu').addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (e.target.closest('[data-manage]')) { toggleProviderMenu(false); return openSettings(); }
+    const item = e.target.closest('[data-provider]');
+    if (!item) return;
+    const key = item.dataset.provider;
+    toggleProviderMenu(false);
+    if (!hasCredentials(settings.providers[key])) return openSettings(key);
+    settings.provider = key;
+    saveSettings(settings);
+    renderModelPill();
+    refreshModels(key);
   });
   $('#effortPill').addEventListener('click', (e) => { e.stopPropagation(); toggleEffortMenu(); });
   $('#effortMenu').addEventListener('click', (e) => {
@@ -2607,10 +2692,11 @@ async function init() {
   // Routine notifications open newtab.html#chat=<id>.
   const fromHash = /^#chat=(.+)$/.exec(location.hash);
   if (fromHash && chats[fromHash[1]]) openChat(fromHash[1]);
-  // Refresh model lists saved before effort info existed, quietly in the background.
+  // Bring the model lists up to date, quietly in the background.
   for (const k of Object.keys(PROVIDERS)) {
     const c = settings.providers[k];
     if (hasCredentials(c) && modelsStale(k, c)) loadModels(k);
+    else refreshModels(k);
   }
   if (!Object.keys(PROVIDERS).some((k) => hasCredentials(settings.providers[k]))) {
     setTimeout(() => openSettings(HAS_NATIVE ? 'opencodecli' : 'opencodego'), 300);

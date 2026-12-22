@@ -18,7 +18,7 @@ import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { findCli } from './find.mjs';
 
-const HOST_VERSION = 4; // 4: Codex can be started ahead (warm). 3: Codex runs Rold's tools that are not read-only
+const HOST_VERSION = 5; // 5: lists Claude Code's models. 4: Codex can be started ahead (warm). 3: Codex runs Rold's tools that are not read-only
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const config = (() => { try { return JSON.parse(fs.readFileSync(path.join(HERE, 'config.json'), 'utf8')); } catch { return {}; } })();
 const MAX_OUT = 900000; // the browser takes messages up to 1 MB from a host
@@ -159,7 +159,42 @@ async function hello(cli) {
   let efforts = null;
   if (cli === 'opencode') ({ models, efforts } = await openCodeModels());
   if (cli === 'codex') models = await codexModels().catch(() => null);
+  if (cli === 'claude') models = await claudeModels().catch(() => null);
   send({ type: 'hello', host: HOST_VERSION, cli, version, ...(models ? { models } : {}), ...(efforts ? { efforts } : {}) });
+}
+
+// The models Claude Code offers on this account, newest of each kind first, then earlier versions.
+// It lists them when a session is initialized; no message is sent, so this uses none of the plan.
+function claudeModels() {
+  return new Promise((resolve, reject) => {
+    const cwd = emptyDir();
+    fs.mkdirSync(cwd, { recursive: true });
+    const child = run('claude', [
+      '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+      '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence',
+    ], { cwd, env: agentEnv(), stdio: ['pipe', 'pipe', 'ignore'] });
+    const finish = (fn, value) => {
+      clearTimeout(timer);
+      fn(value);
+      try { child.stdin.end(); child.kill(); } catch {}
+    };
+    const timer = setTimeout(() => finish(reject, new Error('Claude Code did not list its models.')), 20000);
+    child.on('error', (e) => finish(reject, e));
+    child.on('exit', () => finish(reject, new Error('Claude Code closed before listing its models.')));
+    child.stdin.on('error', () => {});
+    lines(child.stdout, (m) => {
+      if (m.type !== 'control_response' || m.response?.request_id !== 'models') return;
+      const seen = new Map();
+      for (const x of m.response.response?.models || []) {
+        // "opus" stands for its newest version: Rold shows and uses the version itself.
+        const id = String(x.resolvedModel || x.value || '').replace(/\[.*\]$/, '');
+        if (/^claude-/.test(id) && !seen.has(id)) seen.set(id, { id, efforts: x.supportedEffortLevels || [] });
+      }
+      if (seen.size) finish(resolve, [...seen.values()]);
+      else finish(reject, new Error('Claude Code listed no models.'));
+    });
+    child.stdin.write(JSON.stringify({ type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } }) + '\n');
+  });
 }
 
 // OpenCode's models and each one's effort levels (its "variants"). The verbose list prints each

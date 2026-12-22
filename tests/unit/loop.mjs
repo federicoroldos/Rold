@@ -19,7 +19,7 @@ const deep = () => new Proxy(function () {}, {
   apply: () => deep(),
 });
 globalThis.chrome = deep();
-const { runAgent, OFFER_FIGURE, RESEARCH, NO_OPEN, productPage, wantsPresearch, execTool, searchKey, modelCodes, buildHistory, warmAgent } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
+const { runAgent, OFFER_FIGURE, RESEARCH, NO_OPEN, productPage, wantsPresearch, execTool, searchKey, modelCodes, buildHistory, warmAgent, listModels, CLAUDE_MODELS } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
 
 const MODELS = {
   anthropic: ['claude-sonnet-5-5', 'messages'],
@@ -813,6 +813,30 @@ await test('only research gets the sweep; after it, the answer', async () => {
   const done = () => json({ content: [{ type: 'text', text: 'Hola.' }], stop_reason: 'end_turn' });
   assert.ok(!names((await chat('anthropic', [done], { userText: 'hola' })).sent[0]).includes('survey'));
   assert.ok(names((await chat('anthropic', [done], { userText: 'market research: check every store for a 32GB laptop' })).sent[0]).includes('survey'));
+});
+
+// The model lists of the CLIs come from the bridge.
+async function listed(hello, cfg) {
+  const base = globalThis.chrome;
+  const connectNative = () => {
+    const on = [];
+    return { onMessage: { addListener: (f) => on.push(f) }, onDisconnect: { addListener() {} }, disconnect() {},
+      postMessage(m) { if (m.type === 'hello') setTimeout(() => on.forEach((f) => f({ type: 'hello', cli: m.cli, version: '2.1.355', ...hello }))); } };
+  };
+  const runtime = new Proxy({}, { get: (t, k) => (k === 'connectNative' ? connectNative : k === 'lastError' ? undefined : base.runtime[k]) });
+  globalThis.chrome = new Proxy({}, { get: (t, k) => (k === 'runtime' ? runtime : base[k]) });
+  try { return await listModels('claudecli', cfg); } finally { globalThis.chrome = base; }
+}
+await test('claude code: a model Rold never heard of shows up when Claude Code lists it', async () => {
+  const cfg = {};
+  const ids = await listed({ host: 5, models: [{ id: 'claude-sonnet-9', efforts: ['low', 'high', 'bogus'] }, { id: 'claude-haiku-9', efforts: [] }] }, cfg);
+  assert.deepEqual(ids, ['claude-sonnet-9', 'claude-haiku-9']);
+  assert.deepEqual(cfg.efforts, { 'claude-sonnet-9': ['low', 'high'], 'claude-haiku-9': [] });
+  assert.equal(cfg.vision['claude-sonnet-9'], true);
+});
+await test('claude code: an older bridge keeps the built-in list and the models already known', async () => {
+  const ids = await listed({ host: 4 }, { models: ['claude-sonnet-9'], efforts: { 'claude-sonnet-9': ['low'] } });
+  assert.deepEqual(ids, [...CLAUDE_MODELS, 'claude-sonnet-9']);
 });
 
 fs.rmSync(tmp, { recursive: true, force: true });

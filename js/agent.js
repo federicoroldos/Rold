@@ -1927,7 +1927,8 @@ export async function agentHello(cli) {
   }
 }
 
-export const CLAUDE_MODELS = ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'];
+// Claude Code lists its own models (bridges from Rold 1.2.0 on). These are for older bridges.
+export const CLAUDE_MODELS = ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-fable-5-2', 'claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5'];
 
 // A model id as people write it: "claude-sonnet-5-5" → "Claude Sonnet 5.5", "gpt-5.1-codex-max" →
 // "GPT-5.1 Codex Max", "opencode/deepseek-v4.1-flash-free" → "DeepSeek V4.1 Flash (free)".
@@ -2311,7 +2312,7 @@ export async function generateTitle({ settings, text, signal }) {
   const cfg = settings.providers[key];
   if (PROVIDERS[key]?.oauth) await ensureOAuth(key, cfg);
   const route = resolveRoute(settings);
-  if (route.cli === 'claude') route.model = 'claude-haiku-5-5';
+  if (route.cli === 'claude') route.model = 'haiku'; // Claude Code's name for the newest Haiku
   else route.effort = pickEffort('low', effortOptions(cfg)) || undefined;
   const message = String(text || '').slice(0, 2000);
   const api = ADAPTERS[route.format]({
@@ -2472,9 +2473,15 @@ export async function listModels(key, cfg) {
       throw e;
     }
     if (cli === 'claude') {
-      cfg.efforts = Object.fromEntries(CLAUDE_MODELS.map((m) => [m, /haiku/.test(m) ? [] : CLAUDE_EFFORTS]));
-      cfg.vision = Object.fromEntries(CLAUDE_MODELS.map((m) => [m, true]));
-      return [...CLAUDE_MODELS];
+      const listed = hello.models || [];
+      // Without a list (an older bridge), keep what is known, the user's own choice included.
+      const ids = listed.length ? listed.map((m) => m.id) : [...new Set([...CLAUDE_MODELS, ...(cfg.models || [])])];
+      const known = cfg.efforts || {};
+      cfg.efforts = listed.length
+        ? Object.fromEntries(listed.map((m) => [m.id, (m.efforts || []).filter((x) => EFFORT_LEVELS.includes(x))]))
+        : Object.fromEntries(ids.map((m) => [m, known[m] || (/haiku/.test(m) ? [] : CLAUDE_EFFORTS)]));
+      cfg.vision = Object.fromEntries(ids.map((m) => [m, true]));
+      return ids;
     }
     if (cli === 'opencode') {
       // OpenCode's own models (Zen), the free ones first.
