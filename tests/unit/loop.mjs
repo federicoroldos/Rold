@@ -815,6 +815,15 @@ await test('only research gets the sweep; after it, the answer', async () => {
   assert.ok(names((await chat('anthropic', [done], { userText: 'market research: check every store for a 32GB laptop' })).sent[0]).includes('survey'));
 });
 
+await test('comparisons ask for the key figures, in the quick prompt and the full one', async () => {
+  for (const [userText, quick] of [['i9 13900 hk vs 7840hs', true], ['investigá a fondo y compará i9 13900hk con 7840hs', false]]) {
+    const { posted } = await cliChat((m, emit) => { if (m.type === 'user') said(LINKED).forEach(emit); }, { userText, headless: false });
+    const { system } = posted.find((m) => m.type === 'start');
+    assert.equal(system.includes('use one focused search'), quick, `${userText}: ${quick ? 'quick' : 'full'} prompt`);
+    assert.match(system, /figures that usually decide[^\n]*TDP/);
+  }
+});
+
 // The model lists of the CLIs come from the bridge.
 async function listed(hello, cfg) {
   const base = globalThis.chrome;
