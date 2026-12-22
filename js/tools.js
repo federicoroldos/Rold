@@ -8,6 +8,7 @@ import { SKILLS, getSkill, skillText } from './skills.js';
 import { BROWSER, INTERNAL_URL, browserName } from './compat.js';
 import { loadPdf, pdfReading, pdfFind, isPdfUrl, pdfPageImages, pdfSparsePages } from './pdf.js';
 import { searchRegion, userPlace } from './place.js';
+import { survey } from './survey.js';
 
 const MAX_TEXT = 15000;
 const FETCH_TIMEOUT = 12000; // ms for read_url's direct fetch before it tries a tab
@@ -2457,6 +2458,21 @@ function decodeBody(buf, type) {
 // Web search: Exa, with DuckDuckGo alongside it for the user's region. Without Exa:
 // DuckDuckGo HTML → Bing HTML → Bing in a background tab.
 
+// How much one unit of `from` is in `to` today, for the sweep. Without an answer in time prices stay as they are.
+let ratesSeen = {};
+async function rateFor(from, to) {
+  to = String(to || '').trim().toUpperCase();
+  if (!from || !/^[A-Z]{3}$/.test(to) || to === from) return {};
+  try {
+    if (!ratesSeen[from] || Date.now() - ratesSeen[from].at > 6 * 36e5) {
+      const res = await fetch(`https://open.er-api.com/v6/latest/${from}`, { credentials: 'omit', signal: AbortSignal.timeout(2500) });
+      ratesSeen[from] = { at: Date.now(), rates: (await res.json()).rates || {} };
+    }
+    const rate = ratesSeen[from].rates[to];
+    return rate > 0 ? { rate, localCode: to } : {};
+  } catch { return {}; }
+}
+
 // Exa is a search engine made for AI agents (the one OpenCode uses), on its free public endpoint:
 // no key, about half a second. Each result comes with text from the page as Exa last saw it, so
 // specs, listed prices and stock often arrive without opening the page. More than about three
@@ -2491,7 +2507,7 @@ function exaSlot() {
 
 // The answer is one MCP tool result (as a server-sent event): results separated by "---", each
 // with Title, URL, Published and Author lines, then the page text.
-export function parseExa(body, limit) {
+export function parseExa(body, limit, max = EXA_TEXT) {
   let msg = null;
   for (const line of String(body).split('\n')) {
     const raw = line.startsWith('data:') ? line.slice(5).trim() : line.trim();
@@ -2512,7 +2528,7 @@ export function parseExa(body, limit) {
       .replace(/^(?:Title|URL|Published|Author|Image|Favicon|ID|Score):.*$/gm, '')
       .replace(/^(?:Highlights|Text|Summary):\s*$/gm, '')
       .replace(/[ \t]+/g, ' ').replace(/ ?\n[ \n]*/g, '\n').replace(/^\.\.\.$/gm, '…').trim();
-    if (page.length > EXA_TEXT) page = `${page.slice(0, EXA_TEXT).replace(/\s+\S*$/, '')} …`;
+    if (page.length > max) page = `${page.slice(0, max).replace(/\s+\S*$/, '')} …`;
     out.push({ title, url, date, page, snippet: '' });
     if (out.length >= limit) break;
   }
@@ -2523,8 +2539,12 @@ export function parseExa(body, limit) {
 // allows far more than the shared keyless one and isn't paced. A key Exa turns down is set aside
 // until it changes, and searches go on without it.
 let exaBadKey = '';
-export async function searchExa(query, limit, signal, key = '') {
-  if (key && key === exaBadKey) key = '';
+let exaBadUntil = 0;
+const EXA_NO_CREDIT = /\b402\b|no api credits|no_more_credits/i;
+const EXA_NO_CREDIT_REST = 60 * 60 * 1000; // a key without credit is tried again later: it may have been topped up
+const exaKeyOff = (key) => !!key && key === exaBadKey && Date.now() < exaBadUntil;
+export async function searchExa(query, limit, signal, key = '', max = EXA_TEXT) {
+  if (exaKeyOff(key)) key = '';
   for (let tries = 0; ; tries++) {
     if (!key && Date.now() < exaRestUntil) throw new Error(exaRestUntil - Date.now() > 60000 ? EXA_OUT : 'Exa refused recent searches; resting');
     if (!key) await exaSlot();
@@ -2541,10 +2561,11 @@ export async function searchExa(query, limit, signal, key = '') {
       });
       limited = res.status === 429;
       if (!limited && !res.ok) throw new Error(`Exa HTTP ${res.status}`);
-      if (!limited) return parseExa(await res.text(), limit);
+      if (!limited) return parseExa(await res.text(), limit, max);
     } catch (e) {
-      if (key && /invalid api key|\b401\b|unauthori[sz]ed/i.test(e.message)) {
+      if (key && (EXA_NO_CREDIT.test(e.message) || /invalid api key|\b401\b|unauthori[sz]ed/i.test(e.message))) {
         exaBadKey = key;
+        exaBadUntil = EXA_NO_CREDIT.test(e.message) ? Date.now() + EXA_NO_CREDIT_REST : Infinity;
         key = '';
         tries--;
         continue;
@@ -3270,6 +3291,10 @@ function noteRead(ctx, page) {
 // (from the time zone) added for Exa; the regional search already knows the country.
 const NEAR = /(?:^|[^\p{L}])(?:cerca|near(?:by)?|close to me|a domicilio|delivery|para (?:cenar|almorzar|comer|desayunar)|abiert[oa]s? (?:ahora|hoy)|open (?:now|today|tonight)|en mi (?:zona|barrio|ciudad)|in my (?:area|neighbou?rhood|city))(?![\p{L}])/iu;
 const PLACE_GIVEN = /(?:^|[^\p{L}])(?:en|in)\s+(?!mi\b|my\b|la zona\b|casa\b|home\b)\p{L}{3,}/iu;
+// The main city of the user's own country (America/Montevideo), when that is the country asked for.
+function homeCity(country, place = userPlace()) {
+  return country && place?.country?.toUpperCase() === country.toUpperCase() ? (place.zone || '').split('/').pop().replace(/_/g, ' ') : '';
+}
 export function nearHere(query, place = userPlace()) {
   if (!NEAR.test(query) || PLACE_GIVEN.test(query) || !place.country) return query;
   const city = /^(?:America|Europe|Asia|Africa|Australia|Pacific|Atlantic)\//.test(place.zone || '') ? place.zone.split('/').pop().replace(/_/g, ' ') : '';
@@ -3382,6 +3407,44 @@ export const TOOLS = [
         textUrls: results.filter((r) => r.page && !dayTabs(r.page)).map((r) => r.url),
         detail: `${results.length} results${withText ? ', with page text' : ''}`,
       };
+    },
+  },
+  {
+    name: 'survey',
+    parallel: true,
+    kind: 'search',
+    researchOnly: true, // offered only for research requests (see runAgent)
+    description:
+      'Sweep the whole market or field in one call: runs all your searches at once, then searches every store or site they turn up (and the ones you name) for the same thing. Returns the matching pages grouped by site, with the lines that carry prices, specs and stock. It replaces a dozen web_search calls and takes a few seconds.',
+    parameters: obj({
+      queries: { type: 'array', items: str('A search query, with the country when it matters.'), minItems: 4, maxItems: 12, description: 'Different angles, never rewordings of one: the top specs or models that could fit the budget, professional or premium lines, imports, price comparators. The plain request and used / refurbished are added by the app.' },
+      core: str('The 2 to 4 words to search inside each site, in the language of the sites, e.g. "notebook 32GB". No site:, no country.'),
+      brands: { type: 'array', items: str('A brand name.'), maxItems: 10, description: 'For something to buy: every main brand that makes it and is sold there, the strongest first, premium and cheap ones both. Each is searched by name, so none is missed. Leave them out of queries.' },
+      must: { type: 'array', items: str('A word or number.'), maxItems: 3, description: 'Only what every valid result has to mention, written as pages write it, e.g. ["32GB"]. Leave empty when unsure: results without it are dropped.' },
+      sites: { type: 'array', items: str('A domain, e.g. store.com.'), maxItems: 25, description: 'Every store, marketplace, importer or comparator you already know for this, the biggest marketplaces first (they are searched deeper), the small ones too. The sweep adds the ones it finds.' },
+      country: str('Two-letter code of the country the offers must be in (empty when it does not matter).'),
+      max_price: { type: 'number', description: "The user's budget, when they gave one: dearer results are only counted." },
+      currency: { type: 'string', enum: ['USD', 'EUR', 'GBP', 'BRL'], description: 'Currency of max_price.' },
+      local_currency: str('Three-letter code of the currency shops there also price in, when it is another one, e.g. "UYU". Those prices come back converted.'),
+    }, ['queries', 'core']),
+    label: (a) => `Sweeping stores and sites for “${a.core || a.queries?.[0] || ''}”`,
+    async run({ queries, core, brands, must, sites, country, max_price, currency, local_currency }, ctx) {
+      const list = (v) => (Array.isArray(v) ? v : v ? [v] : []).map((x) => String(x).trim()).filter(Boolean);
+      const qs = [...new Set(list(queries))].slice(0, 12);
+      if (!qs.length || !String(core || '').trim()) return { content: 'Pass queries (several searches) and core (the few words to search inside each site).', isError: true };
+      const own = ctx.settings?.exaKey?.trim();
+      // One search first: a key with no credit left would fail dozens at once. The sweep then goes on
+      // with the free allowance, smaller, as it does without a key.
+      if (own && !exaKeyOff(own)) await searchExa(qs[0], 1, ctx.signal, own).catch((e) => { if (e.name === 'AbortError') throw e; });
+      const key = exaKeyOff(own) ? '' : own;
+      const r = await survey({ queries: qs, core: String(core).trim(), brands: [...new Set(list(brands))].slice(0, key ? 10 : 8), city: homeCity(list(country)[0]), must: list(must).slice(0, 3), sites: list(sites).slice(0, 25), country: list(country)[0] || '', budget: currency && max_price > 0 ? Number(max_price) : 0, currency, ...(await rateFor(currency, local_currency)) }, {
+        maxSites: key ? 50 : 12, // without a key, searches are paced and share a small allowance
+        blocked: isBlockedUrl,
+        search: (q, limit) => searchExa(q, limit, ctx.signal, key, 6000),
+      });
+      if (!r.count) return { content: `The sweep found nothing usable (${r.failed} of ${r.searches} searches failed). Use web_search instead, several calls in one turn.\n\n${r.text}`, isError: true };
+      if (own && !key) r.text += "\n\nThe user's Exa key was refused (no credit left, or not valid), so this sweep used the free allowance and covered fewer sites. Say so in one short note.";
+      return { content: r.text, sources: r.sources, detail: `${r.count} matching pages, ${r.sites.length} sites searched` };
     },
   },
   {
@@ -3601,7 +3664,7 @@ export const TOOLS = [
         try {
           const result = await Promise.race([read.run({ url }, { ...ctx, signal: ctl.signal }), timeout, early]);
           if (result.sources?.length && !result.thin && ++good >= enough && !graceTimer) {
-            graceTimer = setTimeout(() => { for (const finish of pending) finish(); }, 4000);
+            graceTimer = setTimeout(() => { for (const finish of pending) finish(); }, ctx.research ? 6000 : 4000); // research wants every store's page
           }
           return result;
         } catch (e) {

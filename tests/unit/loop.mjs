@@ -19,7 +19,7 @@ const deep = () => new Proxy(function () {}, {
   apply: () => deep(),
 });
 globalThis.chrome = deep();
-const { runAgent, OFFER_FIGURE, RESEARCH, NO_OPEN, productPage, wantsPresearch, execTool, buildHistory, warmAgent } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
+const { runAgent, OFFER_FIGURE, RESEARCH, NO_OPEN, productPage, wantsPresearch, execTool, searchKey, modelCodes, buildHistory, warmAgent } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
 
 const MODELS = {
   anthropic: ['claude-sonnet-5-5', 'messages'],
@@ -57,7 +57,10 @@ async function chat(format, replies, { live = false, userText = 'quién ganó el
 const msgs = (b) => b.messages || b.input;
 const hasTool = (b, pred) => (b.tools || []).some(pred);
 let passed = 0;
-const test = async (name, fn) => { await fn(); passed++; console.log('ok -', name); };
+// SHARD=1/4 runs every fourth test, so parts can run side by side.
+const [part, parts] = (process.env.SHARD || '1/1').split('/').map(Number);
+let seen = 0;
+const test = async (name, fn) => { if (seen++ % parts !== part - 1) return; await fn(); passed++; console.log('ok -', name); };
 
 await test('repeated observations stop, interactions and transient failures allow retries', async () => {
   let count = 0;
@@ -234,7 +237,7 @@ await test('chat: backend that ignores the stream request', async () => {
 // ---- Coding agent CLIs (Claude Code, OpenCode, Codex through Rold's native host): a scripted
 // host replies with the bridge's messages (text, call, permission, turn_end...).
 const CLI_PROVIDER = { claude: ['claudecli', 'claude-sonnet-5-5', 'low'], opencode: ['opencodecli', 'opencode/deepseek-v4.1-flash-free', ''], codex: ['codexcli', 'gpt-6-luna', 'low'] };
-async function cliChat(host, { cli = 'claude', mode = 'default', permission = 'guard', confirm = async () => false, userText = 'quién ganó el mundial 2022', headless = true, warm = false } = {}) {
+async function cliChat(host, { cli = 'claude', mode = 'default', permission = 'guard', confirm = async () => false, userText = 'quién ganó el mundial 2022', headless = true, warm = false, effort: want } = {}) {
   const posted = [];
   const asked = [];
   const base = globalThis.chrome;
@@ -252,7 +255,8 @@ async function cliChat(host, { cli = 'claude', mode = 'default', permission = 'g
   const runtime = new Proxy({}, { get: (t, k) => (k === 'connectNative' ? connect : k === 'lastError' ? undefined : base.runtime[k]) });
   globalThis.chrome = new Proxy({}, { get: (t, k) => (k === 'runtime' ? runtime : base[k]) });
   try {
-    const [key, model, effort] = CLI_PROVIDER[cli];
+    const [key, model, usual] = CLI_PROVIDER[cli];
+    const effort = want ?? usual;
     const ui = { step: () => 1, updateStep() {}, source() {}, text() {}, log() {}, confirm: async (t) => { asked.push(t); return confirm(t); } };
     const settings = {
       provider: key, permission, memory: { enabled: false, reads: false }, computerUse: false,
@@ -516,6 +520,263 @@ await test('Exa search results keep their page text, date and address; a rate li
   assert.throws(() => parseExa(limited, 8), /rate limit/);
   const flagged = `data: ${JSON.stringify({ result: { _meta: { 'ai.exa/rateLimited': true }, content: [{ type: 'text', text: 'Create a free Exa account.' }] } })}\n`;
   assert.throws(() => parseExa(flagged, 8), /rate limit/, 'a rate limit sent as a normal answer');
+});
+
+await test('research does not run the same search again in other words', async () => {
+  const same = ['site:banifox.com notebook 32GB', 'site:banifox.com notebook 32GB RAM', 'site:banifox.com "notebook" "32GB" OR "32 GB" RAM', 'banifox.com notebook 32GB RAM precio Uruguay', 'site:www.banifox.com notebooks 32 gb'];
+  assert.equal(new Set(same.map((q) => searchKey(q, 'Uruguay'))).size, 1, same.map((q) => searchKey(q, 'Uruguay')).join(' / '));
+  const other = ['site:banifox.com notebook 32GB', 'site:thot.com.uy notebook 32GB', 'notebook 32GB', 'notebook 32GB Uruguay', 'notebook 32GB Argentina', 'site:banifox.com notebook 16GB', 'site:banifox.com notebook lenovo 32GB', 'notebook 32GB -site:banifox.com', 'notebook 32GB -chuwi', 'notebook chuwi 32GB', 'iphone 16', 'iphone 17'];
+  assert.equal(new Set(other.map((q) => searchKey(q, 'Uruguay'))).size, other.length, other.map((q) => searchKey(q, 'Uruguay')).join(' / '));
+
+  let runs = 0;
+  let fail = false;
+  const tool = { name: 'web_search', kind: 'search', label: () => 'Searching', run: async () => { runs++; return fail ? { content: 'rate limit', isError: true } : { content: 'results '.repeat(30) }; } };
+  const ui = { step: () => 1, updateStep() {}, source() {} };
+  const ctx = { gate: async () => {}, research: true };
+  await execTool([tool], 'web_search', { query: 'site:banifox.com notebook 32GB' }, ctx, ui);
+  const again = await execTool([tool], 'web_search', { query: 'site:banifox.com notebook 32GB RAM' }, ctx, ui);
+  assert.equal(runs, 1);
+  assert.match(again.content, /Not run[\s\S]*haven't covered/);
+  fail = true;
+  await execTool([tool], 'web_search', { query: 'site:thot.com.uy notebook 32GB' }, ctx, ui);
+  await execTool([tool], 'web_search', { query: 'site:thot.com.uy notebook 32GB RAM' }, ctx, ui);
+  assert.equal(runs, 3, 'a search that failed can be tried again');
+  fail = false;
+  assert.deepEqual(modelCodes('HP 15-fd0095wm i7-11850H 32GB 512gb RTX 3070 iPhone 16 2026'), ['fd0095wm', '11850h']);
+  for (const q of ['HP 15-fd0095wm precio', 'site:shop.uy 15-fd0095wm', 'HP 15-fd0095wm 32gb 2tb Mercado Libre']) await execTool([tool], 'web_search', { query: q }, ctx, ui);
+  assert.equal(runs, 5, 'a third search for one model is not run');
+  await execTool([tool], 'web_search', { query: 'HP 15-fd0095wm vs MSI 12ucx' }, ctx, ui);
+  assert.equal(runs, 6, 'another model in it makes it a new search');
+  runs = 3;
+  const plain = { gate: async () => {} };
+  await execTool([tool], 'web_search', { query: 'notebook 32GB' }, plain, ui);
+  await execTool([tool], 'web_search', { query: 'notebook 32GB RAM' }, plain, ui);
+  assert.equal(runs, 5, 'only research');
+});
+
+await test('slow research keeps time for one last check, which runs even when it is asked for late', async () => {
+  const now = Date.now;
+  let skew = 0;
+  Date.now = () => now() + skew;
+  const sent = [];
+  const searched = [];
+  const search = (id, query) => () => json({ content: [{ type: 'tool_use', id, name: 'web_search', input: { query } }], stop_reason: 'tool_use' });
+  // The check is asked for after the 120 s of work time are over.
+  const replies = [search('a', 'laptops 32GB'), search('b', 'laptops lenovo 32GB'), search('c', 'Chuwi CoreBook X i9'),
+    () => json({ content: [{ type: 'text', text: 'Chuwi ([shop](https://shop.example/a)).' }], stop_reason: 'end_turn' })];
+  globalThis.fetch = async (url, init) => {
+    if (!/opencode\.ai/.test(String(url))) { searched.push(decodeURIComponent(String(url)) + (init?.body || '')); throw new Error('offline'); }
+    skew += [30000, 30000, 100000, 5000][sent.length];
+    sent.push(JSON.parse(init.body));
+    return replies[sent.length - 1]();
+  };
+  const [model, api] = MODELS.anthropic;
+  const settings = { provider: 'opencodego', permission: 'read', memory: { enabled: false, reads: false }, computerUse: false, providers: { opencodego: { apiKey: 'test', model, models: [model], apis: { [model]: api } } } };
+  try {
+    const answer = await runAgent({ settings, history: [], userText: 'market research: check every store for a 32GB laptop', headless: true, mode: 'chat', ui: { step: () => 1, updateStep() {}, source() {}, text() {}, confirm: async () => false, log() {} } });
+    assert.match(answer, /Chuwi/);
+  } finally { Date.now = now; }
+  assert.equal(sent.length, 4);
+  const lastMsg = (b) => JSON.stringify(b.messages.at(-1));
+  assert.match(JSON.stringify(sent[0].system), /How to answer/);
+  assert.doesNotMatch(lastMsg(sent[1]), /one last round/);
+  assert.match(lastMsg(sent[2]), /one last round/);
+  assert.ok(searched.some((x) => /CoreBook/.test(x)), 'the late check was run');
+  assert.match(lastMsg(sent[3]), /Answer now[\s\S]*top 3/);
+});
+
+await test('the sweep searches every store it finds, keeps what fits the budget and says what it left out', async () => {
+  const { survey, siteOf, amount, lowestPrice, keyLines } = await import(pathToFileURL(path.join(tmp, 'survey.js')).href);
+  assert.equal(siteOf('https://articulo.mercadolibre.com.uy/MLU-1'), 'mercadolibre.com.uy');
+  assert.equal(siteOf('https://www.dell.com/x'), 'dell.com');
+  assert.deepEqual(['1.754,00', '3,274.48', '1.100', '1,100', '979', '47.649'].map(amount), [1754, 3274.48, 1100, 1100, 979, 47649]);
+  assert.equal(lowestPrice('USD 3,274.48 / 12 cuotas de USD 272.87', 'USD', 1200), 3274.48, 'an instalment is not the price');
+  assert.equal(lowestPrice('Antes US$ 1.490 ahora US$ 1.100', 'USD', 1200), 1100);
+  assert.equal(lowestPrice('$ 150.799 en 12 cuotas de $ 12.566', 'local', 50000), 150799);
+  assert.equal(lowestPrice('$ 36,769.82 Ahorrás $ 13,189.18 (26%)', 'local', 50000), 36769.82, 'nor is what you save');
+  assert.equal(lowestPrice('US$ 900', 'local', 50000), 0, 'dollars are not pesos');
+  assert.match(keyLines('Laptop X\nLots of 32 GB text '.repeat(9) + '\nUSD 905 IVA inc.', ['32gb'], 'Laptop X'), /^USD 905/);
+  const asked = [];
+  const page = (site, title, text) => ({ title, url: `https://${site}/${title.replace(/ /g, '-')}`, date: '', page: text });
+  const search = async (q) => {
+    asked.push(q);
+    if (q === 'laptops') return [page('a.com.uy', 'Good 32GB', 'USD 900'), page('b.com.uy', 'Small 16GB', 'USD 500'), page('c.com.ar', 'Abroad 32GB', 'USD 700'), page('youtube.com', 'Review 32GB', 'USD 800'), page('mxshop.com', 'Mexican 32GB', '$ 31,000'), page('import.com', 'Shipped 32GB', 'USD 880, shipping to Uruguay')];
+    if (q.startsWith('site:b.com.uy')) return [page('b.com.uy', 'Hidden 32 GB', 'USD 850'), page('b.com.uy', 'Dear 32GB', 'USD 2,500'), page('b.com.uy', 'Pesos 32GB', '$ 99.000'), page('b.com.uy', 'Fair 32GB', '$ 42.000')];
+    if (q.startsWith('site:down.com.uy')) throw new Error('offline');
+    return [];
+  };
+  const r = await survey({ queries: ['laptops'], core: 'laptop 32GB', must: ['32GB'], sites: ['https://www.known.com.uy/', 'down.com.uy'], country: 'UY', budget: 1200, currency: 'USD', rate: 42, localCode: 'UYU' }, { search });
+  assert.ok(asked.includes('site:known.com.uy laptops'), 'a named marketplace is searched deeper');
+  assert.deepEqual([...new Set(asked.filter((q) => q.startsWith('site:') && q.endsWith('32GB')))].sort(), ['a.com.uy', 'b.com.uy', 'down.com.uy', 'import.com', 'known.com.uy'].map((x) => `site:${x} laptop 32GB`));
+  assert.equal(asked.filter((q) => q === 'site:down.com.uy laptop 32GB').length, 2, 'a store whose search failed is tried again');
+  const byName = await survey({ queries: ['x'], core: 'laptop 32GB', sites: ['named.com'], country: 'UY', budget: 1200, currency: 'USD', rate: 42, localCode: 'UYU' }, { search: async () => [page('named.com', 'Laptop 32GB', '$ 30.000')] });
+  assert.ok(/named\.com/.test(byName.text) && !/≈USD/.test(byName.text), "a named store stays, its unclear pesos aren't converted");
+  assert.ok(/Good 32GB/.test(r.text) && /Hidden 32 GB/.test(r.text));
+  assert.doesNotMatch(r.text, /Small 16GB|Abroad|youtube|- Pesos|Mexican/);
+  assert.match(r.text, /Shipped 32GB/);
+  assert.match(r.text, /no sign of selling in uruguay: .*mxshop\.com/i);
+  assert.match(r.text, /Fair 32GB \| ≈USD 1000 \|/, 'pesos come converted');
+  assert.match(r.text, /2 more pages match but cost over USD 1200[\s\S]*Dear 32GB, USD 2500/);
+  assert.match(r.text, /nothing matching in the results: known\.com\.uy/);
+  assert.match(r.text, /failed, not checked: down\.com\.uy/);
+  assert.equal(lowestPrice('Notebook RTX 507\nUSD 3.000', 'USD', 1200), 3000, 'a number on the line above is not the price');
+  assert.ok(asked.some((q) => /^laptop 32GB reacondicionado/.test(q)), 'refurbished ones are always looked for');
+  const noMust = await survey({ queries: ['x'], core: 'laptop 32GB' }, { search: async () => [page('a.com', 'Fridge', 'USD 900'), page('a.com', 'Memory 32GB', 'USD 90'), page('a.com', 'Laptop 32GB', 'USD 950')] });
+  assert.ok(!/Fridge/.test(noMust.text) && noMust.text.indexOf('- Laptop') < noMust.text.indexOf('- Memory'), 'the thing itself first, its parts later');
+  const g16 = (site, title, text) => page(site, title, text);
+  const odd = await survey({ queries: ['x'], core: 'laptop 32GB', budget: 1200, currency: 'USD' }, { search: async (q) => (q !== 'x' ? [] : [
+    g16('s1.com', 'Laptop Asus G16 Ryzen 9 32GB 2TB 16 165Hz RTX 5070 8GB', 'USD 1,199'), g16('s2.com', 'Laptop Asus Ryzen 9 32GB 1TB 16 165Hz RTX 5070 8GB', 'USD 2,399'), g16('s3.com', 'Laptop Asus TUF Ryzen 9 32GB 1TB 16 165Hz RTX 5070 8GB', 'USD 2,800'),
+    g16('s1.com', 'Laptop HP i7 10850H 32GB 1TB 15.6 RTX 3000 6GB', 'USD 905')]) });
+  assert.match(odd.text, /G16.*USD 1199 \| PRICE TO CONFIRM: others ask USD 2399 to 2800/);
+  assert.doesNotMatch(odd.text, /10850H.*TO CONFIRM/);
+  const many = await survey({ queries: ['x'], core: 'x' }, { search: async () => Array.from({ length: 400 }, (_, n) => page(`s${n}.com`, `Ítem ${n}`, `USD ${n + 100} ${'ñ'.repeat(300)}`)) });
+  assert.ok(new TextEncoder().encode(many.text).length < 48000, 'fits in what OpenCode passes on');
+});
+
+await test('an agent that ends while starting is started again, once', async () => {
+  let starts = 0;
+  const { answer } = await cliChat((m, emit) => {
+    if (m.type === 'start') starts++;
+    if (m.type === 'user') (starts === 1 ? [{ type: 'error', message: 'The agent stopped.' }] : said(LINKED)).forEach(emit);
+  }, { cli: 'opencode' });
+  assert.match(answer, /Argentina/);
+  assert.equal(starts, 2);
+  starts = 0;
+  await assert.rejects(cliChat((m, emit) => {
+    if (m.type === 'start') starts++;
+    if (m.type === 'user') emit({ type: 'error', message: 'The agent stopped.' });
+  }, { cli: 'opencode' }), /stopped/);
+  assert.equal(starts, 2);
+});
+
+await test('a model stuck on the answer of a research is asked again with less effort, results included', async () => {
+  const { LIMITS } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
+  const was = LIMITS.stall;
+  const fetchWas = globalThis.fetch;
+  LIMITS.stall = 60;
+  globalThis.fetch = async () => new Response(JSON.stringify({ result: { content: [{ text: 'Title: Laptop Zeta 32GB\nURL: https://zeta.com.uy/laptop\nUSD 900 Uruguay' }] } }));
+  const starts = [];
+  const users = [];
+  try {
+    const { answer } = await cliChat((m, emit) => {
+      if (m.type === 'start') starts.push(m);
+      if (m.type !== 'user') return; // after the sweep's result it never answers
+      users.push(m.text);
+      if (users.length > 1) said('**Laptop Zeta**, USD 900, [Zeta](https://zeta.com.uy/laptop).').forEach(emit);
+      else emit({ type: 'call', id: 't1', name: 'rold_survey', args: { queries: ['a'], core: 'laptop 32GB' } });
+    }, { cli: 'opencode', effort: 'max', userText: 'market research: check every store for a 32GB laptop' });
+    assert.match(answer, /Laptop Zeta/);
+    assert.deepEqual(starts.map((x) => x.effort), ['max', 'low']);
+    assert.equal(starts[1].tools.length, 0);
+    assert.match(users[1], /zeta\.com\.uy/);
+  } finally { LIMITS.stall = was; globalThis.fetch = fetchWas; }
+});
+
+await test('the answer after a sweep is kept whole: no page is read again to rewrite it', async () => {
+  const fetchWas = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ result: { content: [{ text: 'Title: Laptop Zeta 32GB\nURL: https://zeta.com.uy/laptop\nUSD 900 Uruguay' }] } }));
+  const users = [];
+  const starts = [];
+  try {
+    const { answer } = await cliChat((m, emit) => {
+      if (m.type === 'start') starts.push(m);
+      if (m.type !== 'user') return;
+      users.push(m.text);
+      if (users.length > 1) said('**Laptop Zeta**, USD 900, [Zeta](https://zeta.com.uy/laptop).').forEach(emit);
+      else emit({ type: 'call', id: 't1', name: 'rold_survey', args: { queries: ['a'], core: 'laptop 32GB' } });
+    }, { cli: 'opencode', effort: 'max', userText: 'best 32GB laptop under 1200 usd in uruguay: price and where to buy, check every store' });
+    assert.match(answer, /Laptop Zeta/);
+    assert.equal(users.length, 2);
+    assert.equal(starts[1].effort, 'low');
+    assert.match(starts[1].system, /write the final answer/);
+  } finally { globalThis.fetch = fetchWas; }
+});
+
+await test('an Exa key without credit is set aside: the sweep goes on with the free allowance, and says so', async () => {
+  const { TOOLS, searchExa } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);
+  const fetchWas = globalThis.fetch;
+  const nowWas = Date.now;
+  const start = nowWas() + 2 * 3600e3; // past any pause an earlier test left
+  Date.now = () => start + (nowWas() - start + 2 * 3600e3);
+  let paid = 0;
+  let free = 0;
+  globalThis.fetch = async (u) => {
+    if (/exaApiKey=/.test(String(u))) { paid++; return new Response(JSON.stringify({ result: { isError: true, content: [{ text: 'web_search_exa error (402): No API credits available.' }] } })); }
+    free++;
+    return new Response(JSON.stringify({ result: { content: [{ text: 'Title: Aire LG 12000\nURL: https://tienda.com.uy/lg\nUSD 590 Uruguay' }] } }));
+  };
+  try {
+    const found = await searchExa('aire LG', 5, undefined, 'spent-key');
+    assert.equal(found[0].url, 'https://tienda.com.uy/lg');
+    await searchExa('aire LG dos', 5, undefined, 'spent-key');
+    assert.equal(paid, 1);
+    assert.equal(free, 2);
+    if (TOOLS) {
+      const r = await TOOLS.find((t) => t.name === 'survey').run({ queries: ['aire'], core: 'aire 12000', country: 'uy' }, { settings: { exaKey: 'spent-key' } });
+      assert.match(r.content, /tienda\.com\.uy/);
+      assert.match(r.content, /free allowance/);
+      assert.equal(paid, 1);
+    }
+  } finally { globalThis.fetch = fetchWas; Date.now = nowWas; }
+});
+
+await test('an everyday question is told when it has looked enough; a task on a page is not', async () => {
+  let clock = 0;
+  const run = async (userText, name, rounds) => {
+    const results = [];
+    const sys = [];
+    let n = 0;
+    const was = Date.now;
+    let skew = (clock += 3600000); // later than any other test's clock: searches wait for the last one's time
+    Date.now = () => was() + skew;
+    const fetchWas = globalThis.fetch;
+    globalThis.fetch = async () => { throw new Error('offline'); };
+    try {
+      await cliChat((m, emit) => {
+        if (m.type === 'start') sys.push(JSON.stringify(m));
+        if (m.type === 'result') results.push(JSON.stringify(m));
+        if (m.type !== 'user' && m.type !== 'result') return;
+        skew += 2000; // a reply of its own, not another call of the same one
+        if (n++ < rounds) emit({ type: 'call', id: `t${n}`, name: `rold_${name}`, args: name === 'web_search' ? { query: `topic ${n}` } : { tab_id: n } });
+        else said(LINKED).forEach(emit);
+      }, { cli: 'opencode', headless: false, userText });
+    } finally { Date.now = was; globalThis.fetch = fetchWas; }
+    return { results, sys: sys.join('') };
+  };
+  const ask = await run('que documentos piden para viajar a chile', 'web_search', 3);
+  assert.doesNotMatch(ask.results[0], /if what the user asked is covered/);
+  assert.match(ask.results[1], /if what the user asked is covered/);
+  assert.doesNotMatch(ask.results[2], /if what the user asked is covered/, 'said once');
+  const film = await run('que peliculas dan mañana en movie montevideo shopping y a que hora', 'get_page_elements', 7);
+  assert.match(film.sys, /listings page of a local newspaper/);
+  assert.match(film.results[3], /one last attempt/);
+  assert.match(film.results[6], /enough looking/);
+  const task = await run('open wikipedia and click the first link', 'get_page_elements', 7);
+  assert.doesNotMatch(task.results.join(''), /last attempt|enough looking/);
+  const pick = await run('entre el samsung s25 fe y el pixel 10a, cual me conviene y por que', 'web_search', 1);
+  assert.match(pick.sys, /which one to choose/);
+  for (const q of ['lugares para comer hoy', 'a cuanto esta el dolar hoy']) assert.doesNotMatch((await run(q, 'web_search', 1)).sys, /what is on, or what leaves/);
+});
+
+await test('the sweep searches each brand by name, knows the city, and reads 12.000 as 12000', async () => {
+  const { survey } = await import(pathToFileURL(path.join(tmp, 'survey.js')).href);
+  const asked = [];
+  const r = await survey({ queries: ['aire'], core: 'aire inverter 12000', brands: ['LG', 'Midea', 'Gree'], city: 'Montevideo', must: ['12000'], country: 'UY', budget: 700, currency: 'USD' }, { search: async (q) => {
+    asked.push(q);
+    if (/^LG /.test(q)) return [{ title: 'LG Dual Inverter 12.000 BTU', url: 'https://tienda-a.com/lg', page: 'US$ 590. Local en Montevideo' }];
+    if (/^Midea /.test(q)) return [{ title: 'Midea aire inverter 12000 BTU', url: 'https://b.com.uy/midea', page: 'USD 489' }];
+    return [];
+  } });
+  assert.ok(asked.includes('LG aire inverter 12000 uruguay'));
+  assert.match(r.text, /LG Dual Inverter 12\.000 BTU \| USD 590/);
+  assert.match(r.text, /nothing in the results above: Gree(?:\n|$)/);
+});
+
+await test('only research gets the sweep; after it, the answer', async () => {
+  const names = (b) => b.tools.map((t) => t.name);
+  const done = () => json({ content: [{ type: 'text', text: 'Hola.' }], stop_reason: 'end_turn' });
+  assert.ok(!names((await chat('anthropic', [done], { userText: 'hola' })).sent[0]).includes('survey'));
+  assert.ok(names((await chat('anthropic', [done], { userText: 'market research: check every store for a 32GB laptop' })).sent[0]).includes('survey'));
 });
 
 fs.rmSync(tmp, { recursive: true, force: true });

@@ -74,7 +74,7 @@ try {
     if (claude.cli) {
       const m = model || claude.model;
       if (!m) throw new Error(`Set MODEL for ${provider}.`);
-      const efforts = provider === 'opencodecli' ? [] : ['low', 'medium', 'high', 'xhigh', 'max'];
+      const efforts = provider === 'opencodecli' && !claude.effortSet ? [] : ['low', 'medium', 'high', 'xhigh', 'max'];
       s.providers[provider] = { ...(s.providers[provider] || {}), connected: true, model: m, models: [m], mode: claude.mode, folder: claude.folder,
         efforts: { [m]: efforts }, vision: { [m]: provider !== 'opencodecli' } };
     }
@@ -94,7 +94,7 @@ try {
     s.effortByModel = { ...(s.effortByModel || {}), [`${s.provider}:${p.model}`]: effort };
     await chrome.storage.local.set({ settings: s });
     return { provider: s.provider, model: p.model, effort, nativeSearch: s.nativeSearch, hoursLeft: p.oauth?.expires ? Math.round((p.oauth.expires - Date.now()) / 36e5) : null, permission: s.permission, previousPermission };
-  }, EFFORT, process.env.MODEL || '', !!process.env.READ_ONLY, process.env.PROVIDER || '', { cli: CLAUDE, model: CLI_MODELS[process.env.PROVIDER] || '', mode: process.env.CLAUDE_MODE || 'default', folder: process.env.CLAUDE_FOLDER || '' }, process.env.NATIVE_SEARCH || '');
+  }, EFFORT, process.env.MODEL || '', !!process.env.READ_ONLY, process.env.PROVIDER || '', { cli: CLAUDE, model: CLI_MODELS[process.env.PROVIDER] || '', mode: process.env.CLAUDE_MODE || 'default', folder: process.env.CLAUDE_FOLDER || '', effortSet: !!process.env.EFFORT }, process.env.NATIVE_SEARCH || '');
   ({ previousPermission } = info);
   // EXA_KEY: an Exa key for this copy only, so a run does not hit the keyless limit.
   if (process.env.EXA_KEY) await run(async (key) => { const { settings } = await chrome.storage.local.get('settings'); await chrome.storage.local.set({ settings: { ...settings, exaKey: key } }); }, process.env.EXA_KEY);
