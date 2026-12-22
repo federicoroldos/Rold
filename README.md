@@ -205,7 +205,7 @@ js/page.js            scripts run inside web pages: element snapshot, clicks, ty
 js/pdf.js             reads the text of PDFs
 js/timer.js           a worker that keeps short waits on time while Rold's tab is in the background
 lib/pdfjs/            Mozilla's pdf.js, unmodified (Apache 2.0)
-native/               the bridge to the coding agent CLIs (host.mjs) and its setup (install.mjs), attached to each release as rold-bridge.tgz
+native/               the bridge to the coding agent CLIs (host.mjs) and its setup (install.mjs), attached as rold-bridge.tgz to the releases that change it
 store/build.ps1       builds the Chromium and Firefox zips
 tests/e2e/            end-to-end tests: the real extension, a real model, local test pages
 ```

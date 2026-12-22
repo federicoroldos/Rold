@@ -2,6 +2,7 @@
 // Sets up Rold's bridge to the coding agent CLIs on this computer (Claude Code, OpenCode, Codex)
 // for the current user, with no admin rights:   npx -y <this package's URL> [Rold's extension id]
 //   --uninstall           remove the bridge
+//   --update              only replace the bridge's files (Rold's Update button): it stays registered as it was
 // Rold's Settings shows the command, with the package attached to its GitHub release and its id. Run again without one, it keeps the ids allowed before.
 // It copies the bridge (host.mjs) to a folder of its own, records where each CLI is installed and
 // registers the bridge with Edge, Chrome, Brave and Chromium (Vivaldi and Opera read Chrome's).
@@ -121,8 +122,16 @@ function install(extraIds) {
       '  Codex CLI     npm i -g @openai/codex, then run: codex', ''].join('\n'));
 }
 
+// The launcher is left alone: it is running while the bridge updates itself.
+function update() {
+  if (!readJson(MANIFEST)) fail("Rold's bridge isn't set up on this computer yet. Run the command from Rold's Settings, in the CLI's tab.");
+  for (const f of ['find.mjs', 'host.mjs']) fs.copyFileSync(path.join(HERE, f), path.join(DEST, f));
+  console.log("\nUpdated Rold's bridge.\n");
+}
+
 const args = process.argv.slice(2);
 if (args.includes('--uninstall')) uninstall();
+else if (args.includes('--update')) update();
 else {
   const bad = args.filter((a) => a !== '--id' && !/^[a-p]{32}$/.test(a));
   if (bad.length) fail(`Not a Rold extension id: ${bad.join(' ')}. Copy the command from Rold's Settings, in the CLI's tab.`);

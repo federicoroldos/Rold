@@ -18,7 +18,9 @@ import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { findCli } from './find.mjs';
 
-const HOST_VERSION = 5; // 5: lists Claude Code's models. 4: Codex can be started ahead (warm). 3: Codex runs Rold's tools that are not read-only
+// Raise this with every change to the bridge, and set BRIDGE in js/agent.js to match: that is what
+// makes a release carry a new bridge and Rold offer it to people with an older one.
+const HOST_VERSION = 6; // 6: updates itself when Rold's Update button is pressed. 5: lists Claude Code's models. 4: Codex can be started ahead (warm). 3: Codex runs Rold's tools that are not read-only
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const config = (() => { try { return JSON.parse(fs.readFileSync(path.join(HERE, 'config.json'), 'utf8')); } catch { return {}; } })();
 const MAX_OUT = 900000; // the browser takes messages up to 1 MB from a host
@@ -130,6 +132,7 @@ let starting = null;
 async function handle(msg) {
   if (msg.type === 'hello') return hello(msg.cli || 'claude');
   if (msg.type === 'warm') return warmUp(msg);
+  if (msg.type === 'update') return update(msg.release);
   if (msg.type === 'start') {
     starting = start(msg);
     try { return await starting; } finally { starting = null; }
@@ -147,6 +150,27 @@ async function handle(msg) {
   }
   if (msg.type === 'permission') return agent.permission(msg);
   if (msg.type === 'stop') shutdown();
+}
+
+// Rold's Update button: runs the setup of the bridge attached to that Rold release. The address is
+// fixed here and only the version number comes from Rold. The new files are used from the next connection.
+const PACKAGE = (release) => `https://github.com/federicoroldos/Rold/releases/download/v${release}/rold-bridge.tgz`;
+function update(release) {
+  if (!/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(String(release))) throw new Error('Not a Rold version.');
+  // npm comes with Node: next to it on Windows, under ../lib elsewhere.
+  const bin = path.dirname(process.execPath);
+  const npx = [path.join(bin, 'node_modules'), path.join(bin, '..', 'lib', 'node_modules')]
+    .map((d) => path.join(d, 'npm', 'bin', 'npx-cli.js')).find((f) => fs.existsSync(f));
+  if (!npx) { send({ type: 'updated', error: "Couldn't find npm next to Node.js." }); return; }
+  const cwd = emptyDir();
+  fs.mkdirSync(cwd, { recursive: true });
+  return new Promise((resolve) => {
+    execFile(process.execPath, [npx, '-y', PACKAGE(release), '--update'], { cwd, timeout: 120000, windowsHide: true, maxBuffer: 4e6 }, (err, out, stderr) => {
+      const why = String(stderr || err?.message || '').trim().split(/\r?\n/).filter((l) => !/npm notice/.test(l)).slice(-3).join(' ').slice(0, 400);
+      send({ type: 'updated', ...(err ? { error: why || 'The setup did not finish.' } : {}) });
+      resolve();
+    });
+  });
 }
 
 async function hello(cli) {

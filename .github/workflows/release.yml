@@ -1,4 +1,6 @@
 # Pushing a version tag (v0.9.1, v1.0.0…) builds the store zips (Chromium and Firefox) and publishes a GitHub release with them.
+# The bridge to the CLIs (rold-bridge.tgz) is attached only to the releases that change it: the ones where
+# BRIDGE.release in js/agent.js is the version being released. Rold always uses the bridge of that release.
 # Release notes come from store/release-notes/<version>.md; without that file, GitHub writes them from the commits.
 # To redo a release (say, after fixing its notes), run this workflow by hand with the tag.
 
@@ -26,6 +28,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0 # the bridge is compared with the one released before
 
       - name: Check the tag matches manifest.json
         id: ver
@@ -35,12 +38,19 @@ jobs:
           if ($env:TAG -ne "v$version") { throw "Tag $env:TAG doesn't match manifest.json version $version. Bump the version first." }
           "version=$version" >> $env:GITHUB_OUTPUT
 
+      # Says whether this release carries a bridge, and stops if the bridge changed but nobody said so.
+      - name: Check the CLI bridge
+        id: bridge
+        shell: pwsh
+        run: node store/check-bridge.mjs '${{ steps.ver.outputs.version }}'
+
       - name: Build the store zips
         shell: pwsh
         run: ./store/build.ps1
 
       # The bridge to the coding agent CLIs, which Rold's Settings runs with npx from this release.
       - name: Pack the CLI bridge
+        if: steps.bridge.outputs.pack == 'true'
         shell: pwsh
         run: |
           $v = '${{ steps.ver.outputs.version }}'
@@ -56,7 +66,8 @@ jobs:
         shell: pwsh
         run: |
           $v = '${{ steps.ver.outputs.version }}'
-          $zips = "dist/Rold-$v-chromium.zip", "dist/Rold-$v-firefox.zip", "dist/rold-bridge.tgz"
+          $zips = "dist/Rold-$v-chromium.zip", "dist/Rold-$v-firefox.zip"
+          if (Test-Path dist/rold-bridge.tgz) { $zips += "dist/rold-bridge.tgz" }
           $notes = "store/release-notes/$v.md"
           function Invoke-Gh { gh @args; if ($LASTEXITCODE -ne 0) { throw "gh $($args -join ' ') failed" } }
           gh release view $env:TAG *> $null

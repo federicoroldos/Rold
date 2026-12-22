@@ -3,7 +3,7 @@ import {
   getMemories, saveMemories, getRoutines, saveRoutine, deleteRoutine, clearReads,
 } from './storage.js';
 import { renderMarkdown, esc } from './markdown.js';
-import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, CLI_NAMES, bridgeCmd, nativeRuntime, modelName, warmAgent, generateTitle } from './agent.js';
+import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, CLI_NAMES, BRIDGE, bridgeCmd, bridgeOutdated, bridgeSelfUpdates, bridgeVersion, updateBridge, nativeRuntime, modelName, warmAgent, generateTitle } from './agent.js';
 import { clearPoint, setBlockedSites } from './tools.js';
 import { connectChatGPT } from './oauth.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
@@ -137,6 +137,7 @@ function shell() {
         <div class="thread" id="thread"></div>
       </div>
       <div class="composer-wrap">
+        <div class="up-note" id="notice" hidden></div>
         <form class="composer" id="composer">
           <div class="queue-row" id="queueRow"></div>
           <div class="attach-row" id="attachRow"></div>
@@ -146,7 +147,7 @@ function shell() {
             <input type="file" id="fileInput" multiple hidden>
             <div class="tool-wrap">
               <button type="button" class="tool-btn" id="modelPill" title="Model"></button>
-              <div class="popover" id="modelMenu" hidden></div>
+              <div class="popover model-menu" id="modelMenu" hidden></div>
             </div>
             <div class="tool-wrap">
               <button type="button" class="tool-btn" id="providerPill" title="Provider"></button>
@@ -216,7 +217,7 @@ function toast(msg) {
   t.textContent = msg;
   document.body.appendChild(t);
   setTimeout(() => t.classList.add('show'), 10);
-  setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 300); }, 2600);
+  setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 300); }, Math.max(2600, msg.length * 55)); // time to read it
 }
 
 // Greetings: a pool per time of day, plus a few for particular days. One is picked when the
@@ -802,12 +803,44 @@ function toggleEffortMenu(show) {
   if (open) fitMenu(menu);
 }
 
-function modelOptions(cfg) {
+// A provider's models as menu items, the one in use included even if it's no longer listed.
+function modelItems(cfg) {
   const list = [...(cfg.models || [])];
   if (cfg.model && !list.includes(cfg.model)) list.unshift(cfg.model);
-  if (!list.length) return `<option value="" disabled selected>${hasCredentials(cfg) ? 'No models loaded yet' : 'oauth' in cfg ? 'Sign in to load models' : 'connected' in cfg ? 'Connect to load models' : 'Add your API key to load models'}</option>`;
-  const none = cfg.model ? '' : '<option value="" disabled selected>Choose a model</option>';
-  return none + list.map((m) => `<option value="${esc(m)}" ${m === cfg.model ? 'selected' : ''} title="${esc(m)}">${esc(modelName(m))}</option>`).join('');
+  return list.map((m) => `<button type="button" class="mm-item ${m === cfg.model ? 'active' : ''}" data-model="${esc(m)}" title="${esc(m)}">
+      <span class="mm-text"><span class="mm-name">${esc(modelName(m))}</span></span>${m === cfg.model ? ICONS.check : ''}</button>`).join('');
+}
+
+// The model field in Settings: a button that opens a short list with a scroll of its own.
+function modelPicker(cfg) {
+  const items = modelItems(cfg);
+  const text = cfg.model ? modelName(cfg.model) : items ? 'Choose a model'
+    : hasCredentials(cfg) ? 'No models loaded yet' : 'oauth' in cfg ? 'Sign in to load models' : 'connected' in cfg ? 'Connect to load models' : 'Add your API key to load models';
+  return `<button type="button" class="mp-btn${cfg.model ? '' : ' empty'}" data-mpopen aria-haspopup="true" aria-expanded="false" ${items ? '' : 'disabled'}><span>${esc(text)}</span>${ICONS.chevron}</button>
+    <div class="mp-list" hidden>${items}</div>`;
+}
+
+function togglePicker(el, show) {
+  const list = $('.mp-list', el);
+  const open = show ?? list.hidden;
+  $$('#settingsModal .mp-list').forEach((l) => { l.hidden = true; });
+  $$('#settingsModal .mp-btn').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+  if (!open) return;
+  list.hidden = false;
+  $('.mp-btn', el).setAttribute('aria-expanded', 'true');
+  const on = $('.active', list);
+  if (on) list.scrollTop = on.offsetTop - (list.clientHeight - on.offsetHeight) / 2;
+}
+
+// Redraws the field after the list changed, leaving it open and where it was.
+function redrawPicker(key) {
+  const el = $(`#settingsModal .pane[data-pane="${key}"] [data-modelpick]`);
+  if (!el) return;
+  const { hidden, scrollTop } = $('.mp-list', el);
+  el.innerHTML = modelPicker(settings.providers[key]);
+  if (hidden || $('.mp-btn', el).disabled) return;
+  togglePicker(el, true);
+  $('.mp-list', el).scrollTop = scrollTop;
 }
 
 function renderProviderMenu() {
@@ -836,12 +869,7 @@ function toggleProviderMenu(show) {
 // The models of the provider in use, and nothing else.
 function renderModelMenu() {
   const cfg = settings.providers[settings.provider];
-  const list = [...(cfg.models || [])];
-  if (cfg.model && !list.includes(cfg.model)) list.unshift(cfg.model);
-  $('#modelMenu').innerHTML = list.length
-    ? list.map((m) => `<button type="button" class="mm-item ${m === cfg.model ? 'active' : ''}" data-model="${esc(m)}" title="${esc(m)}">
-      <span class="mm-text"><span class="mm-name">${esc(modelName(m))}</span></span>${m === cfg.model ? ICONS.check : ''}</button>`).join('')
-    : `<div class="mm-title">${hasCredentials(cfg) ? 'No models loaded yet' : `${PROVIDERS[settings.provider].label} is not connected`}</div>
+  $('#modelMenu').innerHTML = modelItems(cfg) || `<div class="mm-title">${hasCredentials(cfg) ? 'No models loaded yet' : `${PROVIDERS[settings.provider].label} is not connected`}</div>
       <button type="button" class="mm-manage" data-manage>${ICONS.key}<span>Accounts and settings</span></button>`;
 }
 
@@ -1425,7 +1453,7 @@ function localField(key) {
       <div class="key-row acct-row"><button type="button" class="btn" data-loadmodels>Connect</button></div>
     </div></div>`;
   }
-  return `<div class="cli-setup"><div class="field">
+  return `<div class="cli-setup"><div class="up-note" data-bridgenote ${bridgeWaiting() ? '' : 'hidden'}>${bridgeWaiting() ? bridgeNote() : ''}</div><div class="field">
       <div class="key-row acct-row"><span class="acct-name">Connected${cfg.version ? ` <span class="plan">(${esc(name)} ${esc(cfg.version)})</span>` : ''}</span>
         <button type="button" class="btn small" data-loadmodels>Check again</button></div>
     </div>
@@ -1442,10 +1470,10 @@ function providerPane(key) {
       <div class="key-row"><input data-f="apiKey" type="password" value="${esc(cfg.apiKey || '')}" placeholder="${esc(p.keyHint)}" spellcheck="false" autocomplete="off">
       <button type="button" class="btn small" data-showkey>Show</button></div>
     </label>`}
-    <label class="field"><span>Model</span>
-      <div class="key-row"><select data-f="model">${modelOptions(cfg)}</select>
+    <div class="field"><span>Model</span>
+      <div class="key-row"><div class="model-pick" data-modelpick>${modelPicker(cfg)}</div>
       <button type="button" class="btn small" data-loadmodels title="Reload the model list">Refresh</button></div>
-    </label>
+    </div>
     <div class="pane-actions">
       <button type="button" class="btn primary" data-use${useBlock(key) ? ` disabled title="${useBlock(key)}"` : ''}>Use ${esc(p.label)}</button>
       <span class="status" data-status></span>
@@ -1548,6 +1576,7 @@ function updateLabel() {
 }
 
 function updateStatus(text, kind = '') {
+  if ($('#settingsModal').hidden) { if (text) toast(text); return; } // pressed over the message box
   const el = $('#settingsModal [data-upstatus]');
   if (!el) return;
   el.hidden = !text;
@@ -1558,6 +1587,8 @@ function updateStatus(text, kind = '') {
 const updateWaiting = () => update?.state === 'available' || update?.state === 'ready';
 
 function updateButton(busy) {
+  updateStep = busy || '';
+  renderNotice();
   const b = $('#settingsModal [data-update]');
   if (!b) return;
   b.disabled = !!busy;
@@ -1570,6 +1601,7 @@ function showUpdateDot() {
   const btn = $('#openSettings');
   if (!btn) return;
   btn.classList.toggle('has-update', updateWaiting());
+  renderNotice();
   btn.title = !updateWaiting() ? '' : update.latest ? `${update.latest} is available!` : 'An update is available';
 }
 
@@ -1860,6 +1892,8 @@ const refreshTried = {}; // provider -> when this page last asked
 async function refreshModels(key, maxAge = HOUR) {
   const cfg = settings.providers[key];
   if (!hasCredentials(cfg) || (PROVIDERS[key].cli && !HAS_NATIVE)) return;
+  // Until the bridge is known to be the newest, ask each time Rold opens: it may have been updated by hand.
+  if (PROVIDERS[key].cli && !(settings.bridgeHost >= BRIDGE.host)) maxAge = Math.min(maxAge, refreshTried[key] ? 60000 : 0);
   if (Date.now() - Math.max(cfg.modelsAt || 0, refreshTried[key] || 0) < maxAge) return;
   refreshTried[key] = Date.now();
   const seq = loadSeq[key] || 0;
@@ -1875,6 +1909,7 @@ async function refreshModels(key, maxAge = HOUR) {
     const c = s.providers[key];
     if (!hasCredentials(c) || (c.apiKey || '') !== (cfg.apiKey || '')) return false;
     const kept = c.model && !models.includes(c.model) ? c.efforts?.[c.model] : null;
+    if (draft.host) s.bridgeHost = draft.host;
     Object.assign(c, fresh, kept ? { efforts: { ...fresh.efforts, [c.model]: kept } } : {});
     return true;
   };
@@ -1882,14 +1917,14 @@ async function refreshModels(key, maxAge = HOUR) {
   const stored = await getSettings();
   if (put(stored)) await saveSettings(stored);
   renderModelPill();
+  renderNotice();
   if (key === settings.provider && !$('#modelMenu').hidden) {
     const top = $('#modelMenu').scrollTop;
     renderModelMenu();
     fitMenu($('#modelMenu'));
     $('#modelMenu').scrollTop = top;
   }
-  const select = $(`#settingsModal .pane[data-pane="${key}"] [data-f="model"]`);
-  if (select && document.activeElement !== select) select.innerHTML = modelOptions(settings.providers[key]);
+  redrawPicker(key);
 }
 
 // Load the provider's model list (runs automatically when a key is entered).
@@ -1917,7 +1952,7 @@ async function loadModels(key, { quiet = false } = {}) {
     setStatus('good', `Connected, ${models.length} models`);
     // First connected account: start using it right away.
     if (!hasCredentials(settings.providers[settings.provider])) settings.provider = key;
-    if (PROVIDERS[key].cli) settings.bridge = true;
+    if (PROVIDERS[key].cli) { settings.bridge = true; settings.bridgeHost = cfg.host; }
     ok = true;
   } catch (err) {
     if (seq !== loadSeq[key]) return false;
@@ -1934,11 +1969,71 @@ async function loadModels(key, { quiet = false } = {}) {
   if (settings.bridge !== bridgeWas) Object.keys(PROVIDERS).forEach((k) => k !== key && redrawCliSetup(k));
   if (PROVIDERS[key].cli) redrawCliSetup(key);
   if (p) {
-    $('[data-f="model"]', p).innerHTML = modelOptions(cfg);
+    redrawPicker(key);
     refreshTabDots();
   }
   renderModelPill();
+  renderNotice();
   return ok;
+}
+
+// ---- The update notice ----
+// A line over the message box: a new Rold version first; once Rold is current, a newer bridge (also
+// in the CLIs' tabs). Rold knows which bridge is the newest (BRIDGE, see agent.js) and which one answered.
+let updateChecked = false; // Rold's own version was looked at: the bridge waits for it
+let updateStep = ''; // what an update of Rold is doing now
+const updateId = () => update?.latest || update?.state || '';
+let bridgeBusy = '';
+const connectedCli = () => Object.keys(PROVIDERS).find((k) => PROVIDERS[k].cli && settings.providers[k].connected);
+const bridgeWaiting = () => HAS_NATIVE && updateChecked && !updateWaiting() && !!connectedCli() && bridgeOutdated(settings.bridgeHost);
+
+function bridgeNote(close = false) {
+  const self = bridgeSelfUpdates(settings.bridgeHost);
+  return `<span>New bridge version available, please update.</span>
+    <button type="button" class="btn small up-cta" data-bridgeup ${bridgeBusy ? 'disabled' : ''}>${bridgeBusy || (self ? 'Update' : 'Copy command')}</button>${close ? `
+    <button type="button" class="icon-btn" data-bridgelater title="Not now">${ICONS.x}</button>` : ''}`;
+}
+
+function renderNotice() {
+  const waiting = bridgeWaiting();
+  const el = $('#notice');
+  const rold = updateWaiting();
+  el.hidden = rold ? settings.updateSkipped === updateId() : !waiting || settings.bridgeSkipped === BRIDGE.host;
+  el.innerHTML = el.hidden ? '' : !rold ? bridgeNote(true) : `<span>New Rold version available, please update.</span>
+    <button type="button" class="btn small up-cta" data-roldup ${updateStep ? 'disabled' : ''}>${esc(updateStep || updateLabel())}</button>
+    <button type="button" class="icon-btn" data-bridgelater title="Not now">${ICONS.x}</button>`;
+  $$('#settingsModal [data-bridgenote]').forEach((n) => { n.hidden = !waiting; n.innerHTML = waiting ? bridgeNote() : ''; });
+}
+
+async function bridgeClick() {
+  const key = connectedCli();
+  if (!key || bridgeBusy) return;
+  const cli = PROVIDERS[key].cli;
+  const done = async (host) => {
+    settings.bridgeHost = host;
+    await saveSettings(settings);
+    toast('Bridge updated.');
+    for (const k of Object.keys(PROVIDERS)) if (PROVIDERS[k].cli) { delete refreshTried[k]; refreshModels(k, 0); }
+  };
+  if (!bridgeSelfUpdates(settings.bridgeHost)) {
+    try { await navigator.clipboard.writeText(bridgeCmd()); } catch { return toast("Couldn't copy. Try again."); }
+    toast('Copied. Paste it in a terminal and press Enter.');
+    // Notice when it ran, for a few minutes.
+    bridgeBusy = 'Waiting for it to run';
+    renderNotice();
+    for (let i = 0; i < 30 && bridgeBusy; i++) {
+      await new Promise((r) => setTimeout(r, 6000));
+      const host = await bridgeVersion(cli).catch(() => 0);
+      if (host && !bridgeOutdated(host)) { await done(host); break; }
+    }
+    bridgeBusy = '';
+    return renderNotice();
+  }
+  bridgeBusy = 'Updating';
+  renderNotice();
+  try { await done(await updateBridge(cli)); } catch (err) { toast(`Couldn't update the bridge: ${err.message}`); }
+  bridgeBusy = '';
+  renderNotice();
 }
 
 // The bridge's answers that mean the setup command still has to run.
@@ -2005,7 +2100,7 @@ async function setBlocked(list) {
   renderBlocked();
 }
 
-// The Instructions box is as tall as its text.
+// The Instructions box and each fact are as tall as their text.
 function fitInstr(t) {
   if (!t || !t.offsetParent) return; // a hidden pane has no size yet
   t.style.height = 'auto';
@@ -2020,10 +2115,11 @@ async function renderMemories() {
   const list = (await getMemories(settings)).sort((a, b) => (b.updated || b.created) - (a.updated || a.created));
   el.innerHTML = list
     .map((m) => `<div class="mem-item" data-mid="${esc(m.id)}">
-      <input class="mem-text" value="${esc(m.text)}" spellcheck="false">${m.site ? `
+      <textarea class="mem-text" rows="1" spellcheck="false">${esc(m.text)}</textarea>${m.site ? `
       <span class="mem-site" title="Rold uses this on ${esc(m.site)}">${esc(m.site)}</span>` : ''}
       <button type="button" class="icon-btn" data-memdel="${esc(m.id)}" title="Forget">${ICONS.trash}</button></div>`)
     .join('');
+  $$('.mem-text', el).forEach(fitInstr);
 }
 
 async function updateMemories(fn) {
@@ -2121,6 +2217,7 @@ const loadTimers = {};
 function bindSettings() {
   const m = $('#settingsModal');
   m.addEventListener('click', async (e) => {
+    if (!e.target.closest('[data-modelpick]')) $$('.mp-list:not([hidden])', m).forEach((l) => togglePicker(l.parentElement, false));
     if (e.target === m || e.target.closest('[data-close]')) { m.hidden = true; renderModelPill(); return; }
     const tab = e.target.closest('[data-tab]');
     if (tab) return showPane(tab.dataset.tab);
@@ -2171,6 +2268,19 @@ function bindSettings() {
     }
 
     const pane = e.target.closest('.pane');
+    if (e.target.closest('[data-bridgeup]')) return bridgeClick();
+    const pick = e.target.closest('[data-modelpick]');
+    if (pick) {
+      const item = e.target.closest('[data-model]');
+      if (!item) return e.target.closest('[data-mpopen]') ? togglePicker(pick) : undefined;
+      settings.providers[pane.dataset.pane].model = item.dataset.model;
+      togglePicker(pick, false);
+      redrawPicker(pane.dataset.pane);
+      $('.mp-btn', pick).focus();
+      refreshTabDots();
+      saveSettings(settings);
+      return renderModelPill();
+    }
     const copyCmd = e.target.closest('[data-copycmd]');
     if (copyCmd) {
       navigator.clipboard.writeText(bridgeCmd()).then(() => {
@@ -2222,13 +2332,14 @@ function bindSettings() {
     const t = e.target.closest('.mem-text');
     if (!t) return;
     const id = t.closest('[data-mid]').dataset.mid;
-    const text = t.value.trim();
+    const text = t.value.replace(/\s+/g, ' ').trim();
     updateMemories((l) => (text ? l.map((x) => (x.id === id ? { ...x, text, updated: Date.now() } : x)) : l.filter((x) => x.id !== id)));
   });
 
   // Enter in "Add a fact" / "Block a site" adds it.
   m.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing) return;
+    if (e.target.matches('textarea.mem-text')) { e.preventDefault(); return e.target.blur(); } // a fact is one line of text: Enter saves it
     if (e.target.id === 'memNew') {
       e.preventDefault();
       const text = e.target.value.trim();
@@ -2247,7 +2358,7 @@ function bindSettings() {
   });
 
   m.addEventListener('input', (e) => {
-    if (e.target.classList.contains('instr')) fitInstr(e.target);
+    if (e.target.matches('.instr, textarea.mem-text')) fitInstr(e.target);
     const f = e.target.dataset.f;
     const g = e.target.dataset.g;
     const mk = e.target.dataset.m;
@@ -2562,6 +2673,7 @@ function bind() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (!$('#shareModal').hidden) closeShare();
+      else if ($('#settingsModal .mp-list:not([hidden])') && !$('#settingsModal').hidden) togglePicker($('#settingsModal .mp-list:not([hidden])').parentElement, false);
       else if (!$('#settingsModal').hidden) { $('#settingsModal').hidden = true; renderModelPill(); }
       else if (MENUS.some((id) => !$('#' + id).hidden)) closeMenus();
       else stopCurrent();
@@ -2570,6 +2682,16 @@ function bind() {
   });
 
   bindSettings();
+  $('#notice').addEventListener('click', (e) => {
+    if (e.target.closest('[data-roldup]')) return updateClick();
+    if (e.target.closest('[data-bridgeup]')) return bridgeClick();
+    if (!e.target.closest('[data-bridgelater]')) return;
+    // It stays in Settings; the next version shows here again.
+    if (updateWaiting()) settings.updateSkipped = updateId();
+    else settings.bridgeSkipped = BRIDGE.host;
+    saveSettings(settings);
+    renderNotice();
+  });
 
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg?.type !== 'rold-guide' || !msg.token) return;
@@ -2586,7 +2708,7 @@ function bind() {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
     if (changes.settings?.newValue && !runs.size && $('#settingsModal').hidden) {
-      getSettings().then((s) => { settings = s; applyTheme(); renderModelPill(); });
+      getSettings().then((s) => { settings = s; applyTheme(); renderModelPill(); renderNotice(); });
     }
     if (changes.chats) mergeChats(changes.chats.newValue || {});
     if (changes.updateCheck?.newValue?.result && (!update || update.state === 'current')) {
@@ -2685,6 +2807,7 @@ async function init() {
   tickClock();
   setInterval(tickClock, 15000);
   renderModelPill();
+  renderNotice();
   renderChatList();
   renderThread();
   bind();
@@ -2704,7 +2827,7 @@ async function init() {
   $('#input').focus();
   // After an update: delete leftover update zips, and say once that it worked.
   afterUpdate().then((u) => u && toast(`Rold updated to ${u.to}.`)).catch(() => {});
-  autoCheckUpdate().catch(() => {});
+  autoCheckUpdate().catch(() => {}).then(() => { updateChecked = true; renderNotice(); });
 }
 
 init();

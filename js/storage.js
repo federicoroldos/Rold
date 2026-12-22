@@ -55,6 +55,9 @@ const DEFAULTS = {
   },
   effortByModel: {},
   bridge: false, // Rold's CLI bridge answered once: the setup command is no longer shown
+  bridgeHost: 0, // which bridge answered last (its HOST_VERSION)
+  bridgeSkipped: 0, // the bridge whose update notice was closed over the message box
+  updateSkipped: '', // the same for a Rold version
   computerUse: true, // screenshots + real mouse/keyboard input through the debugger
   permission: 'guard', // 'read' | 'guard' | 'full'
   followUp: 'steer', // messages sent while the agent works: 'steer' | 'queue'

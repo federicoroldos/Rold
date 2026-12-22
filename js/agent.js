@@ -1836,11 +1836,16 @@ function draftPreview(write) {
 const AGENT_HOST = 'com.rold.claude'; // the bridge's registered name (kept from 0.13 setups)
 export const CLI_NAMES = { claude: 'Claude Code', opencode: 'OpenCode', codex: 'Codex' };
 // Rold 1.0.2 and later speak the bridge's second version, for every CLI.
-// Sets up the bridge for this Rold copy: npx runs the bridge package attached to this version's
-// GitHub release (rold-bridge.tgz), with this copy's id.
+// The newest bridge: its HOST_VERSION and the Rold release that carries it (rold-bridge.tgz). Only
+// releases that change the bridge have one; store/check-bridge.mjs checks this when releasing.
+export const BRIDGE = { host: 6, release: '1.3.0' };
+const SELF_UPDATE = 6; // the first bridge that can update itself
+export const bridgeOutdated = (host) => host > 0 && host < BRIDGE.host;
+export const bridgeSelfUpdates = (host) => host >= SELF_UPDATE;
+// Sets up the bridge for this Rold copy: npx runs that package with this copy's id.
 const BRIDGE_PKG = (v) => `https://github.com/federicoroldos/Rold/releases/download/v${v}/rold-bridge.tgz`;
 export const bridgeCmd = () =>
-  `npx -y ${BRIDGE_PKG(globalThis.chrome?.runtime?.getManifest?.().version || '')} ${globalThis.chrome?.runtime?.id || ''}`.trim();
+  `npx -y ${BRIDGE_PKG(BRIDGE.release)} ${globalThis.chrome?.runtime?.id || ''}`.trim();
 const BRIDGE_OLD = "Rold's bridge to the coding agent CLIs is out of date. Run the command from Settings (the CLI's tab) in a terminal, then press Connect.";
 export const cliSetup = () => "Rold's bridge isn't set up on this computer yet. Run the command from Settings (the CLI's tab) in a terminal, then press Connect.";
 
@@ -1928,6 +1933,28 @@ export async function agentHello(cli) {
   } finally {
     port.close();
   }
+}
+
+// Which bridge is installed, asked through a CLI that is connected.
+export const bridgeVersion = async (cli) => (await agentHello(cli)).host;
+
+// Asks the installed bridge to update itself, then checks that the new one answers.
+export async function updateBridge(cli) {
+  const port = await agentPort(cli);
+  try {
+    const timeout = AbortSignal.timeout(150000);
+    port.post({ type: 'update', release: BRIDGE.release });
+    for (;;) {
+      const m = await port.next(timeout).catch((e) => { throw e.name === 'AbortError' || e.name === 'TimeoutError' ? new Error('The update took too long. Try again.') : e; });
+      if (m.type === 'error' || m.error) throw new Error(m.error || m.message);
+      if (m.type === 'updated') break;
+    }
+  } finally {
+    port.close();
+  }
+  const host = await bridgeVersion(cli);
+  if (bridgeOutdated(host)) throw new Error('The bridge did not change. Try again.');
+  return host;
 }
 
 // Claude Code lists its own models (bridges from Rold 1.2.0 on). These are for older bridges.
@@ -2470,6 +2497,7 @@ export async function listModels(key, cfg) {
     try {
       hello = await agentHello(cli);
       cfg.connected = true;
+      cfg.host = hello.host; // which bridge answered
       cfg.version = String(hello.version).replace(/\s*\([^)]*\)\s*$/, '').replace(/^\D+/, ''); // "2.1.334"
     } catch (e) {
       cfg.connected = false;

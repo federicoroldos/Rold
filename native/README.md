@@ -23,7 +23,7 @@ Each CLI uses its own sign-in, which the bridge never reads or stores. Using a s
 
 ## How it works
 
-Browsers let an extension talk to a program on the computer only through native messaging, after the program is registered once for the current user. This package (attached to each Rold release as `rold-bridge.tgz`) copies the bridge (`host.mjs`) to a folder of its own (`%LOCALAPPDATA%\Rold\claude-host` on Windows, `~/Library/Application Support/Rold/bridge` on macOS, `~/.local/share/rold/bridge` on Linux) and registers it for Rold only. When Rold connects, the browser starts the bridge, which starts the CLI you picked and passes messages between them.
+Browsers let an extension talk to a program on the computer only through native messaging, after the program is registered once for the current user. This package (attached as `rold-bridge.tgz` to the Rold releases that change it) copies the bridge (`host.mjs`) to a folder of its own (`%LOCALAPPDATA%\Rold\claude-host` on Windows, `~/Library/Application Support/Rold/bridge` on macOS, `~/.local/share/rold/bridge` on Linux) and registers it for Rold only. When Rold connects, the browser starts the bridge, which starts the CLI you picked and passes messages between them.
 
 ## License
 

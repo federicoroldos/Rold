@@ -304,6 +304,8 @@ svg { flex: none; }
 .mm-sub { font-size: 12px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mm-manage { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; border-top: 1px solid var(--line); background: none; padding: 10px 10px 6px; margin-top: 4px; color: var(--text-2); font-size: 13.5px; }
 .mm-manage:hover { color: var(--text); }
+/* About six models at a time (the next one shows there is more); the page behind doesn't scroll along. */
+.popover.model-menu, .mp-list { max-height: 252px; overscroll-behavior: contain; }
 .perm-menu { width: 220px; }
 .effort-menu { width: 200px; }
 
@@ -471,6 +473,13 @@ select option { background: var(--raised); color: var(--text); }
 .field.row > .row-input { flex: none; width: 200px; }
 .key-row { display: flex; gap: 8px; align-items: center; }
 .key-row input, .key-row select { flex: 1; min-width: 0; }
+.model-pick { position: relative; flex: 1; min-width: 0; }
+.mp-btn { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 7px 0; border: 0; border-bottom: 1px solid var(--line-strong); background: none; color: var(--text); font-size: 14px; text-align: left; }
+.mp-btn > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mp-btn.empty { color: var(--text-3); }
+.mp-btn svg { width: 16px; height: 16px; flex: none; color: var(--text-3); }
+.mp-btn:focus-visible, .mp-btn[aria-expanded='true'] { border-bottom-color: var(--accent); outline: 0; }
+.mp-list { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 10; padding: 6px; overflow-y: auto; background: var(--raised); border-radius: 12px; box-shadow: var(--shadow); }
 .pane-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 4px; }
 .acct-row { min-height: 34px; }
 .acct-row > .btn:not(.small) { background: var(--bubble); color: var(--text); box-shadow: var(--shadow-xs); }
@@ -487,7 +496,7 @@ select option { background: var(--raised); color: var(--text); }
 .set-cmd code { min-width: 0; font-size: 12px; line-height: 1.45; color: var(--text); user-select: all; background: none; word-break: break-all; }
 .set-cmd .btn { flex-shrink: 0; }
 /* A coding agent CLI that isn't connected shows only its setup and Connect (the status line stays). */
-.pane:has(.cli-setup[data-off]) .field:has([data-f="model"]),
+.pane:has(.cli-setup[data-off]) .field:has([data-modelpick]),
 .pane:has(.cli-setup[data-off]) [data-use] { display: none; }
 /* Connect is then the pane's last row: no gap under it unless the status line has something. */
 .cli-setup[data-off] > .field { margin-bottom: 0; }
@@ -506,7 +515,8 @@ select option { background: var(--raised); color: var(--text); }
 .mem-list:empty { display: none; }
 .mem-item { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); }
 .mem-site { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text-3); }
-.mem-text { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); padding: 9px 0; font-size: 14px; outline: 0; }
+.mem-text { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); padding: 9px 0; font-size: 14px; outline: 0; overflow-wrap: anywhere; }
+textarea.mem-text { display: block; resize: none; overflow: hidden; font-family: inherit; line-height: 1.45; }
 .instr-wrap { display: block; padding: 11px 0 14px; border-bottom: 1px solid var(--line); }
 .instr-wrap > span { display: block; color: var(--text); font-size: 14px; }
 .instr { display: block; margin-top: 8px; width: 100%; resize: none; overflow: hidden; border: 0; outline: 0; border-radius: 10px; padding: 10px 12px;
@@ -520,7 +530,7 @@ select option { background: var(--raised); color: var(--text); }
 .excl-box .mem-list { margin: 0; }
 .excl-box .mem-item { border-bottom-color: var(--line-strong); }
 .field .excl-box > input, .field .excl-box > input:focus { border-bottom: 0; padding: 10px 0; }
-.field .excl-box input.mem-text, .field .excl-box input.mem-text:focus { border-bottom: 0; padding: 9px 0; }
+.field .excl-box textarea.mem-text, .field .excl-box textarea.mem-text:focus { border-bottom: 0; padding: 9px 0; }
 .excl-box:focus-within { box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.12), 0 0 0 1px var(--accent); }
 .excl-box .icon-btn { opacity: 0; transition: opacity 0.12s; }
 .excl-box .mem-item:hover .icon-btn, .excl-box .mem-item:focus-within .icon-btn { opacity: 1; }
@@ -644,6 +654,10 @@ select option { background: var(--raised); color: var(--text); }
 
 /* Updates: a green dot on Settings while an update waits, and a green button to get it */
 #openSettings { position: relative; }
+.up-note { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; padding: 9px 10px 9px 14px; border-radius: 10px; background: var(--bubble); color: var(--text); font-size: 13px; line-height: 1.45; }
+.up-note[hidden] { display: none; }
+.up-note > span { flex: 1; min-width: 0; }
+.up-note > button { flex: none; }
 #openSettings.has-update::after {
   content: ''; position: absolute; left: 21px; top: 5px; width: 8px; height: 8px; border-radius: 50%;
   background: var(--update); box-shadow: 0 0 0 2px var(--canvas-hover);
