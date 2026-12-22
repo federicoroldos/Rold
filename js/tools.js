@@ -1394,10 +1394,11 @@ async function readViaTab(url, ctx, needPrices = false, part = 0) {
   const tab = await openAgentTab(url, ctx, false, false);
   let retain = false;
   try {
-    const waited = await waitForText(tab.id, ctx, ctx.quick ? 3500 : 20000, needPrices);
+    const waited = await waitForText(tab.id, ctx, ctx.quick ? 3500 : ctx.question ? 6000 : 20000, needPrices);
     if (waited === 'bot') return { barrier: 'security' };
     // A results list needs no scrolling: its listings are all in the page already.
-    if (!ctx.quick && waited !== 'listed') await nudgeLazy(tab.id, ctx);
+    // An everyday question isn't held up for what loads further down: open_tab shows the whole page.
+    if (!ctx.quick && !ctx.question && waited !== 'listed') await nudgeLazy(tab.id, ctx);
     const now = await chrome.tabs.get(tab.id);
     if (wallUrl(now.url)) return { barrier: 'security' };
     const type = await inject(tab.id, readPageType);
@@ -3495,7 +3496,7 @@ export const TOOLS = [
       const stop = () => ctl.abort();
       if (ctx.signal?.aborted) stop();
       ctx.signal?.addEventListener('abort', stop, { once: true });
-      const timeout = ctx.quick ? 4500 : FETCH_TIMEOUT;
+      const timeout = ctx.quick ? 4500 : ctx.question ? 7000 : FETCH_TIMEOUT;
       const timer = setTimeout(stop, timeout);
       try {
         if (wantsTab(url)) throw new Error('This site only shows its pages in a real tab');

@@ -672,6 +672,33 @@ await test('a model stuck on the answer of a research is asked again with less e
   } finally { LIMITS.stall = was; globalThis.fetch = fetchWas; }
 });
 
+await test('at the top effort, a question looked up in three rounds is answered by a quick session, with every call of the last round', async () => {
+  const fetchWas = globalThis.fetch;
+  const was = Date.now;
+  let skew = 9 * 3600e3;
+  Date.now = () => was() + skew;
+  let n = 0;
+  globalThis.fetch = async () => new Response(JSON.stringify({ result: { content: [{ text: `Title: Requisitos Chile viajar documentos ${++n}\nURL: https://www.gub.uy/p${n}\nDocumentos para viajar a Chile: cedula, dato ${n}` }] } }));
+  const starts = [];
+  const users = [];
+  let results = 0;
+  try {
+    const { answer } = await cliChat((m, emit) => {
+      if (m.type === 'start') starts.push(m);
+      if (m.type === 'user') users.push(m.text);
+      if (starts.length > 1) { if (m.type === 'user') said(LINKED).forEach(emit); return; }
+      if (m.type === 'result') results++;
+      if ((m.type !== 'user' && m.type !== 'result') || results >= 4) return; // then it goes on thinking
+      if (results < 3) skew += 2000; // the fourth call comes at once: it belongs to the third reply
+      emit({ type: 'call', id: `q${results}`, name: 'rold_web_search', args: { query: `documentos viajar chile ${results}` } });
+    }, { cli: 'opencode', effort: 'max', headless: false, userText: 'que documentos piden para viajar a chile' });
+    assert.match(answer, /Argentina/);
+    assert.equal(results, 4);
+    assert.deepEqual(starts.map((x) => x.effort), ['max', 'low']);
+    assert.match(users[1], /documentos viajar|dato/);
+  } finally { Date.now = was; globalThis.fetch = fetchWas; }
+});
+
 await test('the answer after a sweep is kept whole: no page is read again to rewrite it', async () => {
   const fetchWas = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({ result: { content: [{ text: 'Title: Laptop Zeta 32GB\nURL: https://zeta.com.uy/laptop\nUSD 900 Uruguay' }] } }));
