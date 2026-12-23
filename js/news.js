@@ -6,11 +6,11 @@
 // icons/news/<shot>-dark.webp and icons/news/<shot>-light.webp (1080 × 588), with the whole subject
 // in it, centered.
 export const NEWS = {
-  version: '1.4.5',
+  version: '1.4.6',
   items: [
     { text: 'New tabs open ready to type, with a clean address bar', shot: 'newtab' },
-    { text: 'The list shows what you can actually use', shot: 'models' },
-    { text: 'Rold runs on OpenCode, Codex and Claude Code only', shot: 'clis' },
+    { text: 'The list shows what models you can actually use', shot: 'models' },
+    { text: 'Rold now runs on OpenCode, Codex and Claude Code only', shot: 'clis' },
     { text: "Shared chats now keep the theme you're using", shot: 'share' },
   ],
 };
