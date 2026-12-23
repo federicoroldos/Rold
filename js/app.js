@@ -1636,9 +1636,9 @@ function showUpdateDot() {
   renderNotice(); // also sets the dot
 }
 
-// When a Rold tab opens, check for an update in the background. One check every half hour is
-// shared by all tabs (GitHub limits how often it can be asked). Store installs update themselves.
-const UPDATE_CHECK_EVERY = 30 * 60000;
+// When a Rold tab opens or is looked at again, check for an update in the background. One check every
+// five minutes is shared by all tabs (GitHub allows 60 an hour). Store installs update themselves.
+const UPDATE_CHECK_EVERY = 5 * 60000;
 async function autoCheckUpdate() {
   const mode = await installMode().catch(() => 'download');
   if (mode === 'store' || mode === 'managed') return;
@@ -2829,9 +2829,12 @@ function watchRuns() {
 // ---------------------------------------------------------------------------
 
 async function init() {
+  if (await globalThis.roldLeaving) return; // this new tab is on its way to focus.html
   shell();
   const stored = chrome.storage.local.get(['newsSeen', 'settings', 'chats']); // as it was before this tab writes anything
   $('#input').focus(); // right away: what is typed while the rest loads is kept
+  const typed = globalThis.roldTyped?.();
+  if (typed) $('#input').setRangeText(typed, 0, 0, 'end');
   settings = await getSettings();
   setBlockedSites(settings.privacy?.blocked);
   chats = await getChats();
@@ -2868,6 +2871,9 @@ async function init() {
   const shown = newsAfterUpdate(stored).catch(() => false);
   afterUpdate().then(async (u) => u && !(await shown) && toast(`Rold updated to ${u.to}.`)).catch(() => {});
   autoCheckUpdate().catch(() => {}).then(() => { updateChecked = true; renderNotice(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !updateStep) autoCheckUpdate().catch(() => {});
+  });
 }
 
 init();

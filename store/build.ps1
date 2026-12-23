@@ -19,7 +19,7 @@ $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
 
 # Only what the extension needs at runtime.
-$items = @('manifest.json', 'background.js', 'newtab.html', 'routine.html', 'visual.html', 'LICENSE', 'css', 'js', 'icons', 'lib', 'news')
+$items = @('manifest.json', 'background.js', 'newtab.html', 'focus.html', 'routine.html', 'visual.html', 'LICENSE', 'css', 'js', 'icons', 'lib', 'news')
 $allFiles = foreach ($item in $items) {
   $p = Join-Path $root $item
   if (Test-Path $p -PathType Container) { Get-ChildItem $p -Recurse -File } else { Get-Item $p }
@@ -74,4 +74,4 @@ $m | Add-Member -NotePropertyName browser_specific_settings -NotePropertyValue (
   }
 })
 $firefoxManifest = $m | ConvertTo-Json -Depth 20
-New-Package "Rold-$version-firefox.zip" $firefoxManifest @('visual.html')
+New-Package "Rold-$version-firefox.zip" $firefoxManifest @('visual.html', 'focus.html')

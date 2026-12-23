@@ -3,9 +3,10 @@
 // Each item can have a screenshot of the real Rold, in both themes: news/<shot>-dark.webp and
 // news/<shot>-light.webp (1080 × 580).
 export const NEWS = {
-  version: '1.4.0',
+  version: '1.4.1',
   title: 'Your models, and only yours',
   items: [
+    { text: 'New tabs open with a clean address bar', shot: 'newtab' },
     { text: 'The list shows what your account can use', shot: 'models' },
     { text: 'Rold runs on OpenCode, Codex and Claude Code', shot: 'clis' },
     { text: 'Shared chats keep your theme', shot: 'share' },

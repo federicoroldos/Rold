@@ -191,7 +191,7 @@ routine.html          background runner for routines
 visual.html           sandboxed page that runs visuals and the share preview (Chromium)
 css/app.css
 js/app.js             UI: chats, composer, settings, approvals
-js/focus.js           puts the cursor in the message box of a new tab
+js/focus.js, focus.html put the cursor in the message box of a new tab, with the address bar empty
 js/chime.js           the sound when an answer is finished
 js/agent.js           the agent loop, and the coding agent CLIs through the bridge
 js/tools.js           search, read, browser-control and computer-use tools
