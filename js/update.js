@@ -177,7 +177,7 @@ async function unzip(buf) {
 
 // Files of the old version that the new one doesn't have. Only Rold's own folders and page
 // files are touched, never anything else the user keeps in the folder.
-const PACKAGE_DIRS = ['css', 'js', 'icons', 'lib', 'news'];
+const PACKAGE_DIRS = ['css', 'js', 'icons', 'lib'];
 const PACKAGE_FILE = /^(background.js|[a-z-]+.html)$/i;
 async function removeStale(dir, keep) {
   const walk = async (d, prefix) => {

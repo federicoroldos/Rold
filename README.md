@@ -203,7 +203,7 @@ js/place.js           the user's country from the time zone
 js/skills.js          built-in guides for popular sites
 js/survey.js          the first sweep of a research request: searches every store and site it finds
 js/update.js          Settings → Updates: checks GitHub and installs new versions
-js/news.js            What's new, the window shown after an update (its screenshots are in news/)
+js/news.js            What's new, the window shown after an update (its screenshots are in icons/news/)
 js/compat.js          what differs between Chromium browsers and Firefox
 js/markdown.js        safe markdown renderer
 js/page.js            scripts run inside web pages: element snapshot, clicks, typing, highlights

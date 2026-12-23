@@ -22,11 +22,12 @@ Pushing a version tag also builds them and attaches them to the GitHub release.
 
 ## Every release
 
-1. Write `js/news.js` again: the version, a title and up to three short lines, with new screenshots of the real Rold in `news/` (dark and light, 1080 × 580). Rold opens it once after the update. The build stops if it's about another version.
+1. Write `js/news.js` again: the version, a title and up to three short lines, with new screenshots of the real Rold in `icons/news/` (dark and light, 1080 × 580). Rold opens it once after the update. The build stops if it's about another version.
 2. Write `store/release-notes/<version>.md`: the GitHub release uses it.
 3. If anything on screen changed, take the screenshots again: `node tests/shots.mjs` makes the ones in `.github/assets/` and `store/images/`.
 4. Read `README.md`, `PRIVACY.md`, `TERMS.md`, `native/README.md` and this file, and fix what the version changed.
-5. Put the version in `manifest.json`, commit as `Release <version>: …` and push the tag `v<version>`.
+5. Leave `js/update.js` alone unless the updater itself needs a fix: Microsoft Defender can take a new version of it for a threat and stop the update (it did with 1.4.0 and 1.4.1). New pictures go under `icons/`, which it already cleans up.
+6. Put the version in `manifest.json`, commit as `Release <version>: …` and push the tag `v<version>`.
 
 The Firefox zip has its own manifest, written by the build: background scripts instead of a service worker, and no `favicon` or `debugger` permissions (Firefox has no such APIs). That means no computer use in Firefox, and charts there are drawn without scripts.
 

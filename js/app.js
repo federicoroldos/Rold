@@ -1578,7 +1578,7 @@ function openNews() {
   const dark = settings.theme === 'system' ? matchMedia('(prefers-color-scheme: dark)').matches : settings.theme === 'dark';
   const shots = NEWS.items.filter((n) => n.shot);
   m.innerHTML = `<div class="news" role="dialog" aria-modal="true" aria-labelledby="newsTitle">
-    ${shots.length ? `<div class="news-art">${shots.map((n) => `<img src="news/${n.shot}-${dark ? 'dark' : 'light'}.webp" alt="" data-shot="${n.shot}">`).join('')}</div>` : ''}
+    ${shots.length ? `<div class="news-art">${shots.map((n) => `<img src="icons/news/${n.shot}-${dark ? 'dark' : 'light'}.webp" alt="" data-shot="${n.shot}">`).join('')}</div>` : ''}
     <button type="button" class="news-x" data-close title="Close">${ICONS.x}</button>
     <div class="news-text">
       <h2 id="newsTitle">${esc(NEWS.title)}</h2>
