@@ -1528,8 +1528,9 @@ function openSettings(tab = settings.provider) {
 
       <h3>${ICONS.retry}Updates</h3>
       <section class="set-card">
-      <div class="field row"><span>Version ${esc(chrome.runtime.getManifest().version)}</span>
-        <button type="button" class="btn small" data-news>What's new</button>
+      <div class="field row"><span class="up-version">Version ${esc(chrome.runtime.getManifest().version)}
+        <button type="button" class="btn small" data-news>What's new</button></span>
+        <button type="button" class="icon-btn up-again" data-recheck title="Check again" aria-label="Check again" ${updateWaiting() ? '' : 'hidden'}>${ICONS.retry}</button>
         <button type="button" class="btn small${updateWaiting() ? ' up-cta' : ''}" data-update>${esc(updateLabel())}</button></div>
       <div class="status up-status" data-upstatus hidden></div>
       </section>
@@ -1627,6 +1628,9 @@ function updateButton(busy) {
   b.disabled = !!busy;
   b.textContent = busy || updateLabel();
   b.classList.toggle('up-cta', updateWaiting());
+  const again = $('#settingsModal [data-recheck]');
+  again.hidden = !updateWaiting();
+  again.disabled = !!busy;
 }
 
 // The notice over the message box, and a green dot on Settings while an update (of Rold or its bridge) waits.
@@ -1649,14 +1653,44 @@ async function autoCheckUpdate() {
     try { result = await checkForUpdate(); } catch { return; }
     await chrome.storage.local.set({ updateCheck: { at: Date.now(), version, result } });
   }
-  if (antivirusBlocked && result.state === 'available') result = { ...result, mode: 'download' };
-  if (!update || update.state === 'current') update = result; // never undo a check made in Settings
+  if (updateStep) return; // the user is checking or installing
+  setUpdate(result);
   showUpdateDot();
   updateButton();
 }
 
-// After the antivirus blocked an install into the folder, offer the zip instead.
-let antivirusBlocked = false;
+// After the antivirus blocked installing a version into the folder, offer its zip instead.
+let antivirusBlocked = ''; // that version
+function setUpdate(result) {
+  const was = update?.latest;
+  update = result.state === 'available' && result.latest === antivirusBlocked ? { ...result, mode: 'download' } : result;
+  // Settings is open on another version: what it says is about the old one.
+  if (was && was !== update.latest && updateWaiting() && !$('#settingsModal').hidden) updateStatus(`${update.latest} is available!`, 'good');
+}
+
+// Asks for the latest version now, whatever the last check said, and saves it for the other tabs.
+async function lookForUpdate(wait = 20000) {
+  const result = await Promise.race([checkForUpdate().catch((e) => { throw e instanceof TypeError ? new Error("Couldn't reach GitHub. Try again.") : e; }), new Promise((_, no) => setTimeout(() => no(new Error("GitHub didn't answer. Try again.")), wait))]);
+  setUpdate(result);
+  chrome.storage.local.set({ updateCheck: { at: Date.now(), version: chrome.runtime.getManifest().version, result } }).catch(() => {});
+}
+async function recheckClick() {
+  const icon = $('#settingsModal [data-recheck] svg');
+  icon?.classList.add('spin');
+  updateButton('Checking…');
+  try {
+    // Long enough to see that it did something.
+    await Promise.all([lookForUpdate(), new Promise((r) => setTimeout(r, 500))]);
+    updateButton();
+    showUpdateDot();
+    updateStatus(updateWaiting() ? `${update.latest || 'An update'} is available!` : 'Rold is up to date.', 'good');
+  } catch (err) {
+    updateButton();
+    updateStatus(err.message || String(err), 'bad');
+  } finally {
+    icon?.classList.remove('spin');
+  }
+}
 
 // Whether Rold is answering in any of its pages or running a routine: restarting now would cut it off.
 async function roldBusy() {
@@ -1681,6 +1715,14 @@ async function updateClick() {
   }
   try {
     if (state === 'ready') return chrome.runtime.reload();
+    // A newer version may have come out since the last check. Without a quick answer, the one it found is
+    // fine: the browser only lets Rold ask for its folder for a few seconds after the click.
+    if (state === 'available') {
+      updateButton('Checking…');
+      await lookForUpdate(3000).catch(() => {});
+      updateButton();
+      if (update.state !== 'available') return updateStatus('Rold is up to date.', 'good');
+    }
     if (state === 'available' && update.mode === 'folder') {
       updateStatus('');
       try {
@@ -1688,7 +1730,7 @@ async function updateClick() {
         if (!done) updateButton();
       } catch (err) {
         if (!(err instanceof UpdateBlocked)) throw err;
-        antivirusBlocked = true;
+        antivirusBlocked = update.latest;
         update = { ...update, mode: 'download' };
         updateButton();
         updateStatus(`${err.message} Download the zip and unzip it over Rold's folder instead.`, 'bad');
@@ -1702,9 +1744,7 @@ async function updateClick() {
     }
     updateButton('Checking…');
     updateStatus('');
-    update = await checkForUpdate();
-    if (antivirusBlocked && update.state === 'available') update.mode = 'download';
-    chrome.storage.local.set({ updateCheck: { at: Date.now(), version: chrome.runtime.getManifest().version, result: update } }).catch(() => {});
+    await lookForUpdate();
     updateButton();
     showUpdateDot();
     if (update.state === 'current') updateStatus(`Rold is up to date.`, 'good');
@@ -2344,6 +2384,7 @@ function bindSettings() {
       return saveSettings(settings);
     }
     if (e.target.closest('[data-update]')) return updateClick();
+    if (e.target.closest('[data-recheck]')) return recheckClick();
     if (e.target.closest('[data-news]')) return openNews();
     if (e.target.closest('[data-clear]')) {
       if (!confirm('Delete all chats? This cannot be undone.')) return;
@@ -2746,10 +2787,9 @@ function bind() {
       getSettings().then((s) => { settings = s; applyTheme(); renderModelPill(); renderNotice(); });
     }
     if (changes.chats) mergeChats(changes.chats.newValue || {});
-    if (changes.updateCheck?.newValue?.result && (!update || update.state === 'current')) {
+    if (changes.updateCheck?.newValue?.result && !updateStep) {
       // Another Rold tab checked for updates.
-      const r = changes.updateCheck.newValue.result;
-      update = antivirusBlocked && r.state === 'available' ? { ...r, mode: 'download' } : r;
+      setUpdate(changes.updateCheck.newValue.result);
       showUpdateDot();
       updateButton();
     }
