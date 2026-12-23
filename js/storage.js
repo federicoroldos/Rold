@@ -60,6 +60,7 @@ const DEFAULTS = {
   updateSkipped: '', // the same for a Rold version
   computerUse: true, // screenshots + real mouse/keyboard input through the debugger
   permission: 'guard', // 'read' | 'guard' | 'full'
+  sound: true, // a chime when an answer is finished
   followUp: 'steer', // messages sent while the agent works: 'steer' | 'queue'
   memory: { enabled: true, history: false, reads: true }, // enabled = Rold saves facts on its own; reads = keep a log of pages read
   instructions: '', // how the user wants Rold to answer and work, used in every chat

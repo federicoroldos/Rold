@@ -9,6 +9,7 @@ import { connectChatGPT } from './oauth.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
 import { SHARE_DEFAULTS, shareInventory, shareFileName, buildShareHTML, orderSources } from './share.js';
 import { BROWSER, CAN_RUN_VISUALS, HAS_FAVICONS, HAS_DEBUGGER, HAS_NATIVE } from './compat.js';
+import { chime } from './chime.js';
 import { checkForUpdate, installIntoFolder, downloadUpdate, afterUpdate, installMode, UpdateBlocked } from './update.js';
 
 const MODE = document.body.dataset.mode; // 'newtab'
@@ -1324,6 +1325,8 @@ async function send(text, { regenerate = false, target = null, files = null, gui
     (chats[thisChat.id] ? saveChat(thisChat) : Promise.resolve())
       .catch((err) => toast('Could not save chat: ' + err.message))
       .finally(release);
+    // Stopping it yourself needs no sound, and with a follow-up waiting it isn't done yet.
+    if (settings.sound && !signal.aborted && !q.length) chime();
     // Queued follow-ups run next, even if you're looking at another chat.
     if (q.length && !signal.aborted && chats[thisChat.id]) {
       setTimeout(() => {
@@ -1501,6 +1504,8 @@ function openSettings(tab = settings.provider) {
         <select data-g="permission">${Object.entries(PERMISSIONS).map(([v, l]) => `<option value="${v}" ${settings.permission === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="field row"><span>Messages sent while it works</span>
         <select data-g="followUp"><option value="steer" ${settings.followUp !== 'queue' ? 'selected' : ''}>Steer</option><option value="queue" ${settings.followUp === 'queue' ? 'selected' : ''}>Queue</option></select></label>
+      <label class="field row"><span>Sound when it finishes</span>
+        <input type="checkbox" class="switch" data-g="sound" ${settings.sound ? 'checked' : ''}></label>
       ${HAS_DEBUGGER ? `<label class="field row"><span>Computer use</span>
         <input type="checkbox" class="switch" data-g="computerUse" ${settings.computerUse ? 'checked' : ''}></label>` : ''}
       <label class="field row"><span>Exa API key (optional)</span>
@@ -1576,7 +1581,7 @@ function updateLabel() {
 }
 
 function updateStatus(text, kind = '') {
-  if ($('#settingsModal').hidden) { if (text) toast(text); return; } // pressed over the message box
+  if ($('#settingsModal').hidden) { if (text) toast(text); return; } // Settings was closed meanwhile
   const el = $('#settingsModal [data-upstatus]');
   if (!el) return;
   el.hidden = !text;
@@ -2013,7 +2018,7 @@ function renderNotice() {
   btn.title = rold ? (update.latest ? `${update.latest} is available!` : 'An update is available') : waiting ? 'New bridge version available' : '';
   el.hidden = rold ? settings.updateSkipped === updateId() : !waiting || settings.bridgeSkipped === BRIDGE.host;
   el.innerHTML = el.hidden ? '' : !rold ? bridgeNote(true) : `<span>New Rold version available, please update.</span>
-    <button type="button" class="btn small up-cta" data-roldup ${updateStep ? 'disabled' : ''}>${esc(updateStep || updateLabel())}</button>
+    <button type="button" class="btn small up-cta" data-roldset ${updateStep ? 'disabled' : ''}>${esc(updateStep || 'Settings')}</button>
     <button type="button" class="icon-btn" data-bridgelater title="Not now">${ICONS.x}</button>`;
   $$('#settingsModal [data-bridgenote]').forEach((n) => { n.hidden = !waiting; n.innerHTML = waiting ? bridgeNote() : ''; });
 }
@@ -2696,7 +2701,10 @@ function bind() {
 
   bindSettings();
   $('#notice').addEventListener('click', (e) => {
-    if (e.target.closest('[data-roldup]')) return updateClick();
+    if (e.target.closest('[data-roldset]')) {
+      openSettings();
+      return $('#settingsModal [data-update]').scrollIntoView({ block: 'center' });
+    }
     if (e.target.closest('[data-bridgeset]')) return openSettings(connectedCli());
     if (e.target.closest('[data-bridgeup]')) return bridgeClick();
     if (!e.target.closest('[data-bridgelater]')) return;
@@ -2809,6 +2817,7 @@ function watchRuns() {
 
 async function init() {
   shell();
+  $('#input').focus(); // right away: what is typed while the rest loads is kept
   settings = await getSettings();
   setBlockedSites(settings.privacy?.blocked);
   chats = await getChats();
@@ -2839,6 +2848,8 @@ async function init() {
     setTimeout(() => openSettings(HAS_NATIVE ? 'opencodecli' : 'opencodego'), 300);
   }
   $('#input').focus();
+  autosize();
+  updateSendBtn();
   // After an update: delete leftover update zips, and say once that it worked.
   afterUpdate().then((u) => u && toast(`Rold updated to ${u.to}.`)).catch(() => {});
   autoCheckUpdate().catch(() => {}).then(() => { updateChecked = true; renderNotice(); });

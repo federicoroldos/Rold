@@ -189,6 +189,8 @@ routine.html          background runner for routines
 visual.html           sandboxed page that runs visuals and the share preview (Chromium)
 css/app.css
 js/app.js             UI: chats, composer, settings, approvals
+js/focus.js           puts the cursor in the message box of a new tab
+js/chime.js           the sound when an answer is finished
 js/agent.js           providers (Anthropic Messages, OpenAI Responses, Chat Completions) + agent loop
 js/tools.js           search, read, browser-control and computer-use tools
 js/runner.js          runs a routine and saves its chat
