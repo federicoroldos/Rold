@@ -505,9 +505,11 @@ select option { background: var(--raised); color: var(--text); }
 .status.good { color: var(--text-2); }
 .status.bad { color: var(--bad); }
 .up-status { padding: 0 0 14px; }
-.up-version { display: flex; align-items: center; gap: 6px; }
-.up-again { scale: -1 1; margin: 0 -4px; }
-.up-again[hidden] { display: none; }
+.up-status + .field.row { border-top: 1px solid var(--line); }
+.field.row > .up-fine { flex: none; color: var(--text-3); font-size: 13px; }
+/* Their words line up with the rows above. */
+.up-acts .btn:first-child { margin-left: -10px; }
+.up-acts .btn:last-child { margin-right: -10px; }
 
 /* ---- what's new ---- */
 #newsModal { align-items: center; }

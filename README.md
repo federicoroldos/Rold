@@ -84,7 +84,7 @@ Download the zip for your browser from the [latest release](../../releases/lates
 4. Open a new tab. If the browser asks about the changed new tab page, choose **Keep changes** (or **Keep it**).
 5. Settings opens by itself: connect a coding agent CLI (see [Accounts](#accounts)), then pick a model.
 
-To update, open **Settings → Updates** and click **Check for updates**, then **Install**: Rold downloads the new version, writes it into its folder (you pick the folder once) and reloads. Or extract the new version over the old folder and click **↻** on Rold in the extensions page. If you cloned the repo, use `git pull` instead. After an update, Rold shows what's new once; **Settings → Updates → What's new** opens it again.
+To update, open **Settings → Updates** and click **Check for updates**, then **Install**: Rold downloads the new version, writes it into its folder (you pick the folder once) and reloads. Or extract the new version over the old folder and click **↻** on Rold in the extensions page. If you cloned the repo, use `git pull` instead. After an update, Rold shows what's new once; **Settings → Updates → What's new** opens it again. The bridge to the CLIs (see [Accounts](#accounts)) is updated there too, in its own row.
 
 ### Firefox (142 or later)
 

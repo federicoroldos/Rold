@@ -1442,7 +1442,7 @@ function localField(key) {
       <div class="key-row acct-row"><button type="button" class="btn" data-loadmodels>Connect</button></div>
     </div></div>`;
   }
-  return `<div class="cli-setup"><div class="up-note" data-bridgenote ${bridgeWaiting() ? '' : 'hidden'}>${bridgeWaiting() ? bridgeNote() : ''}</div><div class="field">
+  return `<div class="cli-setup"><div class="field">
       <div class="key-row acct-row"><span class="acct-name">Connected${cfg.version ? ` <span class="plan">(${esc(name)} ${esc(cfg.version)})</span>` : ''}</span>
         <button type="button" class="btn small" data-loadmodels>Check again</button></div>
     </div>
@@ -1530,18 +1530,22 @@ function openSettings(tab = settings.provider) {
 
       <h3>${ICONS.retry}Updates</h3>
       <section class="set-card">
-      <div class="field row"><span class="up-version">Version ${esc(chrome.runtime.getManifest().version)}
-        <button type="button" class="btn small" data-news>What's new</button></span>
-        <button type="button" class="icon-btn up-again" data-recheck title="Check again" aria-label="Check again" ${updateWaiting() ? '' : 'hidden'}>${ICONS.retry}</button>
-        <button type="button" class="btn small${updateWaiting() ? ' up-cta' : ''}" data-update>${esc(updateLabel())}</button></div>
+      <div class="field row"><span>Rold ${esc(chrome.runtime.getManifest().version)}</span>
+        <span class="up-fine" data-upfine></span>
+        <button type="button" class="btn small up-cta" data-update hidden></button></div>
       <div class="status up-status" data-upstatus hidden></div>
+      <div class="field row" data-bridgerow ${bridgeRow() ? '' : 'hidden'}>${bridgeRow()}</div>
+      <div class="status up-status" data-bridgestatus hidden></div>
+      <div class="field row up-acts">
+        <button type="button" class="btn small" data-news>What's new</button>
+        <button type="button" class="btn small" data-check>Check for updates</button></div>
       </section>
     </div>
   </div>`;
   m.hidden = false;
   showPane(tab);
-  if (update?.state === 'available') updateStatus(`${update.latest} is available!`, 'good');
-  else if (update?.state === 'ready') updateStatus('An update is downloaded. Restart Rold to finish it.', 'good');
+  drawUpdate();
+  if (update?.state === 'ready') updateStatus('An update is downloaded. Restart Rold to finish it.', 'good');
   renderMemories();
   renderBlocked();
   // Fill in model lists for connected accounts that have no list yet.
@@ -1559,15 +1563,25 @@ function openSettings(tab = settings.provider) {
 
 let update = null; // the last check: { mode, current, latest, state, asset }
 
-function updateLabel() {
-  if (update?.state === 'available') return update.mode === 'folder' ? `Install ${update.latest}` : `Download ${update.latest}`;
-  if (update?.state === 'ready') return 'Restart to update';
-  return 'Check for updates';
+// Rold's row in Settings: up to date, or the button that updates it.
+function drawUpdate() {
+  const b = $('#settingsModal [data-update]');
+  if (!b) return;
+  const waiting = updateWaiting();
+  b.hidden = !waiting;
+  b.disabled = !!updateStep;
+  if (waiting) b.textContent = (!checking && updateStep) || (update.state === 'ready' ? 'Restart to update' : `${update.mode === 'folder' ? 'Install' : 'Download'} ${update.latest}`);
+  const fine = $('#settingsModal [data-upfine]');
+  fine.hidden = waiting;
+  fine.textContent = update?.state === 'current' ? 'Up to date' : '';
+  const c = $('#settingsModal [data-check]');
+  c.disabled = !!updateStep;
+  c.textContent = checking ? 'Checking…' : 'Check for updates';
 }
 
-function updateStatus(text, kind = '') {
+function updateStatus(text, kind = '', line = 'upstatus') {
   if ($('#settingsModal').hidden) { if (text) toast(text); return; } // Settings was closed meanwhile
-  const el = $('#settingsModal [data-upstatus]');
+  const el = $(`#settingsModal [data-${line}]`);
   if (!el) return;
   el.hidden = !text;
   el.className = `status up-status ${kind}`;
@@ -1634,17 +1648,11 @@ async function newsAfterUpdate(stored) {
 
 const updateWaiting = () => update?.state === 'available' || update?.state === 'ready';
 
+// What is being done now, if anything, in Settings and in the notice.
 function updateButton(busy) {
   updateStep = busy || '';
   renderNotice();
-  const b = $('#settingsModal [data-update]');
-  if (!b) return;
-  b.disabled = !!busy;
-  b.textContent = busy || updateLabel();
-  b.classList.toggle('up-cta', updateWaiting());
-  const again = $('#settingsModal [data-recheck]');
-  again.hidden = !updateWaiting();
-  again.disabled = !!busy;
+  drawUpdate();
 }
 
 // The notice over the message box, and a green dot on Settings while an update (of Rold or its bridge) waits.
@@ -1679,7 +1687,7 @@ function setUpdate(result) {
   const was = update?.latest;
   update = result.state === 'available' && result.latest === antivirusBlocked ? { ...result, mode: 'download' } : result;
   // Settings is open on another version: what it says is about the old one.
-  if (was && was !== update.latest && updateWaiting() && !$('#settingsModal').hidden) updateStatus(`${update.latest} is available!`, 'good');
+  if (was && was !== update.latest && updateWaiting() && !$('#settingsModal').hidden) updateStatus('');
 }
 
 // Asks for the latest version now, whatever the last check said, and saves it for the other tabs.
@@ -1688,22 +1696,26 @@ async function lookForUpdate(wait = 20000) {
   setUpdate(result);
   chrome.storage.local.set({ updateCheck: { at: Date.now(), version: chrome.runtime.getManifest().version, result } }).catch(() => {});
 }
-async function recheckClick() {
-  const icon = $('#settingsModal [data-recheck] svg');
-  icon?.classList.add('spin');
+let checking = false; // by the Check for updates button
+async function checkClick() {
+  if (updateStep) return;
+  checking = true;
+  updateStatus('');
   updateButton('Checking…');
+  // The bridge says which one it is: it may have been updated by hand.
+  const key = connectedCli();
+  if (key) bridgeVersion(PROVIDERS[key].cli).then(noteBridge, (err) => noteBridge(err.host));
+  let failed = '';
   try {
     // Long enough to see that it did something.
     await Promise.all([lookForUpdate(), new Promise((r) => setTimeout(r, 500))]);
-    updateButton();
-    showUpdateDot();
-    updateStatus(updateWaiting() ? `${update.latest || 'An update'} is available!` : 'Rold is up to date.', 'good');
-  } catch (err) {
-    updateButton();
-    updateStatus(err.message || String(err), 'bad');
-  } finally {
-    icon?.classList.remove('spin');
-  }
+  } catch (err) { failed = err.message || String(err); }
+  checking = false;
+  updateButton();
+  showUpdateDot();
+  if (failed) updateStatus(failed, 'bad');
+  else if (update.state === 'throttled') updateStatus('The browser checked a moment ago. Try again later.');
+  else if (update.state === 'managed') updateStatus('Your organization manages updates for Rold.');
 }
 
 // Whether Rold is answering in any of its pages or running a routine: restarting now would cut it off.
@@ -1735,7 +1747,7 @@ async function updateClick() {
       updateButton('Checking…');
       await lookForUpdate(3000).catch(() => {});
       updateButton();
-      if (update.state !== 'available') return updateStatus('Rold is up to date.', 'good');
+      if (update.state !== 'available') return updateStatus('');
     }
     if (state === 'available' && update.mode === 'folder') {
       updateStatus('');
@@ -1756,14 +1768,6 @@ async function updateClick() {
       updateStatus(`Saved to Downloads/Rold. Unzip it over the folder Rold runs from, replacing the files, then reload Rold. Your chats and settings stay.`, 'good');
       return;
     }
-    updateButton('Checking…');
-    updateStatus('');
-    await lookForUpdate();
-    updateButton();
-    showUpdateDot();
-    if (update.state === 'current') updateStatus(`Rold is up to date.`, 'good');
-    else if (update.state === 'throttled') updateStatus('The browser checked a moment ago. Try again later.');
-    else if (update.state === 'managed') updateStatus('Your organization manages updates for Rold.');
   } catch (err) {
     updateButton();
     updateStatus(err.message || String(err), 'bad');
@@ -2062,8 +2066,8 @@ async function loadModels(key, { quiet = false } = {}) {
 }
 
 // ---- The update notice ----
-// A line over the message box: a new Rold version first; once Rold is current, a newer bridge (also
-// in the CLIs' tabs). Rold knows which bridge is the newest (BRIDGE, see agent.js) and which one answered.
+// A line over the message box: a new Rold version first; once Rold is current, a newer bridge. Both
+// are updated in Settings → Updates. Rold knows which bridge is the newest (BRIDGE, see agent.js) and which one answered.
 let updateChecked = false; // Rold's own version was looked at: the bridge waits for it
 let updateStep = ''; // what an update of Rold is doing now
 const updateId = () => update?.latest || update?.state || '';
@@ -2071,13 +2075,16 @@ let bridgeBusy = '';
 const connectedCli = () => Object.keys(PROVIDERS).find((k) => settings.providers[k].connected);
 const bridgeWaiting = () => updateChecked && !updateWaiting() && !!connectedCli() && bridgeOutdated(settings.bridgeHost);
 
-function bridgeNote(close = false) {
-  const self = bridgeSelfUpdates(settings.bridgeHost);
-  return `<span>New bridge version available, please update.</span>
-    ${close && !self ? '<button type="button" class="btn small up-cta" data-bridgeset>Settings</button>' // the command to copy is there
-    : `<button type="button" class="btn small up-cta" data-bridgeup ${bridgeBusy ? 'disabled' : ''}>${bridgeBusy || (self ? 'Update' : 'Copy command')}</button>`}${close ? `
-    <button type="button" class="icon-btn" data-bridgelater title="Not now">${ICONS.x}</button>` : ''}`;
+// The bridge's row in Settings → Updates. Empty until a bridge has answered.
+function bridgeRow() {
+  const host = settings.bridgeHost;
+  if (!host || !connectedCli()) return '';
+  const name = `<span>Bridge ${esc(host)}</span>`;
+  if (!bridgeOutdated(host)) return `${name}<span class="up-fine">Up to date</span>`;
+  if (updateWaiting()) return `${name}<span class="up-fine">Update Rold first</span>`;
+  return `${name}<button type="button" class="btn small up-cta" data-bridgeup ${bridgeBusy ? 'disabled' : ''}>${bridgeBusy || (bridgeSelfUpdates(host) ? 'Update' : 'Copy command')}</button>`;
 }
+const bridgeStatus = (text, kind) => updateStatus(text, kind, 'bridgestatus');
 
 function renderNotice() {
   const waiting = bridgeWaiting();
@@ -2087,10 +2094,12 @@ function renderNotice() {
   btn.classList.toggle('has-update', rold || waiting);
   btn.title = rold ? (update.latest ? `${update.latest} is available!` : 'An update is available') : waiting ? 'New bridge version available' : '';
   el.hidden = rold ? settings.updateSkipped === updateId() : !waiting || settings.bridgeSkipped === BRIDGE.host;
-  el.innerHTML = el.hidden ? '' : !rold ? bridgeNote(true) : `<span>New Rold version available, please update.</span>
-    <button type="button" class="btn small up-cta" data-roldset ${updateStep ? 'disabled' : ''}>${esc(updateStep || 'Settings')}</button>
-    <button type="button" class="icon-btn" data-bridgelater title="Not now">${ICONS.x}</button>`;
-  $$('#settingsModal [data-bridgenote]').forEach((n) => { n.hidden = !waiting; n.innerHTML = waiting ? bridgeNote() : ''; });
+  const step = rold ? updateStep : bridgeBusy;
+  el.innerHTML = el.hidden ? '' : `<span>New ${rold ? 'Rold' : 'bridge'} version available, please update.</span>
+    <button type="button" class="btn small up-cta" data-upset="${rold ? 'rold' : 'bridge'}" ${step ? 'disabled' : ''}>${esc(step || 'Settings')}</button>
+    <button type="button" class="icon-btn" data-uplater title="Not now">${ICONS.x}</button>`;
+  const row = $('#settingsModal [data-bridgerow]');
+  if (row) { row.innerHTML = bridgeRow(); row.hidden = !row.innerHTML; }
 }
 
 async function bridgeClick() {
@@ -2100,12 +2109,12 @@ async function bridgeClick() {
   const done = async (host) => {
     settings.bridgeHost = host;
     await saveSettings(settings);
-    toast('Bridge updated.');
+    bridgeStatus('Bridge updated.', 'good');
     for (const k of Object.keys(PROVIDERS)) { delete refreshTried[k]; refreshModels(k, 0); }
   };
   if (!bridgeSelfUpdates(settings.bridgeHost)) {
-    try { await navigator.clipboard.writeText(bridgeCmd()); } catch { return toast("Couldn't copy. Try again."); }
-    toast('Copied. Paste it in a terminal and press Enter.');
+    try { await navigator.clipboard.writeText(bridgeCmd()); } catch { return bridgeStatus("Couldn't copy. Try again.", 'bad'); }
+    bridgeStatus('Copied. Paste it in a terminal and press Enter.', 'good');
     // Notice when it ran, for a few minutes.
     bridgeBusy = 'Waiting for it to run';
     renderNotice();
@@ -2118,8 +2127,9 @@ async function bridgeClick() {
     return renderNotice();
   }
   bridgeBusy = 'Updating';
+  bridgeStatus('');
   renderNotice();
-  try { await done(await updateBridge(cli)); } catch (err) { toast(`Couldn't update the bridge: ${err.message}`); }
+  try { await done(await updateBridge(cli)); } catch (err) { bridgeStatus(`Couldn't update the bridge: ${err.message}`, 'bad'); }
   bridgeBusy = '';
   renderNotice();
 }
@@ -2398,7 +2408,7 @@ function bindSettings() {
       return saveSettings(settings);
     }
     if (e.target.closest('[data-update]')) return updateClick();
-    if (e.target.closest('[data-recheck]')) return recheckClick();
+    if (e.target.closest('[data-check]')) return checkClick();
     if (e.target.closest('[data-news]')) return openNews();
     if (e.target.closest('[data-clear]')) {
       if (!confirm('Delete all chats? This cannot be undone.')) return;
@@ -2770,13 +2780,12 @@ function bind() {
 
   bindSettings();
   $('#notice').addEventListener('click', (e) => {
-    if (e.target.closest('[data-roldset]')) {
+    const to = e.target.closest('[data-upset]')?.dataset.upset;
+    if (to) {
       openSettings();
-      return $('#settingsModal [data-update]').scrollIntoView({ block: 'center' });
+      return $(`#settingsModal [data-${to === 'rold' ? 'update' : 'bridgerow'}]`).scrollIntoView({ block: 'center' });
     }
-    if (e.target.closest('[data-bridgeset]')) return openSettings(connectedCli());
-    if (e.target.closest('[data-bridgeup]')) return bridgeClick();
-    if (!e.target.closest('[data-bridgelater]')) return;
+    if (!e.target.closest('[data-uplater]')) return;
     // It stays in Settings; the next version shows here again.
     if (updateWaiting()) settings.updateSkipped = updateId();
     else settings.bridgeSkipped = BRIDGE.host;
