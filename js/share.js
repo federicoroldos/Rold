@@ -119,14 +119,16 @@ function assistantHTML(m, o, I, summary) {
 }
 
 // Runs inside the shared page: draws the visuals in sandboxed frames and makes the Copy buttons work.
-// Visuals take the page's colors, so they're drawn again if the reader's light/dark setting changes.
+// Visuals take the page's colors, so they're drawn again if the reader's light/dark setting changes
+// (it only matters when the page has no theme of its own).
 // Its source goes into the shared file as it is, so it has no comments inside.
 function pageScript() {
   const scheme = matchMedia('(prefers-color-scheme: dark)');
   const themeCSS = () => {
     const css = getComputedStyle(document.documentElement);
     const v = (n) => css.getPropertyValue(n).trim();
-    const dark = scheme.matches;
+    const set = document.documentElement.dataset.theme;
+    const dark = set ? set === 'dark' : scheme.matches;
     const font = getComputedStyle(document.body).fontFamily;
     return { dark, base: `:root{--text:${v('--text')};--muted:${v('--text-2')};--accent:${v('--accent')};--accent-soft:${v('--accent-soft')};--line:${v('--line')};--bg:${v('--raised')};color-scheme:${dark ? 'dark' : 'light'}}
 html,body{margin:0;padding:0;background:transparent;color:var(--text);font:14px/1.5 ${font}}
@@ -255,8 +257,9 @@ function threadHTML(msgs, o, I, summary, effortLabel) {
   return out.join('');
 }
 
-// deps: { icons, stepSummary, effortLabel } from the app, so the page looks exactly like the chat.
-export async function buildShareHTML(chat, opts, { icons: I, stepSummary, effortLabel = (k) => k }) {
+// deps: { icons, stepSummary, effortLabel, theme } from the app, so the page looks exactly like the chat.
+// theme is 'light' or 'dark' when Rold is set to one; otherwise the page follows the reader's system.
+export async function buildShareHTML(chat, opts, { icons: I, stepSummary, effortLabel = (k) => k, theme = '' }) {
   const o = { ...SHARE_DEFAULTS, ...opts };
   const { css, icon } = await loadAssets();
   const msgs = shareable(chat);
@@ -269,7 +272,7 @@ export async function buildShareHTML(chat, opts, { icons: I, stepSummary, effort
   // No network at all: the page, and every visual in it, can't load or send anything.
   const csp = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:";
   return `<!doctype html>
-<html lang="${esc(navigator.language || 'en')}">
+<html lang="${esc(navigator.language || 'en')}"${theme === 'light' || theme === 'dark' ? ` data-theme="${theme}"` : ''}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">

@@ -12,11 +12,14 @@ $version = ($manifestText | ConvertFrom-Json).version
 # The Chrome Web Store refuses a manifest description over 132 characters.
 $description = ($manifestText | ConvertFrom-Json).description
 if ($description.Length -gt 132) { throw "manifest.json description is $($description.Length) characters; the Chrome Web Store allows 132." }
+# What's new (js/news.js) has to be about this version: Rold shows it after the update.
+$news = [regex]::Match((Get-Content (Join-Path $root 'js/news.js') -Raw), "version: '([\d.]+)'").Groups[1].Value
+if ($news -ne $version) { throw "js/news.js is about $news, not $version. Write what's new in this version first." }
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
 
 # Only what the extension needs at runtime.
-$items = @('manifest.json', 'background.js', 'newtab.html', 'routine.html', 'visual.html', 'LICENSE', 'css', 'js', 'icons', 'lib')
+$items = @('manifest.json', 'background.js', 'newtab.html', 'routine.html', 'visual.html', 'LICENSE', 'css', 'js', 'icons', 'lib', 'news')
 $allFiles = foreach ($item in $items) {
   $p = Join-Path $root $item
   if (Test-Path $p -PathType Container) { Get-ChildItem $p -Recurse -File } else { Get-Item $p }
@@ -55,17 +58,16 @@ function New-Package($name, $manifest, $skip = @()) {
 New-Package "Rold-$version-chromium.zip" $manifestText
 
 # Firefox: no sandbox pages (visuals are drawn without scripts there), no debugger (no computer
-# use), no native messaging (the CLI bridge is set up for Chromium browsers only) and no favicon
-# service. Background scripts instead of a service worker.
+# use) and no favicon service. Background scripts instead of a service worker.
 $m = $manifestText | ConvertFrom-Json
 foreach ($key in 'minimum_chrome_version', 'sandbox', 'content_security_policy') { $m.PSObject.Properties.Remove($key) }
-$m.permissions = @($m.permissions | Where-Object { $_ -notin 'favicon', 'debugger', 'nativeMessaging' })
+$m.permissions = @($m.permissions | Where-Object { $_ -notin 'favicon', 'debugger' })
 $m.background = [ordered]@{ scripts = @('background.js'); type = 'module' }
 $m | Add-Member -NotePropertyName browser_specific_settings -NotePropertyValue ([ordered]@{
   gecko = [ordered]@{
     id = 'rold@federicoroldos'
     strict_min_version = '142.0'
-    # What leaves the browser: everything the user sends to their AI provider (OpenCode or OpenAI).
+    # What leaves the browser: everything the user sends to their AI provider, through the CLI they use.
     data_collection_permissions = [ordered]@{
       required = @('authenticationInfo', 'personallyIdentifyingInfo', 'personalCommunications', 'websiteContent', 'searchTerms', 'browsingActivity')
     }

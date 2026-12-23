@@ -20,6 +20,14 @@ powershell -ExecutionPolicy Bypass -File store\build.ps1
 
 Pushing a version tag also builds them and attaches them to the GitHub release.
 
+## Every release
+
+1. Write `js/news.js` again: the version, a title and up to three short lines, with new screenshots of the real Rold in `news/` (dark and light, 1080 × 580). Rold opens it once after the update. The build stops if it's about another version.
+2. Write `store/release-notes/<version>.md`: the GitHub release uses it.
+3. If anything on screen changed, take the screenshots again: `node tests/shots.mjs` makes the ones in `.github/assets/` and `store/images/`.
+4. Read `README.md`, `PRIVACY.md`, `TERMS.md`, `native/README.md` and this file, and fix what the version changed.
+5. Put the version in `manifest.json`, commit as `Release <version>: …` and push the tag `v<version>`.
+
 The Firefox zip has its own manifest, written by the build: background scripts instead of a service worker, and no `favicon` or `debugger` permissions (Firefox has no such APIs). That means no computer use in Firefox, and charts there are drawn without scripts.
 
 ## Properties
@@ -36,7 +44,7 @@ The Firefox zip has its own manifest, written by the build: background scripts i
 
 ### Single purpose description
 
-Rold replaces the new tab page with an AI assistant that can browse for the user: it searches the web, reads pages and carries out tasks in the user's tabs, using an AI service the user connects themselves: an OpenCode Go API key, their own ChatGPT sign-in, or a coding agent CLI they installed on their computer (OpenCode, Codex CLI or Claude Code).
+Rold replaces the new tab page with an AI assistant that can browse for the user: it searches the web, reads pages and carries out tasks in the user's tabs, using a coding agent CLI the user installed on their computer and signed in to themselves (OpenCode, Codex CLI or Claude Code).
 
 ### Permission justifications
 
@@ -44,9 +52,9 @@ The Chrome Web Store and Edge ask for one per permission. Firefox doesn't ask, a
 
 | Permission | Justification |
 | :-- | :-- |
-| `storage` | Saves the user's settings, API keys, chats, instructions, facts and routines locally in the browser profile. |
+| `storage` | Saves the user's settings, chats, instructions, facts and routines locally in the browser profile. |
 | `unlimitedStorage` | Chat history and saved facts can exceed the default 10 MB local storage quota over time. |
-| `tabs` | Lists the open tabs and reads their titles and URLs, so the assistant can tell which page the user means. Also opens, switches and closes the tabs the agent works in, and opens OpenAI's sign-in page when the user signs in with ChatGPT, reading the sign-in result from that tab's address. |
+| `tabs` | Lists the open tabs and reads their titles and URLs, so the assistant can tell which page the user means. Also opens, switches and closes the tabs the agent works in. |
 | `activeTab` | Captures the visible area of a browser-internal page (for example the extensions page) after the user invokes Rold on that tab, because the browser blocks direct access to those pages. |
 | `scripting` | Reads the text of a page, and clicks or types on it, when the user asks the assistant to read that page or act on it. When the user asks how to do something, it highlights the next button or field on their page and notices when they use it, to show the following step. |
 | `favicon` (Chromium only) | Shows site icons next to the sources the assistant cites. |
@@ -59,19 +67,19 @@ The Chrome Web Store and Edge ask for one per permission. Firefox doesn't ask, a
 | `bookmarks` (optional) | Requested only when the user turns on "Search on bookmarks" in Settings, so the assistant can find and add bookmarks when asked. |
 | `sessions` (optional) | Requested only when the user turns on "Find and reopen closed tabs" in Settings, so the assistant can find and reopen a tab the user closed. |
 | `history` (optional) | Requested only when the user turns on "Use browsing history" in Settings, so the assistant can find pages the user visited before. |
-| `nativeMessaging` | Used only for the coding agent CLIs in Settings (OpenCode CLI, Codex or Claude Code), so Rold finds its bridge as soon as the user installs it, with no extra prompt. Rold talks only to its own bridge, `com.rold.claude`, which the user installs on their computer with the command shown in Settings. The bridge starts the CLI the user picked and passes messages between it and Rold. |
+| `nativeMessaging` | Rold answers through the coding agent CLIs on the user's computer (OpenCode CLI, Codex or Claude Code). The permission is used only for them, so Rold finds its bridge as soon as the user installs it, with no extra prompt. Rold talks only to its own bridge, `com.rold.claude`, which the user installs on their computer with the command shown in Settings. The bridge starts the CLI the user picked and passes messages between it and Rold. |
 | Host permission `<all_urls>` | The user can ask the agent to read or act on any website they choose. Pages are read only for tasks the user starts, or for routines they created. It also captures the visible area of the tab in front when a page shows something that isn't text (a chart, a scanned PDF) that the assistant needs to see. The user can list sites Rold must never read in Settings > Privacy. |
 
 ### Remote code
 
-No. All code ships in the package. The extension calls the AI provider's API over HTTPS, but it never loads or runs remote code.
+No. All code ships in the package. The extension talks to the AI provider through the CLI on the user's computer, and never loads or runs remote code.
 
 ### Data usage
 
 Chrome and Edge ask which kinds of data the extension handles. Check these:
 
 - **Personally identifiable information:** the user's messages, instructions and facts can contain it.
-- **Authentication information:** the user's own API key, which is sent only to OpenCode, or their ChatGPT sign-in token, which is sent only to OpenAI. The coding agent CLIs keep their own sign-in, which Rold never sees.
+- **Authentication information:** the user's own Exa search key, only if they add one, which is sent only to Exa. The coding agent CLIs keep their own sign-in, which the extension never sees.
 - **Personal communications:** pages the user asks the agent to read, such as email, can contain them.
 - **Web history:** only when "Use browsing history" is on.
 - **Website content:** page text and screenshots of the tabs the agent works in.
@@ -93,7 +101,7 @@ Firefox wants the policy as text: paste the contents of `PRIVACY.md`.
 ### Summary (Firefox, at most 250 characters)
 
 ```
-Your new tab as an AI agent that searches the web, reads pages and uses your tabs for you. Claude, GPT and more through OpenCode, ChatGPT, Codex or Claude Code. Keys and chats stay in your browser.
+Your new tab as an AI agent that searches the web, reads pages and uses your tabs for you. Claude, GPT and more through OpenCode, Codex or Claude Code on your computer. Chats stay in your browser.
 ```
 
 ### Description: Chrome Web Store, Edge, Opera
@@ -103,9 +111,9 @@ Rold turns every new tab into an AI assistant that can also use your browser for
 
 Ask a question and it searches the web, reads the best sources and answers with links. Ask for a task and it does the steps itself: it opens tabs, clicks, fills in forms and presses keys, and you watch every step as it happens.
 
-• Works with Claude, GPT, DeepSeek, Kimi, GLM and more: OpenCode's free models through OpenCode CLI, OpenCode Go (subscription), your ChatGPT account, or Codex CLI and Claude Code on your computer (Chromium browsers).
+• Works with Claude, GPT, Gemini, DeepSeek, Kimi, GLM and more, through the coding agent CLIs on your computer: OpenCode CLI (free models, balance or OpenCode Go), Codex CLI or Claude Code. Setting one up takes a command in a terminal, once.
 • Computer use: it sees tabs through screenshots and uses a real mouse and keyboard, so it can handle canvas apps, maps, editors and drag and drop.
-• You choose the permission level: Read only, Guard (it asks before sending, buying, deleting or publishing), or Full access. It never types passwords or card numbers.
+• You choose the permission level: Read only, Ask before acting (it asks before sending, buying, deleting or publishing), or Full access. It never types passwords or card numbers.
 • Talk to it while it works: steer it mid-task, queue follow-ups, or pause and take over.
 • Tasks keep running when you switch tabs or chats, and you get a notification when one needs your approval.
 • Instructions and facts: tell it once how to answer and work, and it follows that in every chat. It learns facts about you as it goes, and you can see, edit and delete every one.
@@ -113,7 +121,7 @@ Ask a question and it searches the web, reads the best sources and answers with 
 • Share a chat as a single web page that anyone can open in a browser, even without Rold. You see a preview first, and screenshots and attachments stay out unless you add them.
 • Excluded sites: list the sites it must never read or act on, like your bank.
 
-Private by design: your keys, chats and facts stay in your browser. Requests go directly to the AI service you connect, and there are no analytics or tracking.
+Private by design: your chats and facts stay in your browser, and each CLI keeps its own sign-in. Requests go only to the CLI you pick and its provider, and there are no analytics or tracking.
 
 You use your own AI accounts, under each provider's terms: check that they allow using your plan from other software. Rold isn't affiliated with or endorsed by Anthropic, OpenAI or OpenCode. Terms of use: https://github.com/federicoroldos/Rold/blob/main/TERMS.md
 
@@ -129,8 +137,8 @@ Rold turns every new tab into an AI assistant that can also use your browser for
 
 Ask a question and it searches the web, reads the best sources and answers with links. Ask for a task and it does the steps itself: it opens tabs, clicks, fills in forms and presses keys, and you watch every step as it happens.
 
-• Works with Claude, GPT, DeepSeek, Kimi, GLM and more: OpenCode's free models through OpenCode CLI, OpenCode Go (subscription), your ChatGPT account, or Codex CLI and Claude Code on your computer (Chromium browsers).
-• You choose the permission level: Read only, Guard (it asks before sending, buying, deleting or publishing), or Full access. It never types passwords or card numbers.
+• Works with Claude, GPT, Gemini, DeepSeek, Kimi, GLM and more, through the coding agent CLIs on your computer: OpenCode CLI (free models, balance or OpenCode Go), Codex CLI or Claude Code. Setting one up takes a command in a terminal, once.
+• You choose the permission level: Read only, Ask before acting (it asks before sending, buying, deleting or publishing), or Full access. It never types passwords or card numbers.
 • Talk to it while it works: steer it mid-task, queue follow-ups, or pause and take over.
 • Tasks keep running when you switch tabs or chats, and you get a notification when one needs your approval.
 • Instructions and facts: tell it once how to answer and work, and it follows that in every chat. It learns facts about you as it goes, and you can see, edit and delete every one.
@@ -138,7 +146,7 @@ Ask a question and it searches the web, reads the best sources and answers with 
 • Share a chat as a single web page that anyone can open in a browser, even without Rold. You see a preview first, and screenshots and attachments stay out unless you add them.
 • Excluded sites: list the sites it must never read or act on, like your bank.
 
-Private by design: your keys, chats and facts stay in your browser. Requests go directly to the AI service you connect, and there are no analytics or tracking.
+Private by design: your chats and facts stay in your browser, and each CLI keeps its own sign-in. Requests go only to the CLI you pick and its provider, and there are no analytics or tracking.
 
 You use your own AI accounts, under each provider's terms: check that they allow using your plan from other software. Rold isn't affiliated with or endorsed by Anthropic, OpenAI or OpenCode. Terms of use: https://github.com/federicoroldos/Rold/blob/main/TERMS.md
 
@@ -170,16 +178,16 @@ AI agent; new tab; Claude; ChatGPT; browser automation; AI assistant
 ### Chrome Web Store and Edge
 
 ```
-Rold needs an AI account to answer. For this test, use this OpenCode Go key: <PASTE KEY HERE>
+Rold answers through a coding agent CLI on the computer. For this test, use OpenCode CLI, whose free models need no account. It needs Node.js.
 
 How to test:
-1. Open a new tab. If the browser asks about the new tab page, choose "Keep changes". Settings opens.
-2. Under Accounts → OpenCode Go, paste the key above, pick any model from the list, and click "Use OpenCode Go".
+1. Open a new tab. If the browser asks about the new tab page, choose "Keep changes". Settings opens on Accounts → OpenCode CLI.
+2. In a terminal, run: npm i -g opencode-ai. Then run the command Settings shows there: it installs Rold's bridge for this user, with no admin rights. Rold connects on its own within a few seconds. Pick any model marked (free) and click "Use OpenCode CLI".
 3. Ask: "What's on the front page of Hacker News?" The agent searches, opens a tab in the "Rold" group, reads it and answers.
 4. Computer use: ask "Open https://excalidraw.com and draw a rectangle." The browser shows its debugging bar while the agent works. The bar goes away when the task ends.
 5. Open any article in another tab, go back to Rold and ask "Summarize the page I was just on".
 
-The debugger permission is used only during a task the user starts (screenshots and mouse/keyboard input), and it can be turned off in Settings → Agent → Computer use. ChatGPT sign-in (Settings → Accounts → ChatGPT) is optional and needs a paid ChatGPT account. The coding agent CLI tabs (OpenCode CLI, Codex, Claude Code) are optional too: they need the CLI installed on the computer plus Rold's bridge, and the nativeMessaging permission is used only for them. No remote code, analytics or developer-side servers.
+The debugger permission is used only during a task the user starts (screenshots and mouse/keyboard input), and it can be turned off in Settings → Agent → Computer use. The nativeMessaging permission is used only for Rold's bridge to the CLIs. The other tabs (Codex and Claude Code) work the same way and need an account with each. No remote code, analytics or developer-side servers.
 ```
 
 ### Firefox
@@ -187,19 +195,19 @@ The debugger permission is used only during a task the user starts (screenshots 
 AMO asks whether the code is minified or generated. Rold's own code isn't: the zip is the source as it is. The only minified files are the third-party library pdf.js in lib/pdfjs, unmodified from the official package, so no separate source upload is needed. Say so in the reviewer notes below.
 
 ```
-Rold needs an AI account to answer. For this test, use this OpenCode Go key: <PASTE KEY HERE>
+Rold answers through a coding agent CLI on the computer. For this test, use OpenCode CLI, whose free models need no account. It needs Node.js.
 
 How to test:
-1. Open a new tab. Settings opens.
-2. Under Accounts → OpenCode Go, paste the key above, pick any model from the list, and click "Use OpenCode Go".
+1. Open a new tab. Settings opens on Accounts → OpenCode CLI.
+2. In a terminal, run: npm i -g opencode-ai. Then run the command Settings shows there: it installs Rold's bridge for this user, with no admin rights. Rold connects on its own within a few seconds. Pick any model marked (free) and click "Use OpenCode CLI".
 3. Ask: "What's on the front page of Hacker News?" The agent searches, opens a tab in the "Rold" group, reads it and answers.
 4. Open any article in another tab, go back to Rold and ask "Summarize the page I was just on".
 
 About the linter warnings:
-- The Function constructor in js/page.js is the run_js tool: a script the AI model writes for a task the user started, run in that web page (never in the extension). In the default Guard mode the user approves each script first.
+- The Function constructor in js/page.js is the run_js tool: a script the AI model writes for a task the user started, run in that web page (never in the extension). In the default mode, Ask before acting, the user approves each script first.
 - innerHTML is set from js/markdown.js, which escapes all text before adding its own markup, and from templates whose values go through esc().
 - debugger calls are guarded by feature checks and never run in Firefox.
 - lib/pdfjs/pdf.min.mjs and lib/pdfjs/pdf.worker.min.mjs are Mozilla's pdf.js 6.5.438, unmodified from the pdfjs-dist npm package (legacy/build): https://www.npmjs.com/package/pdfjs-dist/v/6.5.438. Rold uses it to read the text of PDFs, with isEvalSupported off.
 
-The source is the same for all browsers: https://github.com/federicoroldos/Rold (store/build.ps1 writes the Firefox manifest). ChatGPT sign-in is optional and needs a paid ChatGPT account. No remote code, analytics or developer-side servers.
+The source is the same for all browsers: https://github.com/federicoroldos/Rold (store/build.ps1 writes the Firefox manifest). The nativeMessaging permission is used only for Rold's bridge to the CLIs. No remote code, analytics or developer-side servers.
 ```

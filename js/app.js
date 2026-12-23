@@ -3,14 +3,14 @@ import {
   getMemories, saveMemories, getRoutines, saveRoutine, deleteRoutine, clearReads,
 } from './storage.js';
 import { renderMarkdown, esc } from './markdown.js';
-import { runAgent, listModels, modelAllowed, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, CLI_NAMES, BRIDGE, bridgeCmd, bridgeOutdated, bridgeSelfUpdates, bridgeVersion, updateBridge, nativeRuntime, modelName, warmAgent, generateTitle } from './agent.js';
+import { runAgent, listModels, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, CLI_NAMES, BRIDGE, bridgeCmd, bridgeOutdated, bridgeSelfUpdates, bridgeVersion, updateBridge, nativeRuntime, modelName, warmAgent, generateTitle } from './agent.js';
 import { clearPoint, setBlockedSites } from './tools.js';
-import { connectChatGPT } from './oauth.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
 import { SHARE_DEFAULTS, shareInventory, shareFileName, buildShareHTML, orderSources } from './share.js';
-import { BROWSER, CAN_RUN_VISUALS, HAS_FAVICONS, HAS_DEBUGGER, HAS_NATIVE } from './compat.js';
+import { BROWSER, CAN_RUN_VISUALS, HAS_FAVICONS, HAS_DEBUGGER } from './compat.js';
 import { chime } from './chime.js';
 import { checkForUpdate, installIntoFolder, downloadUpdate, afterUpdate, installMode, UpdateBlocked } from './update.js';
+import { NEWS } from './news.js';
 
 const MODE = document.body.dataset.mode; // 'newtab'
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -182,6 +182,7 @@ function shell() {
     </main>
     <div class="modal" id="settingsModal" hidden></div>
     <div class="modal" id="shareModal" hidden></div>
+    <div class="modal" id="newsModal" hidden></div>
   </div>`;
 }
 
@@ -807,16 +808,18 @@ function toggleEffortMenu(show) {
 // A provider's models as menu items, the one in use included even if it's no longer listed.
 function modelItems(cfg) {
   const list = [...(cfg.models || [])];
-  if (cfg.model && !list.includes(cfg.model)) list.unshift(cfg.model);
+  const gone = cfg.model && !list.includes(cfg.model);
+  if (gone) list.unshift(cfg.model);
+  const sub = gone && list.length > 1 ? '<span class="mm-sub">Not available on your account now</span>' : '';
   return list.map((m) => `<button type="button" class="mm-item ${m === cfg.model ? 'active' : ''}" data-model="${esc(m)}" title="${esc(m)}">
-      <span class="mm-text"><span class="mm-name">${esc(modelName(m))}</span></span>${m === cfg.model ? ICONS.check : ''}</button>`).join('');
+      <span class="mm-text"><span class="mm-name">${esc(modelName(m))}</span>${m === cfg.model ? sub : ''}</span>${m === cfg.model ? ICONS.check : ''}</button>`).join('');
 }
 
 // The model field in Settings: a button that opens a short list with a scroll of its own.
 function modelPicker(cfg) {
   const items = modelItems(cfg);
   const text = cfg.model ? modelName(cfg.model) : items ? 'Choose a model'
-    : hasCredentials(cfg) ? 'No models loaded yet' : 'oauth' in cfg ? 'Sign in to load models' : 'connected' in cfg ? 'Connect to load models' : 'Add your API key to load models';
+    : hasCredentials(cfg) ? 'No models loaded yet' : 'Connect to load models';
   return `<button type="button" class="mp-btn${cfg.model ? '' : ' empty'}" data-mpopen aria-haspopup="true" aria-expanded="false" ${items ? '' : 'disabled'}><span>${esc(text)}</span>${ICONS.chevron}</button>
     <div class="mp-list" hidden>${items}</div>`;
 }
@@ -870,16 +873,17 @@ function toggleProviderMenu(show) {
 // The models of the provider in use, and nothing else.
 function renderModelMenu() {
   const cfg = settings.providers[settings.provider];
-  $('#modelMenu').innerHTML = modelItems(cfg) || `<div class="mm-title">${hasCredentials(cfg) ? 'No models loaded yet' : `${PROVIDERS[settings.provider].label} is not connected`}</div>
+  const items = modelItems(cfg);
+  $('#modelMenu').innerHTML = items ? items + (refreshing[settings.provider] ? '<div class="mm-title mm-checking">Checking for new models</div>' : '') : `<div class="mm-title">${hasCredentials(cfg) ? 'No models loaded yet' : `${PROVIDERS[settings.provider].label} is not connected`}</div>
       <button type="button" class="mm-manage" data-manage>${ICONS.key}<span>Accounts and settings</span></button>`;
 }
 
 function toggleModelMenu(show) {
   const menu = $('#modelMenu');
   const open = show ?? menu.hidden;
-  if (open) { closeMenus('modelMenu'); renderModelMenu(); }
+  if (open) { closeMenus('modelMenu'); refreshAllModels(); renderModelMenu(); }
   menu.hidden = !open;
-  if (open) { fitMenu(menu); refreshModels(settings.provider, 10 * 60000); }
+  if (open) fitMenu(menu);
 }
 
 // ---------------------------------------------------------------------------
@@ -1401,21 +1405,6 @@ async function addFiles(list) {
 // ---------------------------------------------------------------------------
 // Settings modal
 
-const PLAN_NAME = { free: 'Free', plus: 'Plus', pro: 'Pro', team: 'Business', business: 'Business', enterprise: 'Enterprise', edu: 'Edu' };
-
-// Sign-in providers (ChatGPT) get an account row instead of an API key field.
-function accountField(key) {
-  const p = PROVIDERS[key];
-  const o = settings.providers[key].oauth;
-  const plan = o?.plan ? PLAN_NAME[o.plan] || o.plan : '';
-  return `<div class="field"><span>Account</span>
-      <div class="key-row acct-row">${o?.access
-        ? `<span class="acct-name">${esc(o.label || `Signed in to ${p.label}`)}${plan ? ` <span class="plan">(${esc(plan)})</span>` : ''}</span>
-           <button type="button" class="btn small" data-signout>Sign out</button>`
-        : `<button type="button" class="btn" data-signin>Sign in with ${esc(p.label)}</button>`}</div>
-    </div>`;
-}
-
 // How to set up each CLI once.
 const CLI_SETUP = {
   claude: 'Install Claude Code and sign in by running <code>claude</code>.',
@@ -1428,11 +1417,6 @@ function localField(key) {
   const cfg = settings.providers[key];
   const cli = PROVIDERS[key].cli;
   const name = CLI_NAMES[cli];
-  if (!HAS_NATIVE) {
-    return `<div class="cli-setup" data-off><div class="field">
-      <p class="cli-note">${esc(name)} works in Chromium browsers (Chrome, Edge, Brave…), not in ${esc(BROWSER)} yet. Here, use OpenCode Go or ChatGPT.</p>
-    </div></div>`;
-  }
   if (!cfg.connected) {
     // Not connected yet: only the setup steps and Connect. Model, folder and Use come after.
     // Rold looks for the bridge every few seconds (see watchCliSetup); once it answers, for any
@@ -1469,10 +1453,7 @@ function providerPane(key) {
   const p = PROVIDERS[key];
   const cfg = settings.providers[key];
   return `<div class="pane" data-pane="${key}">
-    ${p.cli ? localField(key) : p.oauth ? accountField(key) : `<label class="field"><span>API key</span>
-      <div class="key-row"><input data-f="apiKey" type="password" value="${esc(cfg.apiKey || '')}" placeholder="${esc(p.keyHint)}" spellcheck="false" autocomplete="off">
-      <button type="button" class="btn small" data-showkey>Show</button></div>
-    </label>`}
+    ${localField(key)}
     <div class="field"><span>Model</span>
       <div class="key-row"><div class="model-pick" data-modelpick>${modelPicker(cfg)}</div>
       <button type="button" class="btn small" data-loadmodels title="Reload the model list">Refresh</button></div>
@@ -1548,6 +1529,7 @@ function openSettings(tab = settings.provider) {
       <h3>${ICONS.retry}Updates</h3>
       <section class="set-card">
       <div class="field row"><span>Version ${esc(chrome.runtime.getManifest().version)}</span>
+        <button type="button" class="btn small" data-news>What's new</button>
         <button type="button" class="btn small${updateWaiting() ? ' up-cta' : ''}" data-update>${esc(updateLabel())}</button></div>
       <div class="status up-status" data-upstatus hidden></div>
       </section>
@@ -1562,7 +1544,7 @@ function openSettings(tab = settings.provider) {
   // Fill in model lists for connected accounts that have no list yet.
   for (const k of Object.keys(PROVIDERS)) {
     const c = settings.providers[k];
-    if (hasCredentials(c) && modelsStale(k, c)) loadModels(k);
+    if (hasCredentials(c) && modelsStale(c)) loadModels(k);
     else refreshModels(k, 10 * 60000);
   }
   for (const k in quietErr) delete quietErr[k];
@@ -1587,6 +1569,52 @@ function updateStatus(text, kind = '') {
   el.hidden = !text;
   el.className = `status up-status ${kind}`;
   el.textContent = text || '';
+}
+
+// ---- What's new (see news.js) ----
+
+function openNews() {
+  const m = $('#newsModal');
+  const dark = settings.theme === 'system' ? matchMedia('(prefers-color-scheme: dark)').matches : settings.theme === 'dark';
+  const shots = NEWS.items.filter((n) => n.shot);
+  m.innerHTML = `<div class="news" role="dialog" aria-modal="true" aria-labelledby="newsTitle">
+    ${shots.length ? `<div class="news-art">${shots.map((n) => `<img src="news/${n.shot}-${dark ? 'dark' : 'light'}.webp" alt="" data-shot="${n.shot}">`).join('')}</div>` : ''}
+    <button type="button" class="news-x" data-close title="Close">${ICONS.x}</button>
+    <div class="news-text">
+      <h2 id="newsTitle">${esc(NEWS.title)}</h2>
+      <div class="news-list">${NEWS.items.map((n) => (n.shot
+        ? `<button type="button" data-shot="${n.shot}">${esc(n.text)}</button>`
+        : `<p>${esc(n.text)}</p>`)).join('')}</div>
+      <div class="news-foot"><span>Rold ${esc(NEWS.version)}</span><button type="button" class="btn primary" data-close>Got it</button></div>
+    </div>
+  </div>`;
+  m.hidden = false;
+  if (shots.length) showShot(shots[0].shot);
+  $('.news-foot .btn', m).focus();
+}
+// The screenshot of the line that was pressed.
+function showShot(shot) {
+  $$('#newsModal [data-shot]').forEach((el) => {
+    const on = el.dataset.shot === shot;
+    el.classList.toggle('on', on);
+    if (el.tagName === 'BUTTON') el.setAttribute('aria-pressed', String(on));
+  });
+}
+function closeNews() {
+  $('#newsModal').hidden = true;
+  $('#newsModal').innerHTML = '';
+  if ($('#settingsModal').hidden) $('#input').focus();
+}
+// Opens it once after an update, in the first Rold tab. Not on a new install, where nothing is
+// new, nor over something already being typed (then the next tab shows it).
+async function newsAfterUpdate(stored) {
+  const { newsSeen, settings: had, chats: talked } = await stored;
+  const version = chrome.runtime.getManifest().version;
+  if (NEWS.version !== version || newsSeen === version || $('#input').value) return false;
+  await chrome.storage.local.set({ newsSeen: version });
+  if (!had && !talked) return false;
+  openNews();
+  return true;
 }
 
 const updateWaiting = () => update?.state === 'available' || update?.state === 'ready';
@@ -1709,7 +1737,7 @@ function openRoutines() {
 
 let shareOpts = { ...SHARE_DEFAULTS };
 let shareChatRef = null;
-const shareDeps = () => ({ icons: ICONS, stepSummary, effortLabel: (k) => EFFORT_LABEL[k] || k });
+const shareDeps = () => ({ icons: ICONS, stepSummary, effortLabel: (k) => EFFORT_LABEL[k] || k, theme: document.documentElement.dataset.theme });
 
 function openShare() {
   if (!chat?.messages?.length) return;
@@ -1723,9 +1751,8 @@ function openShare() {
   m.innerHTML = `<div class="dialog share-dialog" role="dialog" aria-label="Share chat">
     <div class="dlg-head"><h2>Share chat</h2><button class="icon-btn" data-close title="Close">${ICONS.x}</button></div>
     <div class="dlg-body">
-      <p class="share-lede">Save this chat as one web page (an HTML file) that anyone can open, even without Rold.</p>
       ${has.steps || has.sources || has.visuals || has.files || has.screenshots ? `<section class="set-card">
-        ${has.steps ? `<label class="field row"><span>What the agent did<small data-stephint></small></span>
+        ${has.steps ? `<label class="field row"><span>Thought process</span>
           <select data-s="steps"><option value="none">Leave out</option><option value="summary" selected>Summary</option><option value="all">Every step</option></select></label>` : ''}
         ${sw('sources', 'Sources')}
         ${sw('visuals', 'Charts and visuals')}
@@ -1740,13 +1767,7 @@ function openShare() {
     </div>
   </div>`;
   m.hidden = false;
-  updateStepHint();
   renderSharePreview();
-}
-
-function updateStepHint() {
-  const el = $('#shareModal [data-stephint]');
-  if (el) el.textContent = { none: 'Only the answers', summary: 'A one-line count, like “Searched 3 times, read 5 pages”', all: 'Each step and its checklist, including what it typed and which pages it opened' }[shareOpts.steps];
 }
 
 let previewSeq = 0;
@@ -1809,7 +1830,6 @@ function bindShare() {
     const k = e.target.dataset?.s;
     if (!k) return;
     shareOpts[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
-    if (k === 'steps') updateStepHint();
     renderSharePreview();
   });
 }
@@ -1835,56 +1855,22 @@ function refreshTabDots() {
 // The account and choices in use: "Use <provider>" stays greyed out until something changes.
 const useSnap = (key) => {
   const c = settings.providers[key];
-  return JSON.stringify([key, c.model || '', c.folder || '', c.apiKey || '']);
+  return JSON.stringify([key, c.model || '', c.folder || '']);
 };
 let usedSnap = '';
 
 // Why a provider can't be used yet ('' when it can).
 function useBlock(key) {
   const cfg = settings.providers[key];
-  if (!hasCredentials(cfg)) return PROVIDERS[key].cli ? 'Connect first' : PROVIDERS[key].oauth ? 'Sign in first' : 'Add your API key first';
+  if (!hasCredentials(cfg)) return 'Connect first';
   if (!cfg.model) return 'Choose a model first';
   return key === settings.provider && useSnap(key) === usedSnap ? 'Already in use' : '';
 }
 
-async function signIn(pane) {
-  const key = pane.dataset.pane;
-  const cfg = settings.providers[key];
-  const btn = $('[data-signin]', pane);
-  const status = (cls, text) => { const s = $('[data-status]', pane); if (s) { s.className = `status ${cls}`; s.textContent = text; } };
-  if (btn) btn.disabled = true;
-  status('', `Finish signing in to ${PROVIDERS[key].label} in the new tab`);
-  try {
-    cfg.oauth = await connectChatGPT();
-    cfg.models = [];
-    cfg.efforts = {};
-    await saveSettings(settings);
-    toast(`Signed in to ${PROVIDERS[key].label}${cfg.oauth.label ? ` as ${cfg.oauth.label}` : ''}.`);
-    if (!$('#settingsModal').hidden) openSettings(key); // redraws the pane and loads the models
-    else loadModels(key);
-  } catch (err) {
-    status('bad', err.message || 'Sign-in failed.');
-    if (btn) btn.disabled = false;
-  }
-}
-
-async function signOut(pane) {
-  const key = pane.dataset.pane;
-  const cfg = settings.providers[key];
-  cfg.oauth = null;
-  cfg.models = [];
-  cfg.efforts = {};
-  cfg.model = '';
-  await saveSettings(settings);
-  renderModelPill();
-  toast(`Signed out of ${PROVIDERS[key].label}.`);
-  openSettings(key);
-}
-
-function modelsStale(key, cfg) {
+function modelsStale(cfg) {
   const list = cfg.models || [];
   // cfg.vision (which models take images) arrived in 0.8.1: refresh lists saved before that.
-  return !list.length || !cfg.efforts || (key !== 'chatgpt' && !cfg.vision) || !list.every((m) => modelAllowed(key, m)) || !modelAllowed(key, cfg.model);
+  return !list.length || !cfg.efforts || !cfg.vision;
 }
 
 // Providers add models all the time: the lists of connected accounts are asked for again in the
@@ -1893,54 +1879,82 @@ function modelsStale(key, cfg) {
 const HOUR = 3600000;
 // A bridge too old for Rold, or whose CLI fails, still says which one it is: keep that, so its
 // update is offered instead of the list just staying old.
+// Several CLIs answer at about the same time: their changes to the stored settings go one by one.
+let storing = Promise.resolve();
+function updateStored(change) {
+  storing = storing.catch(() => {}).then(async () => {
+    const stored = await getSettings();
+    if (change(stored) !== false) await saveSettings(stored);
+  });
+  return storing;
+}
 async function noteBridge(host) {
   if (!host || settings.bridgeHost === host) return;
   settings.bridgeHost = host;
-  const stored = await getSettings();
-  stored.bridgeHost = host;
-  await saveSettings(stored);
+  await updateStored((s) => { s.bridgeHost = host; });
   renderNotice();
 }
 const refreshTried = {}; // provider -> when this page last asked
-async function refreshModels(key, maxAge = HOUR) {
+const refreshing = {}; // provider -> the request under way
+function refreshModels(key, maxAge = HOUR) {
+  if (refreshing[key]) return refreshing[key];
   const cfg = settings.providers[key];
-  if (!hasCredentials(cfg) || (PROVIDERS[key].cli && !HAS_NATIVE)) return;
+  if (!hasCredentials(cfg)) return Promise.resolve();
   // Until the bridge is known to be the newest, ask each time Rold opens: it may have been updated by hand.
-  if (PROVIDERS[key].cli && !(settings.bridgeHost >= BRIDGE.host)) maxAge = Math.min(maxAge, refreshTried[key] ? 60000 : 0);
-  if (Date.now() - Math.max(cfg.modelsAt || 0, refreshTried[key] || 0) < maxAge) return;
+  if (!(settings.bridgeHost >= BRIDGE.host)) maxAge = Math.min(maxAge, refreshTried[key] ? 60000 : 0);
+  if (Date.now() - Math.max(cfg.modelsAt || 0, refreshTried[key] || 0) < maxAge) return Promise.resolve();
   refreshTried[key] = Date.now();
+  refreshing[key] = askModels(key, cfg).catch(() => {}).finally(() => {
+    delete refreshing[key];
+    redrawModels(key);
+  });
+  return refreshing[key];
+}
+
+// Choosing a model always asks every CLI again, so the list is the one the accounts have now. A CLI
+// installed since is connected too.
+function refreshAllModels() {
+  Object.keys(PROVIDERS).forEach((k) => refreshModels(k, 0));
+  if (settings.bridge) autoConnect();
+}
+
+// Redraws a provider's list where it is on screen, leaving it scrolled where it was.
+function redrawModels(key) {
+  const menu = $('#modelMenu');
+  if (key === settings.provider && !menu.hidden) {
+    const top = menu.scrollTop;
+    renderModelMenu();
+    fitMenu(menu);
+    menu.scrollTop = top;
+  }
+  redrawPicker(key);
+}
+
+async function askModels(key, cfg) {
   const seq = loadSeq[key] || 0;
   const draft = structuredClone(cfg);
   let models = [];
   try { models = await listModels(key, draft); } catch (err) { return noteBridge(err.host); }
   if (!models.length || seq !== (loadSeq[key] || 0)) return; // Settings loaded it meanwhile
   const fresh = { models, modelsAt: Date.now() };
-  for (const f of ['efforts', 'vision', 'apis', 'version']) if (draft[f]) fresh[f] = draft[f];
+  for (const f of ['efforts', 'vision', 'version']) if (draft[f]) fresh[f] = draft[f];
   // Only these fields are written, over what is stored now: the user may have changed something
   // here or in another tab while the list loaded. The model in use is never changed.
   const put = (s) => {
     const c = s.providers[key];
-    if (!hasCredentials(c) || (c.apiKey || '') !== (cfg.apiKey || '')) return false;
+    if (!hasCredentials(c)) return false;
     const kept = c.model && !models.includes(c.model) ? c.efforts?.[c.model] : null;
     if (draft.host) s.bridgeHost = draft.host;
     Object.assign(c, fresh, kept ? { efforts: { ...fresh.efforts, [c.model]: kept } } : {});
     return true;
   };
   if (!put(settings)) return;
-  const stored = await getSettings();
-  if (put(stored)) await saveSettings(stored);
+  await updateStored(put);
   renderModelPill();
   renderNotice();
-  if (key === settings.provider && !$('#modelMenu').hidden) {
-    const top = $('#modelMenu').scrollTop;
-    renderModelMenu();
-    fitMenu($('#modelMenu'));
-    $('#modelMenu').scrollTop = top;
-  }
-  redrawPicker(key);
 }
 
-// Load the provider's model list (runs automatically when a key is entered).
+// Connects a CLI and loads its model list.
 // quiet: an automatic try to connect a CLI (see autoConnect), which shows nothing if it fails.
 const loadSeq = {};
 const quietErr = {};
@@ -1951,26 +1965,28 @@ async function loadModels(key, { quiet = false } = {}) {
     const s = pane() && $('[data-status]', pane());
     if (s) { s.className = `status ${cls}`; s.textContent = text; }
   };
-  if (!hasCredentials(cfg) && !PROVIDERS[key].cli) { setStatus('', ''); return false; }
   const seq = (loadSeq[key] = (loadSeq[key] || 0) + 1);
-  if (!quiet) setStatus('', PROVIDERS[key].cli ? 'Connecting' : 'Loading models');
+  if (!quiet) setStatus('', 'Connecting');
   let ok = false;
   const bridgeWas = settings.bridge;
   try {
     const models = await listModels(key, cfg);
-    if (seq !== loadSeq[key]) return false; // a newer load (newer key) won
+    if (seq !== loadSeq[key]) return false; // a newer load won
     cfg.models = models;
     cfg.modelsAt = Date.now();
     if (!models.includes(cfg.model)) cfg.model = ''; // never pick one for the user
     setStatus('good', `Connected, ${models.length} models`);
-    // First connected account: start using it right away.
-    if (!hasCredentials(settings.providers[settings.provider])) settings.provider = key;
-    if (PROVIDERS[key].cli) { settings.bridge = true; settings.bridgeHost = cfg.host; }
+    // First connected account: start using it right away, unless a model is already chosen in another
+    // CLI that is still to connect (an account Rold had before 1.4.0 moved there).
+    const now = settings.providers[settings.provider];
+    if (!hasCredentials(now) && !now.model) settings.provider = key;
+    settings.bridge = true;
+    settings.bridgeHost = cfg.host;
     ok = true;
   } catch (err) {
     if (seq !== loadSeq[key]) return false;
     // Any answer but "not set up" / "out of date" means the bridge is there (the CLI may not be).
-    if (PROVIDERS[key].cli) settings.bridge = !BRIDGE_MISSING.test(err.message);
+    settings.bridge = !BRIDGE_MISSING.test(err.message);
     await noteBridge(err.host);
     if (quiet) quietErr[key] = err.message;
     else setStatus('bad', err.message);
@@ -1981,7 +1997,7 @@ async function loadModels(key, { quiet = false } = {}) {
   // The connection line (Connected / Connect) and the setup help change with the result; when
   // the bridge turns up (or goes), every CLI's tab drops (or shows) the setup command.
   if (settings.bridge !== bridgeWas) Object.keys(PROVIDERS).forEach((k) => k !== key && redrawCliSetup(k));
-  if (PROVIDERS[key].cli) redrawCliSetup(key);
+  redrawCliSetup(key);
   if (p) {
     redrawPicker(key);
     refreshTabDots();
@@ -1998,8 +2014,8 @@ let updateChecked = false; // Rold's own version was looked at: the bridge waits
 let updateStep = ''; // what an update of Rold is doing now
 const updateId = () => update?.latest || update?.state || '';
 let bridgeBusy = '';
-const connectedCli = () => Object.keys(PROVIDERS).find((k) => PROVIDERS[k].cli && settings.providers[k].connected);
-const bridgeWaiting = () => HAS_NATIVE && updateChecked && !updateWaiting() && !!connectedCli() && bridgeOutdated(settings.bridgeHost);
+const connectedCli = () => Object.keys(PROVIDERS).find((k) => settings.providers[k].connected);
+const bridgeWaiting = () => updateChecked && !updateWaiting() && !!connectedCli() && bridgeOutdated(settings.bridgeHost);
 
 function bridgeNote(close = false) {
   const self = bridgeSelfUpdates(settings.bridgeHost);
@@ -2031,7 +2047,7 @@ async function bridgeClick() {
     settings.bridgeHost = host;
     await saveSettings(settings);
     toast('Bridge updated.');
-    for (const k of Object.keys(PROVIDERS)) if (PROVIDERS[k].cli) { delete refreshTried[k]; refreshModels(k, 0); }
+    for (const k of Object.keys(PROVIDERS)) { delete refreshTried[k]; refreshModels(k, 0); }
   };
   if (!bridgeSelfUpdates(settings.bridgeHost)) {
     try { await navigator.clipboard.writeText(bridgeCmd()); } catch { return toast("Couldn't copy. Try again."); }
@@ -2059,7 +2075,7 @@ const BRIDGE_MISSING = /isn't set up|out of date/;
 
 // Redraws a CLI tab's connection line (Connected / the setup steps and Connect).
 function redrawCliSetup(key) {
-  const field = PROVIDERS[key].cli && $(`#settingsModal .pane[data-pane="${key}"] .cli-setup`);
+  const field = $(`#settingsModal .pane[data-pane="${key}"] .cli-setup`);
   if (!field) return;
   const tmp = document.createElement('div');
   tmp.innerHTML = localField(key);
@@ -2071,8 +2087,7 @@ function redrawCliSetup(key) {
 // connected yet (so all of them connect right after the command runs). Never picks a model.
 const autoBusy = new Set();
 async function autoConnect(keys = Object.keys(PROVIDERS)) {
-  if (!HAS_NATIVE) return;
-  const todo = keys.filter((k) => PROVIDERS[k].cli && !settings.providers[k].connected && !autoBusy.has(k));
+  const todo = keys.filter((k) => !settings.providers[k].connected && !autoBusy.has(k));
   if (!todo.length || !(await nativeRuntime())) return;
   await Promise.all(todo.map(async (k) => {
     autoBusy.add(k);
@@ -2230,7 +2245,6 @@ function showPane(key) {
   fitInstr($('#settingsModal .instr'));
 }
 
-const loadTimers = {};
 
 function bindSettings() {
   const m = $('#settingsModal');
@@ -2290,7 +2304,12 @@ function bindSettings() {
     const pick = e.target.closest('[data-modelpick]');
     if (pick) {
       const item = e.target.closest('[data-model]');
-      if (!item) return e.target.closest('[data-mpopen]') ? togglePicker(pick) : undefined;
+      if (!item) {
+        if (!e.target.closest('[data-mpopen]')) return;
+        togglePicker(pick);
+        if (!$('.mp-list', pick).hidden) refreshAllModels();
+        return;
+      }
       settings.providers[pane.dataset.pane].model = item.dataset.model;
       togglePicker(pick, false);
       redrawPicker(pane.dataset.pane);
@@ -2307,22 +2326,14 @@ function bindSettings() {
       }).catch(() => toast("Couldn't copy. Select the command and copy it."));
       return;
     }
-    if (e.target.closest('[data-showkey]')) {
-      const inp = $('[data-f="apiKey"]', pane);
-      inp.type = inp.type === 'password' ? 'text' : 'password';
-      e.target.closest('[data-showkey]').textContent = inp.type === 'password' ? 'Show' : 'Hide';
-      return;
-    }
     if (e.target.closest('[data-loadmodels]')) return loadModels(pane.dataset.pane);
-    if (e.target.closest('[data-signin]')) return signIn(pane);
-    if (e.target.closest('[data-signout]')) return signOut(pane);
     if (e.target.closest('[data-use]')) {
       const key = pane.dataset.pane;
       const cfg = settings.providers[key];
       if (!isConfigured(settings, key)) {
         const s = $('[data-status]', pane);
         s.className = 'status bad';
-        s.textContent = hasCredentials(cfg) ? 'Choose a model first.' : PROVIDERS[key].cli ? 'Connect first.' : PROVIDERS[key].oauth ? 'Sign in first.' : 'Add your API key first.';
+        s.textContent = hasCredentials(cfg) ? 'Choose a model first.' : 'Connect first.';
         return;
       }
       settings.provider = key;
@@ -2333,6 +2344,7 @@ function bindSettings() {
       return saveSettings(settings);
     }
     if (e.target.closest('[data-update]')) return updateClick();
+    if (e.target.closest('[data-news]')) return openNews();
     if (e.target.closest('[data-clear]')) {
       if (!confirm('Delete all chats? This cannot be undone.')) return;
       runs.forEach((r) => r.controller.abort());
@@ -2422,11 +2434,6 @@ function bindSettings() {
     if (f) {
       const key = e.target.closest('.pane').dataset.pane;
       settings.providers[key][f] = e.target.value.trim();
-      if (f === 'apiKey') {
-        // Auto-load the model list shortly after a key is typed or pasted.
-        clearTimeout(loadTimers[key]);
-        loadTimers[key] = setTimeout(() => loadModels(key), 600);
-      }
       refreshTabDots();
     } else if (g) {
       settings[g] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
@@ -2611,6 +2618,11 @@ function bind() {
     closeSidebarOverlay();
   });
   $('#openSettings').addEventListener('click', () => openSettings());
+  $('#newsModal').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget || e.target.closest('[data-close]')) return closeNews();
+    const line = e.target.closest('button[data-shot]');
+    if (line) showShot(line.dataset.shot);
+  });
   $('#collapseSidebar').addEventListener('click', () => {
     $('.app').classList.add('sidebar-collapsed');
     $('.app').classList.remove('sidebar-open');
@@ -2690,7 +2702,8 @@ function bind() {
   document.addEventListener('click', () => closeMenus());
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (!$('#shareModal').hidden) closeShare();
+      if (!$('#newsModal').hidden) closeNews();
+      else if (!$('#shareModal').hidden) closeShare();
       else if ($('#settingsModal .mp-list:not([hidden])') && !$('#settingsModal').hidden) togglePicker($('#settingsModal .mp-list:not([hidden])').parentElement, false);
       else if (!$('#settingsModal').hidden) { $('#settingsModal').hidden = true; renderModelPill(); }
       else if (MENUS.some((id) => !$('#' + id).hidden)) closeMenus();
@@ -2817,6 +2830,7 @@ function watchRuns() {
 
 async function init() {
   shell();
+  const stored = chrome.storage.local.get(['newsSeen', 'settings', 'chats']); // as it was before this tab writes anything
   $('#input').focus(); // right away: what is typed while the rest loads is kept
   settings = await getSettings();
   setBlockedSites(settings.privacy?.blocked);
@@ -2841,17 +2855,18 @@ async function init() {
   // Bring the model lists up to date, quietly in the background.
   for (const k of Object.keys(PROVIDERS)) {
     const c = settings.providers[k];
-    if (hasCredentials(c) && modelsStale(k, c)) loadModels(k);
+    if (hasCredentials(c) && modelsStale(c)) loadModels(k);
     else refreshModels(k);
   }
   if (!Object.keys(PROVIDERS).some((k) => hasCredentials(settings.providers[k]))) {
-    setTimeout(() => openSettings(HAS_NATIVE ? 'opencodecli' : 'opencodego'), 300);
+    setTimeout(() => openSettings(), 300);
   }
   $('#input').focus();
   autosize();
   updateSendBtn();
-  // After an update: delete leftover update zips, and say once that it worked.
-  afterUpdate().then((u) => u && toast(`Rold updated to ${u.to}.`)).catch(() => {});
+  // After an update: delete leftover update zips, and show once what's new (or say that it worked).
+  const shown = newsAfterUpdate(stored).catch(() => false);
+  afterUpdate().then(async (u) => u && !(await shown) && toast(`Rold updated to ${u.to}.`)).catch(() => {});
   autoCheckUpdate().catch(() => {}).then(() => { updateChecked = true; renderNotice(); });
 }
 

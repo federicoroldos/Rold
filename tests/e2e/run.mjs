@@ -3,18 +3,21 @@
 // which tools Rold used.
 //
 //   cd tests && npm install
-//   OPENCODE_API_KEY=... node e2e/run.mjs                 all tests, DeepSeek v4.1 Flash on OpenCode Go
-//   MODELS=deepseek-v4.1-flash,kimi-k3 node e2e/run.mjs   several models, one after another
+//   node e2e/run.mjs                                       all tests, Claude Sonnet on Claude Code
+//   MODELS=claude-sonnet-5-6,claude-haiku-5-5 node e2e/run.mjs   several models, one after another
 //   node e2e/run.mjs grid,guide-follow                    some tests only
 //   WEB=1 node e2e/run.mjs                                 plus everyday tasks on real websites (web-*)
 //
 // Real stores often block headless browsers (Mercado Libre does), so run the web-* tests with
 // HEADFUL=1 for a fair result.
 //
-// Other settings: PROVIDER (opencodego), EFFORT (default = Auto, or low/medium/high/max),
+// The CLI must be signed in, and the bridge set up for this folder's Rold: its id is printed when it
+// can't be reached (node native/install.mjs <id>; rold@federicoroldos for Firefox).
+//
+// Other settings: PROVIDER (claudecli, opencodecli, codexcli), EFFORT (medium, or default = Auto, low/high/max),
 // BROWSER (path to Chrome, Edge or another Chromium browser; or "firefox", with FIREFOX set to
 // its path if it isn't installed in the usual place), HEADFUL=1 to watch it, PORT (5901).
-// The browser profile holds the API key, so it lives in a temporary folder deleted at the end.
+// The browser profile lives in a temporary folder deleted at the end.
 // Results go to tests/e2e/results/<model>.json.
 
 import fs from 'node:fs';
@@ -28,17 +31,14 @@ const puppeteer = (await import(process.env.PUPPETEER || 'puppeteer-core')).defa
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const EXT = path.resolve(HERE, '../..');
-const PROVIDER = process.env.PROVIDER || 'opencodego';
-const KEY = process.env.OPENCODE_API_KEY || process.env.API_KEY;
-const MODELS = (process.env.MODELS || 'deepseek-v4.1-flash').split(',').map((s) => s.trim()).filter(Boolean);
-const EFFORT = process.env.EFFORT || 'default';
+const PROVIDER = process.env.PROVIDER || 'claudecli';
+const MODELS = (process.env.MODELS || 'claude-sonnet-5-6').split(',').map((s) => s.trim()).filter(Boolean);
+const EFFORT = process.env.EFFORT || 'medium';
 const PORT = Number(process.env.PORT) || 5901;
 const ONLY = (process.argv[2] || '').split(',').filter(Boolean);
 const WEB = process.env.WEB === '1'; // also run the tests on real websites (they need the internet)
 const TIMEOUT = 6 * 60 * 1000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-if (!KEY) { console.error('Set OPENCODE_API_KEY (or API_KEY for another PROVIDER).'); process.exit(2); }
 
 function findBrowser() {
   if (process.env.BROWSER) return process.env.BROWSER;
@@ -163,6 +163,8 @@ async function launchChromium(profile) {
   });
   const swTarget = await browser.waitForTarget((t) => t.type() === 'service_worker' && /background\.js$/.test(t.url()), { timeout: 20000 });
   const sw = await swTarget.worker();
+  // On a busy computer the worker is there before its chrome API is.
+  for (let i = 0; i < 40 && !(await sw.evaluate(() => !!globalThis.chrome?.storage)); i++) await sleep(250);
   const base = `chrome-extension://${new URL(swTarget.url()).host}`;
   return {
     name: (await browser.version()).split('/')[0],
@@ -191,7 +193,7 @@ function firefoxBuild(dir) {
   for (const item of RUNTIME) fs.cpSync(path.join(EXT, item), path.join(dir, item), { recursive: true });
   const m = JSON.parse(fs.readFileSync(path.join(EXT, 'manifest.json'), 'utf8'));
   for (const k of ['minimum_chrome_version', 'sandbox', 'content_security_policy']) delete m[k];
-  m.permissions = m.permissions.filter((p) => !['favicon', 'debugger', 'nativeMessaging'].includes(p));
+  m.permissions = m.permissions.filter((p) => !['favicon', 'debugger'].includes(p));
   m.background = { scripts: ['background.js'], type: 'module' };
   m.browser_specific_settings = { gecko: { id: 'rold@federicoroldos', strict_min_version: '142.0' } };
   m.web_accessible_resources = [{ resources: ['newtab.html'], matches: ['http://127.0.0.1/*'] }];
@@ -246,16 +248,23 @@ async function launchFirefox(profile) {
 async function runModel(model, env, server) {
   const { browser, base, run } = env;
   const store = () => run(() => chrome.storage.local.get(null));
+  // A CLI already chosen, so Rold doesn't open Settings and connect every CLI on its own, saving
+  // over the settings each test sets. The tab the browser opened with has started that: leave it.
+  await run(async (provider, model) => {
+    await chrome.storage.local.set({ newsSeen: chrome.runtime.getManifest().version, settings: { provider, providers: { [provider]: { connected: true, model, models: [model] } }, bridge: true } });
+  }, PROVIDER, model);
+  if (!FIREFOX) for (const p of await browser.pages()) await p.goto('about:blank').catch(() => {});
   const setup = await env.openPage('newtab.html');
 
   // The model's settings, as connecting it in Settings would save them.
-  const cfg = await setup.evaluate(async (provider, key, model) => {
+  const cfg = await setup.evaluate(async (provider, model) => {
     const a = await import('./js/agent.js');
-    const c = { apiKey: key, model, models: [], apis: {} };
-    await a.listModels(provider, c);
-    c.model = model;
+    const c = { connected: true, model, models: [], mode: 'default', folder: '' };
+    try { c.models = await a.listModels(provider, c); } catch (e) { return { failed: `${e.message} (this Rold's id: ${chrome.runtime.id})` }; }
     return c;
-  }, PROVIDER, KEY, model);
+  }, PROVIDER, model);
+  if (cfg.failed) throw new Error(cfg.failed);
+  if (!cfg.models.includes(model)) throw new Error(`${PROVIDER} doesn't offer ${model}. It has: ${cfg.models.join(', ')}`);
   const vision = cfg.vision?.[model] !== false;
   console.log(`\n### ${model} on ${PROVIDER} in ${env.name}: effort ${EFFORT} of ${JSON.stringify(cfg.efforts?.[model] || [])}, ${vision ? 'sees images' : 'text only'}`);
 

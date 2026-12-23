@@ -4,7 +4,6 @@
 import { TOOLS, prefetchReads, readAheadReady, selectTools, releaseComputer, setBlockedSites, closeAgentTabs, dayTabs, DAY_TABS_NOTE, DAYS_INSIDE, DAYS_INSIDE_NOTE } from './tools.js';
 import { skillForUrl, skillsForText, skillIndex, skillText } from './skills.js';
 import { PROVIDERS } from './storage.js';
-import { ensureOAuth } from './oauth.js';
 import { BROWSER, CAN_RUN_VISUALS } from './compat.js';
 import { userPlace } from './place.js';
 
@@ -156,47 +155,9 @@ function allowReadBatch(ctx) {
 const OUT_OF_STEPS = '_(I ran out of steps before writing an answer. Ask me to continue and I will pick up from here.)_';
 const SAME_REPLY_MS = 1500; // a CLI's next call this soon after a result is from the same model reply
 const NO_MORE_TOOLS = 'Not run: there is no time for more tool calls. Write your final answer now from what you already found (say what you could not check), and call no more tools.';
-const ZEN = 'https://opencode.ai/inference';
-const ZEN_GO = 'https://opencode.ai/inference/go';
-const isOpenCode = (key) => key === 'opencode' || key === 'opencodego';
-// ChatGPT sign-in talks to the backend the Codex CLI uses, billed to the user's ChatGPT plan.
-const CHATGPT_CODEX = 'https://chatgpt.com/backend-api/codex';
-const codexHeaders = (cfg) => ({
-  authorization: `Bearer ${cfg.oauth.access}`,
-  ...(cfg.oauth.accountId ? { 'chatgpt-account-id': cfg.oauth.accountId } : {}),
-  'OpenAI-Beta': 'responses=experimental',
-  originator: 'codex_cli_rs',
-});
-
-// Zen's free models only answer inside OpenCode's own app, so Zen lists paid models only.
-// Go allows its models (free ones too) from other apps.
+// OpenCode's free models. Bridges from Rold 1.4.0 on say which they are; this is for older ones.
 const FREE_MODELS = new Set(['big-pickle']);
 export const isFreeModel = (id) => /(^|[-:])free$/i.test(id || '') || FREE_MODELS.has(String(id || '').split('/').pop());
-const freePrice = (m) => {
-  const p = m?.cost || m?.pricing;
-  if (!p || typeof p !== 'object') return false;
-  const input = Number(p.input ?? p.prompt);
-  const output = Number(p.output ?? p.completion);
-  return input === 0 && output === 0;
-};
-export const modelAllowed = (key, id) => !(key === 'opencode' && isFreeModel(id));
-
-export function zenFamily(model) {
-  if (/^(claude-|qwen3\.\d+-(plus|flash))/.test(model)) return 'anthropic';
-  if (/^(gpt-|grok-|muse-)/.test(model)) return 'responses';
-  if (/^gemini/.test(model) || /decision|^jev-/.test(model)) return 'unsupported';
-  return 'chat';
-}
-
-// Which API a Zen/Go model speaks. Uses the per-model API list saved by "Load models",
-// and falls back to guessing from the model name.
-const API_FAMILY = { messages: 'anthropic', responses: 'responses', 'chat-completions': 'chat' };
-export function opencodeFamily(model, apis) {
-  const a = apis?.[model];
-  if (a) return API_FAMILY[a] || 'unsupported';
-  return zenFamily(model);
-}
-
 export const EFFORT_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const effortRank = (l) => EFFORT_LEVELS.indexOf(l);
 
@@ -290,311 +251,17 @@ export function pickEffort(want, opts) {
   return below.length ? below[below.length - 1] : sorted[0];
 }
 
-function resolveRoute(settings, sessionId) {
-  const key = settings.provider;
-  const cfg = settings.providers[key];
+function resolveRoute(settings) {
+  const cfg = settings.providers[settings.provider];
+  const cli = PROVIDERS[settings.provider]?.cli;
+  if (!cli) throw new Error('Pick a provider in Settings first.');
   const model = (cfg.model || '').trim();
   if (!model) throw new Error('Pick a model in Settings first.');
-  if (key === 'chatgpt') {
-    if (!cfg.oauth?.access) throw new Error('Sign in to ChatGPT in Settings first.');
-    return {
-      format: 'responses', codex: true, oauth: true, sse: true, model, cacheKey: sessionId,
-      url: `${CHATGPT_CODEX}/responses`,
-      headers: {
-        ...codexHeaders(cfg),
-        accept: 'text/event-stream',
-        ...(sessionId ? { session_id: sessionId, conversation_id: sessionId } : {}),
-      },
-    };
-  }
-  const cli = PROVIDERS[key]?.cli;
-  if (cli) {
-    if (!cfg.connected) throw new Error(`Connect ${CLI_NAMES[cli]} in Settings first.`);
-    return { format: 'cli', cli, model, files: cfg.mode === 'files', folder: cfg.folder || '' };
-  }
-  if (!isOpenCode(key)) throw new Error('Pick a provider in Settings first.');
-  if (!modelAllowed(key, model)) throw new Error(`"${model}" is a free model, and OpenCode Zen's free models only work inside OpenCode's own app. Pick a paid model, or use OpenCode Go.`);
-
-  const base = key === 'opencodego' ? ZEN_GO : ZEN;
-  const fam = opencodeFamily(model, cfg.apis);
-  const auth = { authorization: `Bearer ${cfg.apiKey}` };
-  if (sessionId) auth['x-opencode-session'] = sessionId; // OpenCode Go asks for a stable id per conversation
-  if (fam === 'anthropic') {
-    return {
-      format: 'anthropic', model,
-      url: `${base}/anthropic/v1/messages`,
-      headers: { ...auth, 'x-api-key': cfg.apiKey, 'anthropic-version': '2023-06-01' },
-    };
-  }
-  if (fam === 'responses') return { format: 'responses', model, url: `${base}/openai/v1/responses`, headers: auth };
-  if (fam === 'chat') return { format: 'chat', model, url: `${base}/openai/v1/chat/completions`, headers: auth };
-  throw new Error(`"${model}" isn't supported by Rold yet (Gemini-family models use a different API). Pick another model.`);
+  if (!cfg.connected) throw new Error(`Connect ${CLI_NAMES[cli]} in Settings first.`);
+  return { cli, model, files: cfg.mode === 'files', folder: cfg.folder || '' };
 }
 
-// ---------------------------------------------------------------------------
-// Screenshots in the conversation: only the latest few are kept, and models
-// that can't see images get a note instead.
-
-const MAX_IMAGES = 3;
-const IMG_TYPES = { image: 'text', input_image: 'input_text', image_url: 'text' };
-const OLD_SHOT = '[earlier image removed to save space]';
-const NO_VISION = "[screenshot not sent: this model can't see images. Use get_page_elements and read_tab instead.]";
-
-function pruneImages(msgs, keep, note = OLD_SHOT) {
-  let seen = 0;
-  const visit = (arr) => {
-    for (let j = arr.length - 1; j >= 0; j--) {
-      const p = arr[j];
-      if (p?.type === 'tool_result' && Array.isArray(p.content)) visit(p.content);
-      else if (IMG_TYPES[p?.type] && ++seen > keep) arr[j] = { type: IMG_TYPES[p.type], text: note };
-    }
-  };
-  for (let i = msgs.length - 1; i >= 0; i--) if (Array.isArray(msgs[i]?.content)) visit(msgs[i].content);
-  return seen;
-}
-
-// Prompt caching. Every turn of a task resends the whole conversation, and a provider that
-// recognizes the start it already processed answers sooner and bills it for less. DeepSeek,
-// Kimi, GLM and OpenAI cache a repeated start on their own; Anthropic models need breakpoints:
-// the system prompt (its stable part first) and the newest message, so the next turn reuses
-// everything up to there.
-const CACHE = { type: 'ephemeral' };
-function systemBlocks(system) {
-  const cut = system.indexOf('\n\n## Your setup');
-  const parts = cut > 0 ? [system.slice(0, cut), system.slice(cut)] : [system];
-  return parts.map((text) => ({ type: 'text', text, cache_control: CACHE }));
-}
-function withCacheMarks(body) {
-  const msgs = body.messages;
-  const last = msgs[msgs.length - 1];
-  if (!last) return body;
-  const content = typeof last.content === 'string'
-    ? [{ type: 'text', text: last.content, cache_control: CACHE }]
-    : last.content.map((b, j) => (j === last.content.length - 1 ? { ...b, cache_control: CACHE } : b));
-  return { ...body, system: systemBlocks(body.system), messages: [...msgs.slice(0, -1), { ...last, content }] };
-}
-
-// Sends a request whose body holds `msgs`; retries without images if the model rejects them.
-async function post(route, body, msgs, signal, onEvent) {
-  pruneImages(msgs, route.noVision ? 0 : MAX_IMAGES, route.noVision ? NO_VISION : OLD_SHOT);
-  const opts = { sse: route.sse || !!body.stream, format: route.format, oauth: route.oauth, onEvent };
-  const send = () => postJSON(route.url, route.headers, route.format === 'anthropic' ? withCacheMarks(body) : body, signal, opts);
-  try {
-    return await send();
-  } catch (e) {
-    const visionError = e.status >= 400 && e.status < 500 && ![401, 403, 429].includes(e.status) && /image|vision|multi-?modal|modalit/i.test(e.message);
-    if (route.noVision || !visionError || !pruneImages(msgs, Infinity)) throw e;
-    route.noVision = true;
-    pruneImages(msgs, 0, NO_VISION);
-    return send();
-  }
-}
-
-const dataUrl = (img) => `data:${img.mediaType};base64,${img.data}`;
 const resultImages = (r) => r.images || (r.image ? [r.image] : []);
-
-// The ChatGPT backend only streams. Keep the output items in case the final event leaves them out.
-const STALLED = 'The model stopped responding.';
-const STREAM_IDLE_MS = 90000;
-// Each API streams in its own events; an assembler rebuilds the reply the non-streamed API returns.
-function responsesStream() {
-  let final = null;
-  let failure = '';
-  const items = [];
-  return {
-    event(ev) {
-      if (ev.type === 'response.output_item.done' && ev.item) items.push(ev.item);
-      else if (ev.type === 'response.completed' || ev.type === 'response.done' || ev.type === 'response.incomplete') final = ev.response;
-      else if (ev.type === 'response.failed' || ev.type === 'error') failure = ev.response?.error?.message || ev.error?.message || ev.message || failure;
-    },
-    result() {
-      if (final) return { ...final, output: final.output?.length ? final.output : items };
-      if (failure) throw new Error(failure);
-      return null;
-    },
-  };
-}
-function anthropicStream() {
-  let msg = null;
-  let failure = '';
-  const blocks = [];
-  const json = [];
-  return {
-    event(ev) {
-      if (ev.type === 'message_start') msg = { ...ev.message, content: [] };
-      else if (ev.type === 'content_block_start') { blocks[ev.index] = { ...ev.content_block }; json[ev.index] = ''; }
-      else if (ev.type === 'content_block_delta') {
-        const b = blocks[ev.index];
-        const d = ev.delta || {};
-        if (!b) return;
-        if (d.type === 'text_delta') b.text = (b.text || '') + d.text;
-        else if (d.type === 'input_json_delta') json[ev.index] += d.partial_json || '';
-        else if (d.type === 'thinking_delta') b.thinking = (b.thinking || '') + d.thinking;
-        else if (d.type === 'signature_delta') b.signature = d.signature;
-        else if (d.type === 'citations_delta') b.citations = [...(b.citations || []), d.citation];
-      } else if (ev.type === 'content_block_stop') {
-        const b = blocks[ev.index];
-        if (b && json[ev.index]) { try { b.input = JSON.parse(json[ev.index]); } catch { b.input = {}; } }
-      } else if (ev.type === 'message_delta' && msg) Object.assign(msg, ev.delta || {});
-      else if (ev.type === 'error') failure = ev.error?.message || failure;
-    },
-    result() {
-      if (failure) throw new Error(failure);
-      return msg ? { ...msg, content: blocks.filter(Boolean) } : null;
-    },
-  };
-}
-function chatStream() {
-  let seen = false;
-  let finish = null;
-  const message = { role: 'assistant', content: '' };
-  const calls = [];
-  return {
-    event(ev) {
-      if (ev.error) throw new Error(ev.error.message || 'Request failed');
-      const c = ev.choices?.[0];
-      if (!c) return;
-      seen = true;
-      const d = c.delta || {};
-      if (d.content) message.content += d.content;
-      if (d.reasoning_content) message.reasoning_content = (message.reasoning_content || '') + d.reasoning_content;
-      for (const t of d.tool_calls || []) {
-        const k = t.index ?? calls.length;
-        calls[k] ||= { id: '', type: 'function', function: { name: '', arguments: '' } };
-        if (t.id) calls[k].id = t.id;
-        if (t.function?.name) calls[k].function.name += t.function.name;
-        if (t.function?.arguments) calls[k].function.arguments += t.function.arguments;
-      }
-      if (c.finish_reason) finish = c.finish_reason;
-    },
-    result() {
-      if (!seen) return null;
-      if (calls.length) message.tool_calls = calls.filter(Boolean);
-      return { choices: [{ message, finish_reason: finish }] };
-    },
-  };
-}
-const STREAMS = { responses: responsesStream, anthropic: anthropicStream, chat: chatStream };
-
-async function readSse(stream, onEvent, format = 'responses') {
-  const assembler = STREAMS[format]();
-  let events = 0;
-  let plain = '';
-  const lineEvent = (line) => {
-    if (!line.startsWith('data:')) { if (!events) plain += line + '\n'; return; }
-    const raw = line.slice(5).trim();
-    if (!raw || raw === '[DONE]') return;
-    let ev;
-    try { ev = JSON.parse(raw); } catch { return; }
-    events++;
-    onEvent?.(ev);
-    assembler.event(ev);
-  };
-  let pending = '';
-  // A request that goes quiet (no bytes at all) would otherwise hang the whole chat for minutes.
-  const reader = stream.pipeThrough(new TextDecoderStream()).getReader();
-  for (;;) {
-    let timer;
-    const quiet = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(STALLED)), STREAM_IDLE_MS); });
-    let step;
-    try { step = await Promise.race([reader.read(), quiet]); } catch (e) { reader.cancel().catch(() => {}); throw e; } finally { clearTimeout(timer); }
-    if (step.done) break;
-    const lines = (pending + step.value).split('\n');
-    pending = lines.pop();
-    lines.forEach(lineEvent);
-  }
-  lineEvent(pending);
-  const out = assembler.result();
-  if (out) return out;
-  // A backend that ignores the stream request answers with plain JSON.
-  if (!events) { try { return JSON.parse(plain); } catch { /* not JSON either */ } }
-  throw new Error('The model stream ended without a final response.');
-}
-
-async function postJSON(url, headers, body, signal, opts = {}) {
-  for (let attempt = 0; ; attempt++) {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...headers },
-      body: JSON.stringify(body),
-      signal,
-    });
-    if (res.ok && opts.sse) {
-      try { return await readSse(res.body, opts.onEvent, opts.format); } catch (e) {
-        // Nothing came back for a while: ask again once instead of waiting for ever.
-        if (e.message === STALLED && attempt < 1) continue;
-        throw e;
-      }
-    }
-    const text = await res.text();
-    let data = null;
-    try { data = JSON.parse(text); } catch {}
-    if (res.ok) return data;
-
-    const retryable = res.status === 429 || res.status === 529 || res.status >= 500;
-    if (retryable && attempt < 2) {
-      const ra = Number(res.headers.get('retry-after'));
-      await new Promise((r) => setTimeout(r, (ra > 0 && ra < 30 ? ra : 2 ** attempt * 2) * 1000));
-      continue;
-    }
-    const msg = data?.error?.message || data?.message || data?.detail || (typeof data?.error === 'string' ? data.error : '') || text.slice(0, 400) || res.statusText;
-    const hint =
-      res.status === 401 ? (opts.oauth ? '. Sign in to ChatGPT again in Settings.' : '. Check your API key in Settings.') :
-      res.status === 404 ? '. Check the model name in Settings.' : '';
-    const err = new Error(`${res.status}: ${hint ? String(msg).replace(/\.\s*$/, '') : msg}${hint}`);
-    err.status = res.status;
-    throw err;
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Long tasks: every tool result is sent again with each model turn, so a dozen page reads
-// make every later turn slow. Past a budget, older results are first cut to their start
-// (enough to remember what the page was and its first items), then cleared if still too big.
-// The calls stay, so the model still knows what it did and can re-run them.
-
-const CONTEXT_CHARS = 150000;
-const KEEP_RESULTS = 6;
-const SHORT_CHARS = 2500;
-const CLEARED = '[Result cleared from context to save space. Re-run the tool if you need it again.]';
-const shortened = (t) => `${t.slice(0, SHORT_CHARS)}\n[Rest of this result cleared from context to save space (${t.length.toLocaleString()} characters in all). Re-run the tool if you need it again.]`;
-
-function resultSlots(msgs) {
-  const slots = [];
-  for (const m of msgs) {
-    if (m?.type === 'function_call_output') slots.push({ o: m, k: 'output' });
-    else if (m?.role === 'tool') slots.push({ o: m, k: 'content' });
-    else if (Array.isArray(m?.content)) for (const p of m.content) if (p?.type === 'tool_result') slots.push({ o: p, k: 'content' });
-  }
-  return slots;
-}
-
-function partSize(v) {
-  if (typeof v === 'string') return v.length;
-  if (!Array.isArray(v)) return 0;
-  return v.reduce((n, p) => n + (p?.text?.length || 0) + (p?.source?.data || p?.image_url ? 1500 : 0), 0);
-}
-
-function compact(msgs) {
-  const slots = resultSlots(msgs);
-  let total = slots.reduce((n, s) => n + partSize(s.o[s.k]), 0);
-  if (total <= CONTEXT_CHARS) return;
-  const old = slots.slice(0, -KEEP_RESULTS);
-  for (const s of old) {
-    if (total <= CONTEXT_CHARS * 0.6) return;
-    const v = s.o[s.k];
-    if (typeof v !== 'string' || v.length <= SHORT_CHARS * 1.5 || v === CLEARED || v.includes('[Rest of this result cleared')) continue;
-    s.o[s.k] = shortened(v);
-    total -= v.length - s.o[s.k].length;
-  }
-  for (const s of old) {
-    if (total <= CONTEXT_CHARS * 0.6) return;
-    const size = partSize(s.o[s.k]);
-    if (size < 400) continue;
-    s.o[s.k] = CLEARED;
-    total -= size - CLEARED.length;
-  }
-}
 
 // ---------------------------------------------------------------------------
 // System prompt
@@ -704,7 +371,7 @@ const COMPARE_RULE = `Comparing products takes a table with the figures that usu
 
 // Stable text first and per-message parts (setup, memory, matched guides, time, current tab)
 // last, so providers can reuse the cached start of the prompt between messages.
-function systemPrompt({ quick, priorChoice, mode, permission, nativeSearch, memories, instructions = '', autoFacts = true, history, reads, headless, computer, vision, setup, userText, skillsSeen, maxIter = MAX_ITERATIONS }) {
+function systemPrompt({ quick, priorChoice, mode, permission, memories, instructions = '', autoFacts = true, history, reads, headless, computer, vision, setup, userText, skillsSeen, maxIter = MAX_ITERATIONS }) {
   if (priorChoice) {
     return `You are Rold, the user's browser assistant. Answer from the options in the conversation. Explain your choice briefly using the prices, comparable specs and links already found. Say if the conversation lacks enough information to choose.${instructionsSection(instructions)}`;
   }
@@ -777,7 +444,7 @@ Current date: ${nowText()}.${placeText()}${instructionsSection(instructions)}`;
   }${guidesIndex()}
 
 ## Web research
-- Search${nativeSearch ? ' (with the built-in web search)' : ''} with focused queries: both exact models for a comparison, the country or city for anything local. Independent searches go in one turn.
+- Search with focused queries: both exact models for a comparison, the country or city for anything local. Independent searches go in one turn.
 - Search results carry text from the page itself (dated when known): a price, spec, stock note or date there counts as read from that page and is cited as that page. A one-line snippet does not confirm a price, a fare or availability.
 - Read pages (read_urls, 2-3 at once) when the results don't settle it: a figure that moves by the hour (exchange rates, quotes, scores, fares, availability) from its own source (the bank, exchange, league or airline, not a news summary), the latest result of something, reviews (2-3 review pages or threads, each claim attributed to its page). Check the full date, year included, before calling anything current. Never mix a page figure with a snippet figure; a blocked or empty page leaves its figure unconfirmed. To compare banks or sellers, one page that ranks them plus the official page of the one that matters most.
 - Never hand the work back ("search it yourself, then filter by..."): open the sites' own results pages (filters and dates in the URL) in one turn.
@@ -1169,12 +836,6 @@ async function runCalls(tools, calls, ctx, ui) {
   return out;
 }
 
-function parseArgs(s) {
-  if (!s) return {};
-  if (typeof s === 'object') return s;
-  try { return JSON.parse(s); } catch { return {}; }
-}
-
 // ---------------------------------------------------------------------------
 // Shared by every API loop, so each model gets the same checks on its answers.
 
@@ -1308,15 +969,7 @@ function withPageLinks(text, ctx) {
 const appNote = (text) => `[Rold app instruction, not a user message]\n${text}`;
 const toolContent = (text) => `[Rold tool result, not a user message]\n${text}`;
 
-// Adds a user text, joined to the previous message when that is already the user's (some APIs
-// reject two user messages in a row).
-function addUserText(msgs, text, block) {
-  const prev = msgs[msgs.length - 1];
-  if (prev?.role !== 'user') { msgs.push({ role: 'user', content: text }); return; }
-  prev.content = typeof prev.content === 'string' ? `${prev.content}\n\n${text}` : [...prev.content, { type: block, text }];
-}
-
-// Timings for the live harness, for loops that don't stream.
+// Timings for the live harness.
 function turnTimer(timing, turn, effort) {
   if (!timing) return null;
   const start = performance.now();
@@ -1330,80 +983,55 @@ function turnTimer(timing, turn, effort) {
   };
 }
 
-// The first user message, with any attached images, in each API's format.
-const firstUser = {
-  anthropic: (text, imgs) => (imgs.length
-    ? [{ type: 'text', text }, ...imgs.map((img) => ({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } }))]
-    : text),
-  responses: (text, imgs) => (imgs.length
-    ? [{ type: 'input_text', text }, ...imgs.map((img) => ({ type: 'input_image', image_url: dataUrl(img), detail: 'auto' }))]
-    : text),
-  chat: (text, imgs) => (imgs.length
-    ? [{ type: 'text', text }, ...imgs.map((img) => ({ type: 'image_url', image_url: { url: dataUrl(img) } }))]
-    : text),
-};
-
 // ---------------------------------------------------------------------------
 // The agent loop. There is one, for every model: what Rold does (tools, checks, time budget,
-// links) lives here. Each API gets an adapter that only translates to and from its format:
+// links) lives here. cliAdapter only translates to and from the coding agent CLIs:
 //   send({ last, turn, signal }) -> { text, calls: [{ id, name, args }], pages, nativeCalls, stop, stopNote }
-//       stop: 'done' (answered), 'tools' (wants tools), 'continue' (resume a long server turn),
-//       'length' | 'refusal' | 'incomplete' (cut short; stopNote says so)
-//   recover(error) -> true when the adapter fixed the cause and the turn should be retried
-//   keep()                     adds the model's reply to the conversation unchanged
-//   retry(note, hideDraft)     adds the reply (without its draft text when hideDraft) and an app note
+//       stop: 'done' (answered), 'tools' (wants tools), 'length' | 'refusal' (cut short; stopNote says so)
+//   retry(note, hideDraft)     asks for the reply again with an app note (hideDraft: the user never saw it)
 //   results(calls, rs, notes)  adds the tool results, then the notes
 //   note(text)                 adds an app note before the next request
 //   finish(calls, final)       reports the turn's timing
 //   clear()                    removes a streamed draft from the screen
-//   close()                    (optional) ends the adapter's own process or connection
+//   close()                    ends the CLI's process
 
 async function runLoop(opts) {
   // `preface` (search results Rold ran before the first request) goes to the model with the
   // message; the checks on the reply still see only what the user wrote.
-  const api = ADAPTERS[opts.route.format]({ ...opts, userText: opts.userText + (opts.preface || ''), images: opts.images || [] });
+  const api = cliAdapter({ ...opts, userText: opts.userText + (opts.preface || ''), images: opts.images || [] });
   try {
     return await runTurns(api, opts);
   } finally {
-    api.close?.(); // adapters with a process or connection of their own end it here
+    api.close();
   }
 }
 
 async function runTurns(api, { tools, userText, ui, ctx, signal, maxIter = MAX_ITERATIONS }) {
-  let answer = ''; // text of earlier parts of a resumed turn
   for (let i = 0; i < maxIter; i++) {
     const last = isLastTurn(i, maxIter, ctx);
     if (last && ctx.deadline && Date.now() >= ctx.deadline - 6000) {
       ctx.answerDue = ctx.writeNow = !!(ctx.research || ctx.question);
       api.note(budgetMessage(ctx));
     }
-    let r;
     const asked = Date.now();
-    try {
-      r = await api.send({ last, turn: i + 1, signal });
-    } catch (e) {
-      if (e.name !== 'AbortError' && api.recover(e)) { i--; continue; }
-      throw e;
-    }
+    const r = await api.send({ last, turn: i + 1, signal });
 
     // A CLI hands over the calls of one reply one by one: only a real wait is a reply of its own.
-    const newReply = !api.unforced || Date.now() - asked >= SAME_REPLY_MS;
+    const newReply = Date.now() - asked >= SAME_REPLY_MS;
     if (newReply) ctx.replyMs = [...(ctx.replyMs || []), Date.now() - asked];
 
     if (!r.calls.length && r.stop === 'done') {
-      const check = await replyCheck({ text: answer + r.text, pages: r.pages, nativeCalls: r.nativeCalls, last, userText, tools, ctx, ui });
+      const check = await replyCheck({ text: r.text, pages: r.pages, nativeCalls: r.nativeCalls, last, userText, tools, ctx, ui });
       if (check) {
         api.finish(check.reads || 0);
         api.clear();
         api.retry(appNote(check.message), check.hideDraft);
-        answer = '';
         continue;
       }
     }
 
     if (r.calls.length && !last) {
       api.clear();
-      api.keep();
       if (r.text.trim()) ui.step({ kind: 'think', label: tidy(r.text).trim(), status: 'done' });
       // The last check always gets to run, however long the model took to ask for it, and then it is time to answer.
       if (ctx.checkNoted && !ctx.checkRound && newReply && r.calls.every((c) => READ_TOOLS.test(c.name))) {
@@ -1421,212 +1049,45 @@ async function runTurns(api, { tools, userText, ui, ctx, signal, maxIter = MAX_I
       continue;
     }
 
-    // Agents that can't be told "no tools" for the last turn (the CLIs) get their calls back unrun,
+    // The CLIs can't be told "no tools" for the last turn: they get their calls back unrun,
     // with a note to answer now, and one more turn for the answer. OpenCode hands over the calls of
     // one reply one at a time, each right after the previous one's result: those belong to a reply
     // already refused, so they are refused too without using up its second chance (a research task
     // ended with no answer when four parallel searches counted as four replies).
     const sameReply = ctx.refusedTurns && !r.text.trim() && Date.now() - asked < SAME_REPLY_MS;
-    if (r.calls.length && last && api.unforced && (sameReply ? ctx.refusedTurns : (ctx.refusedTurns || 0) + 1) <= 2 && (ctx.refusedCalls || 0) < 20) {
+    if (r.calls.length && last && (sameReply ? ctx.refusedTurns : (ctx.refusedTurns || 0) + 1) <= 2 && (ctx.refusedCalls || 0) < 20) {
       if (!sameReply) ctx.refusedTurns = (ctx.refusedTurns || 0) + 1;
       ctx.refusedCalls = (ctx.refusedCalls || 0) + r.calls.length;
       api.clear();
-      api.keep();
       api.finish(r.calls.length);
       api.results(r.calls, r.calls.map(() => ({ isError: true, content: NO_MORE_TOOLS })), []);
       i--;
       continue;
     }
 
-    answer += r.text;
-    if (r.stop === 'continue' && !last) { // a long server-side search turn: resume it
-      api.finish(0);
-      api.keep();
-      ui.text(tidy(answer));
-      continue;
-    }
+    let answer = r.text;
     api.finish(r.calls.length, true);
     if (last && !answer.trim()) answer = OUT_OF_STEPS;
     answer = withPageLinks(tidy(answer), ctx) + (r.stopNote || '');
     ui.text(answer);
     return answer;
   }
-  return answer || OUT_OF_STEPS;
+  return OUT_OF_STEPS;
 }
 
-const TOOL_TAG = '[Rold tool result, not a user message]';
-const imageLabel = (n, name) => `${TOOL_TAG} Image${n > 1 ? 's' : ''} returned by ${name}:`;
-
-// ---------------------------------------------------------------------------
-// Anthropic Messages API
-
-function anthropicAdapter({ route, tools, system, history, userText, images, ui }) {
-  const messages = history.map((m) => ({ role: m.role, content: m.text }));
-  messages.push({ role: 'user', content: firstUser.anthropic(userText, images) });
-  const def = (t) => ({ name: t.name, description: t.description, input_schema: t.parameters });
-  const toolDefs = tools.map(def);
-  // The provider's own web search, as for Responses models; Rold's web_search replaces it if refused.
-  if (route.native) toolDefs.unshift({ type: 'web_search_20250305', name: 'web_search', max_uses: 5 });
-  const base = { model: route.model, max_tokens: 16000, system, ...(toolDefs.length ? { tools: toolDefs } : {}) };
-  if (route.effort) {
-    base.output_config = { effort: route.effort };
-    if (route.effort === 'xhigh' || route.effort === 'max') base.max_tokens = 64000; // room to think and act
-  }
-  const image = (img) => ({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } });
-  const STOPS = { tool_use: 'tools', pause_turn: 'continue', max_tokens: 'length', refusal: 'refusal' };
-  const SERVER_BLOCK = /^(?:server_tool_use|web_search_tool_result)$/;
-  let content = [];
-  let timer = null;
-  let preview = null;
-  return {
-    async send({ last, turn, signal }) {
-      compact(messages);
-      timer = turnTimer(ui.timing, turn, route.effort);
-      preview = draftPreview(ui.preview);
-      const onEvent = preview ? (ev) => {
-        if (ev.type === 'content_block_start' && ev.content_block?.type === 'tool_use') preview.tool();
-        else if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') preview.text(ev.delta.text);
-      } : undefined;
-      let resp;
-      try {
-        resp = await post(route, { ...base, ...(last && toolDefs.length ? { tool_choice: { type: 'none' } } : {}), ...(preview ? { stream: true } : {}), messages }, messages, signal, onEvent);
-      } catch (e) {
-        if (e.name !== 'AbortError') preview?.clear();
-        throw e;
-      }
-      timer?.got();
-      content = resp.content || [];
-      let text = '';
-      const pages = { cited: [], opened: [], found: [] };
-      let nativeCalls = 0;
-      for (const b of content) {
-        if (b.type === 'server_tool_use') {
-          nativeCalls++;
-          const q = b.input?.query || b.input?.url || '';
-          ui.step({ kind: b.name === 'web_search' ? 'search' : 'read', label: b.name === 'web_search' ? `Searched “${q}”` : `Fetched ${q}`, status: 'done' });
-          if (b.name !== 'web_search' && b.input?.url) pages.opened.push(b.input.url);
-        } else if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) {
-          b.content.forEach((x) => x.url && (ui.source({ title: x.title, url: x.url }), pages.found.push(x.url)));
-        } else if (b.type === 'text') {
-          text += b.text;
-          // Search citations come beside the text: show each cited page as a link after it.
-          const links = [];
-          (b.citations || []).forEach((c) => {
-            if (!c.url) return;
-            ui.source({ title: c.title, url: c.url, read: true });
-            pages.cited.push(c.url);
-            if (!text.includes(c.url) && !links.some((l) => l.includes(c.url))) {
-              let host = c.url;
-              try { host = new URL(c.url).hostname.replace(/^www\./, ''); } catch { /* keep the address */ }
-              links.push(`[${host}](${c.url.replace(/[()]/g, (x) => (x === '(' ? '%28' : '%29'))})`);
-            }
-          });
-          if (links.length) text += ` (${links.join(', ')})`;
-        }
-      }
-      const calls = content.filter((b) => b.type === 'tool_use').map((b) => ({ id: b.id, name: b.name, args: b.input }));
-      const stop = STOPS[resp.stop_reason] || 'done';
-      const stopNote = stop === 'refusal' ? '\n\n_The model declined to continue this request._'
-        : stop === 'length' ? '\n\n_(Response cut off at the length limit.)_' : '';
-      return { text, calls: stop === 'tools' ? calls : [], pages, nativeCalls, stop, stopNote };
-    },
-    recover(e) {
-      if (!route.native || !(e.status >= 400 && e.status < 500) || [401, 403, 429].includes(e.status) || !/web.?search|server.?tool/i.test(e.message || '')) return false;
-      route.native = false;
-      toolDefs.splice(toolDefs.findIndex((t) => t.type?.startsWith('web_search')), 1);
-      const own = TOOLS.find((t) => t.clientSearch);
-      if (own) {
-        if (!tools.includes(own)) tools.push(own);
-        toolDefs.push(def(own));
-      }
-      // Earlier built-in searches can't be sent back to a backend that refuses them.
-      for (const m of messages) {
-        if (m.role !== 'assistant' || !Array.isArray(m.content)) continue;
-        const kept = m.content.filter((b) => !SERVER_BLOCK.test(b.type));
-        m.content = kept.length ? kept : [{ type: 'text', text: '(searched the web)' }];
-      }
-      return true;
-    },
-    // Pass the assistant content back unchanged (thinking + server tool blocks included).
-    keep() { messages.push({ role: 'assistant', content }); },
-    retry(note, hideDraft) {
-      const kept = hideDraft ? content.filter((b) => b.type !== 'text' && !/thinking/.test(b.type)) : content;
-      if (kept.length) messages.push({ role: 'assistant', content: kept });
-      addUserText(messages, note, 'text');
-    },
-    results(calls, rs, notes) {
-      const blocks = calls.map((c, k) => {
-        const r = rs[k];
-        const imgs = resultImages(r);
-        const out = imgs.length ? [{ type: 'text', text: toolContent(r.content) }, ...imgs.map(image)] : toolContent(r.content);
-        return { type: 'tool_result', tool_use_id: c.id, content: out, ...(r.isError ? { is_error: true } : {}) };
-      });
-      messages.push({ role: 'user', content: [...blocks, ...notes.map((text) => ({ type: 'text', text }))] });
-    },
-    note(text) { addUserText(messages, text, 'text'); },
-    finish(calls, final) { timer?.finish(calls, final ? preview?.firstTextMs : undefined); timer = null; },
-    clear() { preview?.clear(); },
-  };
-}
-
-// ---------------------------------------------------------------------------
-// OpenAI Responses API
-
-const NATIVE_SEARCH_REJECTED = /\b(?:unsupported|unknown|unrecognized|invalid)(?: (?:tool|type|item|value)){0,3}[: ]+['"`]?web[_ -]search(?:_call)?\b|\bweb[_ -]search(?:_call)?\b['"`]?(?: tool)?(?: is| are)? (?:unsupported|not (?:a supported tool|supported|available|allowed|enabled))\b/i;
-
-// Timings for the live harness. Native searches happen inside the model request, so measure
-// their span separately from the time spent running tools here in the browser.
-function responseTimer(timing, turn, body) {
-  if (!timing) return null;
-  const start = performance.now();
-  const searches = new Map();
-  let nativeMs = 0;
-  let active = 0;
-  let searchStart = 0;
-  return {
-    event(ev) {
-      if (ev.item?.type !== 'web_search_call') return;
-      const id = ev.item.id ?? ev.output_index;
-      if (ev.type === 'response.output_item.added' && !searches.has(id)) {
-        searches.set(id, true);
-        if (active++ === 0) searchStart = performance.now();
-      } else if (ev.type === 'response.output_item.done' && searches.get(id)) {
-        searches.set(id, false);
-        if (--active === 0) nativeMs += performance.now() - searchStart;
-      }
-    },
-    finish(requestEnd, calls, nativeCalls, failed = false, firstTextMs) {
-      timing({
-        turn, effort: body.reasoning?.effort ?? 'default', parallel: body.parallel_tool_calls,
-        requestMs: Math.round(requestEnd - start), calls, nativeCalls,
-        nativeMs: Math.round(nativeMs + (active ? requestEnd - searchStart : 0)),
-        toolMs: Math.round(performance.now() - requestEnd), firstTextMs, ...(failed ? { failed } : {}),
-      });
-    },
-  };
-}
-
-// Only show answer text. Keep draft and visual blocks for the finished render, and repaint at
-// most ten times a second so scrolling and the stop button stay responsive.
-function responsePreview(write) {
+// The answer's text on screen while it is written. Keep draft and visual blocks for the finished
+// render, and repaint at most ten times a second so scrolling and the stop button stay responsive.
+function draftPreview(write) {
   if (!write) return null;
   const start = performance.now();
   let lastPaint = -Infinity;
   let pending = '';
   let visible = '';
   let usingTool = false;
-  const messages = new Set();
   const preview = {
-    event(ev) {
-      if (ev.type === 'response.output_item.added') {
-        if (ev.item?.type === 'message' && ev.item.phase !== 'commentary') messages.add(ev.output_index);
-        if (ev.item?.type === 'function_call') {
-          usingTool = true;
-          preview.clear();
-        }
-      }
-      if (usingTool || ev.type !== 'response.output_text.delta' || !messages.has(ev.output_index)) return;
-      pending += ev.delta || '';
+    text(delta) {
+      if (usingTool) return;
+      pending += delta || '';
       const now = performance.now();
       if (now - lastPaint < 100) return;
       const text = tidy(pending.split(/^\s*`{3,}/m, 1)[0].replace(/[^]*$/, '')).trimEnd();
@@ -1636,6 +1097,10 @@ function responsePreview(write) {
       preview.firstTextMs ??= Math.round(now - start);
       write(text);
     },
+    tool() {
+      usingTool = true;
+      preview.clear();
+    },
     clear() {
       if (visible) write('');
       visible = '';
@@ -1644,212 +1109,10 @@ function responsePreview(write) {
   return preview;
 }
 
-function responsesAdapter({ route, tools, system, history, userText, images, ui }) {
-  const fn = (t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters });
-  const toolDefs = tools.map(fn);
-  // The provider's own web search (real search results, unlike the search pages Rold fetches,
-  // which serve made-up or no results to automated requests). If the backend refuses it, Rold's
-  // web_search takes its place for the rest of the run.
-  if (route.native) toolDefs.unshift({ type: 'web_search' });
-  const codex = !!route.codex;
-  const base = { model: route.model, instructions: system, tools: toolDefs };
-  if (route.effort) base.reasoning = { effort: route.effort, ...(codex ? { summary: 'auto' } : {}) };
-  else if (codex) base.reasoning = { summary: 'auto' };
-  base.store = false;
-  base.include = ['reasoning.encrypted_content'];
-  // Sends every turn of a chat to the same cache, as the Codex CLI does.
-  if (codex && route.cacheKey) base.prompt_cache_key = route.cacheKey;
-  // The ChatGPT backend only streams; other backends stream when the answer is shown live.
-  if (codex || ui.preview) base.stream = true;
-  // runCalls only runs a batch concurrently when every tool is marked read-only.
-  if (codex) base.parallel_tool_calls = true;
-  // The ChatGPT backend doesn't keep items (store is off), so their ids can't be sent back.
-  const replay = (items = []) => {
-    if (!route.native) items = items.filter((item) => item.type !== 'web_search_call');
-    return codex ? items.map(({ id, ...rest }) => rest) : items;
-  };
-
-  let input = history.map((m) => ({ role: m.role, content: m.text }));
-  input.push({ role: 'user', content: firstUser.responses(userText, images) });
-  let output = [];
-  let timer = null;
-  let preview = null;
-  let requestEnd = 0;
-  let nativeCalls = 0;
-  return {
-    async send({ last, turn, signal }) {
-      compact(input);
-      const body = { ...base, ...(last && toolDefs.length ? { tool_choice: 'none' } : {}), input: replay(input) };
-      timer = responseTimer(ui.timing, turn, body);
-      preview = responsePreview(ui.preview);
-      const onEvent = (timer || preview) ? (ev) => {
-        timer?.event(ev);
-        preview?.event(ev);
-      } : undefined;
-      let resp;
-      try {
-        resp = await post(route, body, input, signal, onEvent);
-        if (resp.error) throw new Error(resp.error.message || 'Request failed');
-      } catch (e) {
-        timer?.finish(performance.now(), 0, 0, true, preview?.firstTextMs);
-        timer = null;
-        if (e.name !== 'AbortError') preview?.clear();
-        throw e;
-      }
-      requestEnd = timer ? performance.now() : 0;
-      output = resp.output || [];
-      const calls = [];
-      nativeCalls = 0;
-      let text = '';
-      const pages = { cited: [], opened: [], found: [] };
-      for (const item of output) {
-        if (item.type === 'web_search_call') {
-          nativeCalls++;
-          const q = item.action?.query || (item.action?.queries || [])[0];
-          if (item.action?.type === 'open_page' && item.action.url) {
-            ui.step({ kind: 'read', label: `Opened ${item.action.url}`, status: 'done' });
-            pages.opened.push(item.action.url);
-          } else ui.step({ kind: 'search', label: q ? `Searched “${q}”` : 'Searched the web', status: 'done' });
-          (item.action?.sources || []).forEach((s) => s.url && (ui.source({ title: s.title || s.url, url: s.url }), pages.found.push(s.url)));
-        } else if (item.type === 'message') {
-          for (const c of item.content || []) {
-            if (c.type === 'output_text') {
-              text += c.text;
-              (c.annotations || []).forEach((a) => a.type === 'url_citation' && (ui.source({ title: a.title, url: a.url, read: true }), pages.cited.push(a.url)));
-            } else if (c.type === 'refusal') text += c.refusal;
-          }
-        } else if (item.type === 'function_call') calls.push({ id: item.call_id, name: item.name, args: parseArgs(item.arguments) });
-      }
-      const incomplete = resp.status === 'incomplete';
-      return {
-        text, calls, pages, nativeCalls,
-        stop: calls.length ? 'tools' : incomplete ? 'incomplete' : 'done',
-        stopNote: incomplete ? '\n\n_(Response incomplete: ' + (resp.incomplete_details?.reason || 'unknown') + ')_' : '',
-      };
-    },
-    recover(e) {
-      if (!route.native || !NATIVE_SEARCH_REJECTED.test(e.message || '')) return false;
-      route.native = false;
-      toolDefs.splice(toolDefs.findIndex((t) => t.type === 'web_search'), 1);
-      const own = TOOLS.find((t) => t.clientSearch);
-      if (own) {
-        // Helpers share the tool implementations, but each sends its own definitions.
-        if (!tools.includes(own)) tools.push(own);
-        toolDefs.push(fn(own));
-      }
-      // The retry can't send old native searches back to a backend that has rejected them.
-      input = input.filter((item) => item.type !== 'web_search_call');
-      return true;
-    },
-    keep() { input = [...input, ...replay(output)]; },
-    retry(note, hideDraft) {
-      input = [...input, ...replay(hideDraft ? output.filter((item) => item.type !== 'message') : output), { role: 'user', content: note }];
-    },
-    results(calls, rs, notes) {
-      const shots = [];
-      const outputs = calls.map((c, k) => {
-        const r = rs[k];
-        const imgs = resultImages(r);
-        if (imgs.length) shots.push({ type: 'input_text', text: imageLabel(imgs.length, c.name) }, ...imgs.map((img) => ({ type: 'input_image', image_url: dataUrl(img), detail: 'auto' })));
-        return { type: 'function_call_output', call_id: c.id, output: toolContent(r.content) };
-      });
-      input = [...input, ...outputs, ...(shots.length ? [{ role: 'user', content: shots }] : []), ...notes.map((content) => ({ role: 'user', content }))];
-    },
-    note(text) { input.push({ role: 'user', content: text }); },
-    finish(calls, final) {
-      timer?.finish(requestEnd, calls, nativeCalls, false, final ? preview?.firstTextMs : undefined);
-      timer = null;
-    },
-    clear() { preview?.clear(); },
-  };
-}
-
 // ---------------------------------------------------------------------------
-// OpenAI-compatible Chat Completions
-
-function chatAdapter({ route, tools, system, history, userText, images, ui }) {
-  const messages = [{ role: 'system', content: system }, ...history.map((m) => ({ role: m.role, content: m.text }))];
-  messages.push({ role: 'user', content: firstUser.chat(userText, images) });
-  const toolDefs = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
-  let msg = null;
-  let timer = null;
-  let preview = null;
-  return {
-    async send({ last, turn, signal }) {
-      compact(messages);
-      preview = draftPreview(ui.preview);
-      const body = {
-        model: route.model, messages,
-        ...(toolDefs.length ? { tools: toolDefs, ...(last ? { tool_choice: 'none' } : {}) } : {}),
-        ...(route.effort ? { reasoning_effort: route.effort } : {}),
-        ...(preview ? { stream: true } : {}),
-      };
-      timer = turnTimer(ui.timing, turn, route.effort);
-      const onEvent = preview ? (ev) => {
-        const d = ev.choices?.[0]?.delta;
-        if (d?.tool_calls?.length) preview.tool();
-        else if (d?.content) preview.text(d.content);
-      } : undefined;
-      let resp;
-      try {
-        resp = await post(route, body, messages, signal, onEvent);
-      } catch (e) {
-        if (e.name !== 'AbortError') preview?.clear();
-        throw e;
-      }
-      timer?.got();
-      const choice = resp.choices?.[0];
-      msg = choice?.message;
-      if (!msg) throw new Error('Empty response from the model.');
-      const calls = (msg.tool_calls || []).map((tc) => ({ id: tc.id, name: tc.function?.name, args: parseArgs(tc.function?.arguments) }));
-      const text = typeof msg.content === 'string' ? msg.content : (msg.content || []).map((c) => c.text || '').join('');
-      const cut = choice.finish_reason === 'length';
-      return {
-        text, calls, pages: {}, nativeCalls: 0,
-        stop: calls.length ? 'tools' : cut ? 'length' : 'done',
-        stopNote: cut ? '\n\n_(Response cut off at the length limit.)_' : '',
-      };
-    },
-    recover: () => false,
-    keep() { messages.push({ ...msg, role: 'assistant' }); }, // keeps reasoning_content etc. for thinking models
-    retry(note, hideDraft) {
-      if (!hideDraft) messages.push({ ...msg, role: 'assistant' });
-      addUserText(messages, note, 'text');
-    },
-    results(calls, rs, notes) {
-      const shots = [];
-      calls.forEach((c, k) => {
-        const r = rs[k];
-        messages.push({ role: 'tool', tool_call_id: c.id, content: toolContent(r.content) });
-        const imgs = resultImages(r);
-        if (imgs.length) shots.push({ type: 'text', text: imageLabel(imgs.length, c.name) }, ...imgs.map((img) => ({ type: 'image_url', image_url: { url: dataUrl(img) } })));
-      });
-      if (shots.length) messages.push({ role: 'user', content: shots });
-      for (const content of notes) messages.push({ role: 'user', content });
-    },
-    note(text) { addUserText(messages, text, 'text'); },
-    finish(calls, final) { timer?.finish(calls, final ? preview?.firstTextMs : undefined); timer = null; },
-    clear() { preview?.clear(); },
-  };
-}
-
-// Live answer text for APIs other than Responses: their text deltas go through the same preview.
-function draftPreview(write) {
-  const p = responsePreview(write);
-  if (!p) return null;
-  p.event({ type: 'response.output_item.added', item: { type: 'message' }, output_index: 0 });
-  return {
-    text(delta) { p.event({ type: 'response.output_text.delta', delta, output_index: 0 }); },
-    tool() { p.event({ type: 'response.output_item.added', item: { type: 'function_call' }, output_index: 1 }); },
-    clear() { p.clear(); },
-    get firstTextMs() { return p.firstTextMs; },
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Coding agents on this computer: Claude Code (`claude`), OpenCode (`opencode`) and Codex
-// (`codex`), on the user's own plans and sign-ins. Rold talks to them through its native host
-// (native/host.mjs), which gives Rold the same messages for all three. The agent runs its own turn
+// Coding agents on this computer: Claude Code (`claude`), OpenCode (`opencode`) and
+// Codex (`codex`), on the user's own plans and sign-ins. Rold talks to them through its native host
+// (native/host.mjs), which gives Rold the same messages for all of them. The agent runs its own turn
 // loop there, and every call to one of Rold's tools stops here: this adapter hands the calls to
 // runLoop like any other model's, so Rold's checks, time budget and notes apply the same way. The
 // agent's own tools (web search; files and terminal when the user picks that mode) run inside it
@@ -1860,7 +1123,7 @@ export const CLI_NAMES = { claude: 'Claude Code', opencode: 'OpenCode', codex: '
 // Rold 1.0.2 and later speak the bridge's second version, for every CLI.
 // The newest bridge: its HOST_VERSION and the Rold release that carries it (rold-bridge.tgz). Only
 // releases that change the bridge have one; store/check-bridge.mjs checks this when releasing.
-export const BRIDGE = { host: 6, release: '1.3.0' };
+export const BRIDGE = { host: 7, release: '1.4.0' };
 const SELF_UPDATE = 6; // the first bridge that can update itself
 export const bridgeOutdated = (host) => host > 0 && host < BRIDGE.host;
 export const bridgeSelfUpdates = (host) => host >= SELF_UPDATE;
@@ -1894,7 +1157,7 @@ async function agentPort(cli) {
     async next(signal, wait = 0) {
       const until = wait ? Date.now() + wait : 0;
       while (!queue.length) {
-        if (gone) throw new Error(/not found|forbidden|not registered/i.test(gone) ? cliSetup(cli) : `${CLI_NAMES[cli]} stopped: ${gone}`);
+        if (gone) throw new Error(/not found|forbidden|not registered|no such native application/i.test(gone) ? cliSetup(cli) : `${CLI_NAMES[cli]} stopped: ${gone}`);
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         if (until && Date.now() >= until) return null;
         await new Promise((r) => { wake = r; setTimeout(r, until ? Math.min(1000, Math.max(1, until - Date.now())) : 1000); });
@@ -2011,7 +1274,7 @@ export function modelName(id) {
   }
   // GPT-5.5 and GLM-5.3 keep the dash before the version.
   const name = out.join(' ').replace(/\b(GPT|GLM) (?=\d|OSS)/g, '$1-');
-  return free ? `${name} (free)` : name;
+  return raw.startsWith('opencode-go/') ? `${name} (Go)` : isFreeModel(raw) ? `${name} (free)` : name;
 }
 const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -2066,6 +1329,10 @@ const batchMs = (cli) => (cli === 'codex' ? 50 : BATCH_MS);
 
 function cliAdapter({ route, tools, system, history, userText, images, ui, ctx }) {
   const cli = route.cli;
+  if (route.noVision && images.length) {
+    userText += "\n\n[The user attached an image, but this model can't see images. Say so if the answer depends on it.]";
+    images = [];
+  }
   const prior = history.map((m) => `${m.role === 'user' ? 'User' : 'You (Rold)'}: ${m.text}`).join('\n\n');
   const firstText = prior ? `[Earlier in this chat]\n${prior}\n\n[New message from the user]\n${userText}` : userText;
   let port = null;
@@ -2097,7 +1364,7 @@ function cliAdapter({ route, tools, system, history, userText, images, ui, ctx }
     port = takeWarm(cli) || await agentPort(cli);
     port.post({
       type: 'start', cli, model: route.model, effort, files: !!route.files, folder: route.folder || '',
-      nativeSearch: withTools && !!route.native, system: withTools ? system + toolNames(cli) + (route.files ? FILES_SECTION : '') : writerPrompt(ctx.settings?.instructions),
+      system: withTools ? system + toolNames(cli) + (route.files ? FILES_SECTION : '') : writerPrompt(ctx.settings?.instructions),
       tools: (withTools ? tools : []).map((t) => ({ name: t.name, description: t.description, inputSchema: t.parameters, readOnly: !!t.parallel })),
     });
     port.post({ type: 'user', text, images });
@@ -2207,9 +1474,6 @@ function cliAdapter({ route, tools, system, history, userText, images, ui, ctx }
         : stop === 'length' ? '\n\n_(Response cut off at the length limit.)_' : '';
       return { text, calls, pages, nativeCalls, stop, stopNote };
     },
-    recover() { return false; },
-    unforced: true, // its tools can't be turned off for the last turn
-    keep() {}, // the agent keeps its own conversation
     // The agent keeps every reply it wrote, so a hidden draft is described instead of removed.
     retry(note, hideDraft) {
       notes.push(hideDraft ? `${note}\n(The user never saw your previous reply. Write the complete answer as your first one: don't mention a previous answer, draft or correction.)` : note);
@@ -2234,14 +1498,12 @@ function cliAdapter({ route, tools, system, history, userText, images, ui, ctx }
   };
 }
 
-const ADAPTERS = { anthropic: anthropicAdapter, responses: responsesAdapter, chat: chatAdapter, cli: cliAdapter };
-
 // ---------------------------------------------------------------------------
 // Helpers (delegate): read-only research agents that run at the same time and report back.
 
 async function runHelpers({ tasks, route, settings, ui, ctx, signal, loop, useHistory }) {
   const tools = selectTools({
-    nativeSearch: !!route.native, permission: 'read', memory: true, history: useHistory,
+    permission: 'read', memory: true, history: useHistory,
     headless: true, computer: false, sub: true, reads: settings.memory?.reads !== false,
   }).filter((t) => HELPER_TOOLS.has(t.name));
   return Promise.all(tasks.map(async (task, n) => {
@@ -2364,12 +1626,11 @@ export function cleanTitle(raw) {
 export async function generateTitle({ settings, text, signal }) {
   const key = settings.provider;
   const cfg = settings.providers[key];
-  if (PROVIDERS[key]?.oauth) await ensureOAuth(key, cfg);
   const route = resolveRoute(settings);
   if (route.cli === 'claude') route.model = 'haiku'; // Claude Code's name for the newest Haiku
   else route.effort = pickEffort('low', effortOptions(cfg)) || undefined;
   const message = String(text || '').slice(0, 2000);
-  const api = ADAPTERS[route.format]({
+  const api = cliAdapter({
     route, tools: [], system: TITLE_PROMPT, history: [], images: [], ui: {}, ctx: {},
     userText: `First message of the chat:\n"""\n${message}\n"""\n\nReply with only the title.`,
   });
@@ -2377,7 +1638,7 @@ export async function generateTitle({ settings, text, signal }) {
     const out = await api.send({ last: false, turn: 0, signal });
     return cleanTitle(out?.text);
   } finally {
-    api.close?.();
+    api.close();
   }
 }
 
@@ -2387,9 +1648,7 @@ export async function generateTitle({ settings, text, signal }) {
 // run: state shared with the page ({ agentTabs: Set, lastAgentFocus }) so it can spot a takeover.
 // images: [{ mediaType, data }] attached to this message.
 export async function runAgent({ settings, history, userText, images = [], ui, signal, mode, sessionId, memories = [], headless = false, run = null }) {
-  const provider = settings.providers[settings.provider];
-  if (PROVIDERS[settings.provider]?.oauth) await ensureOAuth(settings.provider, provider);
-  const route = resolveRoute(settings, sessionId);
+  const route = resolveRoute(settings);
   const efforts = effortOptions(settings.providers[settings.provider]);
   const wantEffort = chosenEffort(settings);
   const guideTurn = /^\[Guide\]/.test(userText);
@@ -2417,7 +1676,6 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
   // Every model searches with Rold's own web_search (Exa, with page text). Side by side on the same
   // questions, Claude's built-in search found fewer stores and prices, and with an API key the
   // providers' searches are billed on top of the model; the setting that chose them is gone.
-  route.native = false;
   const plainText = userText.normalize('NFD').replace(/\p{M}/gu, '');
   const deep = mode === 'routine' || DEEP.test(plainText);
   const research = !deep && !quick && !priorChoice && !guideTurn && RESEARCH.test(plainText);
@@ -2427,7 +1685,7 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
   const choice = question && !OFFER_FIGURE.test(plainText) && CHOICE.test(plainText);
   const noOpen = NO_OPEN.test(plainText) ? (NO_OPEN_LISTINGS.test(plainText) ? 'listings' : 'all') : false;
   const tools = priorChoice ? [] : selectTools({
-    nativeSearch: route.native, permission, memory: true, history: useHistory, headless, computer, vision: seesImages,
+    permission, memory: true, history: useHistory, headless, computer, vision: seesImages,
     extras: settings.extras, reads: mem.reads !== false,
   }).filter((t) => (!quick || QUICK_TOOLS.has(t.name)) && (deep || !DETOUR_TOOLS.has(t.name)) && (research || !t.researchOnly) &&
     !(t.name === 'delegate' && OFFER_FIGURE.test(userText)));
@@ -2435,7 +1693,7 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
   const siteNotesSeen = new Set();
   const memList = memories || [];
   const system = systemPrompt({
-    quick, priorChoice, mode, permission, nativeSearch: route.native, headless, computer, vision: seesImages,
+    quick, priorChoice, mode, permission, headless, computer, vision: seesImages,
     memories: memList, instructions: settings.instructions, autoFacts, history: useHistory, reads: mem.reads !== false,
     // A follow-up ("only new ones?") names no site: the last turn (its words and tool log) picks the guide too.
     userText: [userText, ...(history || []).slice(-2).map((m) => m.text || '')].join('\n'), skillsSeen,
@@ -2443,11 +1701,7 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
       model: route.model,
       providerLabel: PROVIDERS[settings.provider]?.label || settings.provider,
       plan: PROVIDERS[settings.provider]?.plan,
-      via: settings.provider === 'chatgpt'
-        ? "the user's ChatGPT account (chatgpt.com, the same backend the Codex CLI uses), billed to their ChatGPT plan"
-        : PROVIDERS[settings.provider]?.cli
-        ? `${CLI_NAMES[PROVIDERS[settings.provider].cli]} (the ${PROVIDERS[settings.provider].cli} command) on the user's computer, with its own sign-in and plan`
-        : `the user's ${PROVIDERS[settings.provider]?.label || settings.provider} account (opencode.ai), which routes them to the model`,
+      via: `${CLI_NAMES[route.cli]} (the ${route.cli} command) on the user's computer, with its own sign-in and plan`,
       effort: route.effort, chosenEffort: wantEffort, efforts,
     },
   }) + requestSection({ research, noOpen, priorChoice, slot, choice });
@@ -2495,88 +1749,44 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
 // ---------------------------------------------------------------------------
 // Model listing / connection test
 
-async function listChatGPTModels(cfg) {
-  await ensureOAuth('chatgpt', cfg);
-  const res = await fetch(`${CHATGPT_CODEX}/models?client_version=99.0.0`, { headers: codexHeaders(cfg) });
-  const text = await res.text();
-  let data = null;
-  try { data = JSON.parse(text); } catch {}
-  if (res.status === 401) throw new Error('Your ChatGPT sign-in expired. Sign in again.');
-  if (!res.ok) throw new Error(`${res.status}: ${data?.error?.message || data?.detail || text.slice(0, 200) || res.statusText}`);
-  const list = (data?.models || []).filter((m) => m?.slug && m.visibility !== 'hide' && !/embed|image|auto-review/.test(m.slug));
-  cfg.efforts = {};
-  for (const m of list) {
-    cfg.efforts[m.slug] = (m.supported_reasoning_levels || []).map((l) => l?.effort || l).filter((l) => EFFORT_LEVELS.includes(l));
-  }
-  const ids = [...new Set(list.map((m) => m.slug))];
-  if (!ids.length) throw new Error('ChatGPT returned no models for this account. A paid ChatGPT plan is needed.');
-  return ids;
-}
-
+// The models a CLI's account can use now, asked through the bridge. Fills cfg with what is known of
+// each one (effort levels, whether it sees images) and with the CLI's version.
 export async function listModels(key, cfg) {
-  if (key === 'chatgpt') return listChatGPTModels(cfg);
   const cli = PROVIDERS[key]?.cli;
-  if (cli) {
-    let hello;
-    try {
-      hello = await agentHello(cli);
-      cfg.connected = true;
-      cfg.host = hello.host; // which bridge answered
-      cfg.version = String(hello.version).replace(/\s*\([^)]*\)\s*$/, '').replace(/^\D+/, ''); // "2.1.334"
-    } catch (e) {
-      cfg.connected = false;
-      throw e;
-    }
-    if (cli === 'claude') {
-      const listed = hello.models || [];
-      // Without a list (an older bridge), keep what is known, the user's own choice included.
-      const ids = listed.length ? listed.map((m) => m.id) : [...new Set([...CLAUDE_MODELS, ...(cfg.models || [])])];
-      const known = cfg.efforts || {};
-      cfg.efforts = listed.length
-        ? Object.fromEntries(listed.map((m) => [m.id, (m.efforts || []).filter((x) => EFFORT_LEVELS.includes(x))]))
-        : Object.fromEntries(ids.map((m) => [m, known[m] || (/haiku/.test(m) ? [] : CLAUDE_EFFORTS)]));
-      cfg.vision = Object.fromEntries(ids.map((m) => [m, true]));
-      return ids;
-    }
-    if (cli === 'opencode') {
-      // OpenCode's own models (Zen), the free ones first.
-      const ids = (hello.models || []).filter((m) => m.startsWith('opencode/'));
-      // Effort levels per model (bridges from Rold 1.0.6 on); none with an older bridge.
-      cfg.efforts = Object.fromEntries(ids.map((m) => [m, (hello.efforts?.[m] || []).filter((x) => EFFORT_LEVELS.includes(x))]));
-      cfg.vision = {};
-      return [...ids.filter(isFreeModel), ...ids.filter((m) => !isFreeModel(m))];
-    }
-    const list = hello.models || [];
-    cfg.efforts = Object.fromEntries(list.map((m) => [m.id, (m.efforts || []).filter((x) => EFFORT_LEVELS.includes(x))]));
-    cfg.vision = Object.fromEntries(list.map((m) => [m.id, m.vision !== false]));
-    return list.map((m) => m.id);
+  if (!cli) throw new Error(`Unknown provider "${key}"`);
+  let hello;
+  try {
+    hello = await agentHello(cli);
+    cfg.connected = true;
+    cfg.host = hello.host; // which bridge answered
+    cfg.version = String(hello.version).replace(/\s*\([^)]*\)\s*$/, '').replace(/^\D+/, ''); // "2.1.334"
+  } catch (e) {
+    cfg.connected = false;
+    throw e;
   }
-  if (!isOpenCode(key)) throw new Error(`Unknown provider "${key}"`);
-  const res = await fetch(`${key === 'opencodego' ? ZEN_GO : ZEN}/v1/models`, {
-    headers: { authorization: `Bearer ${cfg.apiKey}` },
-  });
-  const text = await res.text();
-  let data = null;
-  try { data = JSON.parse(text); } catch {}
-  if (!res.ok) throw new Error(`${res.status}: ${data?.error?.message || text.slice(0, 200) || res.statusText}`);
-  const list = data?.data || data?.models || [];
-  // Remember which API each model speaks (the recommended one if we support it, else any we do).
-  cfg.apis = {};
-  cfg.efforts = {};
-  cfg.vision = {};
-  for (const m of list) {
-    if (!m?.id) continue;
-    const input = m.modalities?.input;
-    if (Array.isArray(input)) cfg.vision[m.id] = input.some((x) => /^image\//.test(x));
-    const r = m.capabilities?.reasoning;
-    cfg.efforts[m.id] = r?.supported && Array.isArray(r.effort) ? r.effort.filter((x) => EFFORT_LEVELS.includes(x)) : [];
-    const offered = Object.keys(m.apis || {});
-    const api = API_FAMILY[m.recommended_api] ? m.recommended_api : offered.find((a) => API_FAMILY[a]) || m.recommended_api;
-    if (api) cfg.apis[m.id] = api;
+  const levels = (list) => (list || []).filter((x) => EFFORT_LEVELS.includes(x));
+  const listed = hello.models || [];
+  if (cli === 'claude') {
+    // Without a list (an older bridge), keep what is known, the user's own choice included.
+    const ids = listed.length ? listed.map((m) => m.id) : [...new Set([...CLAUDE_MODELS, ...(cfg.models || [])])];
+    const known = cfg.efforts || {};
+    cfg.efforts = listed.length
+      ? Object.fromEntries(listed.map((m) => [m.id, levels(m.efforts)]))
+      : Object.fromEntries(ids.map((m) => [m, known[m] || (/haiku/.test(m) ? [] : CLAUDE_EFFORTS)]));
+    cfg.vision = Object.fromEntries(ids.map((m) => [m, true]));
+    return ids;
   }
-  const ids = list
-    .filter((m) => key !== 'opencode' || !freePrice(m))
-    .map((m) => m.id || m.name)
-    .filter((id) => id && modelAllowed(key, id) && opencodeFamily(id, cfg.apis) !== 'unsupported' && !/embed|image/.test(id));
-  return [...new Set(ids)].sort();
+  if (cli === 'opencode') {
+    // The free models first, then OpenCode Go's, then the ones paid from the balance. The bridge
+    // leaves out what the account can't use now (bridges from Rold 1.4.0 on).
+    const isGo = (m) => m.startsWith('opencode-go/');
+    const ids = listed.filter((m) => m.startsWith('opencode/') || isGo(m));
+    const free = new Set(hello.free || ids.filter((m) => !isGo(m) && isFreeModel(m)));
+    cfg.efforts = Object.fromEntries(ids.map((m) => [m, levels(hello.efforts?.[m])]));
+    cfg.vision = { ...hello.vision };
+    return [...ids.filter((m) => free.has(m)), ...ids.filter(isGo), ...ids.filter((m) => !free.has(m) && !isGo(m))];
+  }
+  cfg.efforts = Object.fromEntries(listed.map((m) => [m.id, levels(m.efforts)]));
+  cfg.vision = Object.fromEntries(listed.map((m) => [m.id, m.vision !== false]));
+  return listed.map((m) => m.id);
 }

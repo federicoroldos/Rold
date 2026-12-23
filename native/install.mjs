@@ -5,7 +5,7 @@
 //   --update              only replace the bridge's files (Rold's Update button): it stays registered as it was
 // Rold's Settings shows the command, with the package attached to its GitHub release and its id. Run again without one, it keeps the ids allowed before.
 // It copies the bridge (host.mjs) to a folder of its own, records where each CLI is installed and
-// registers the bridge with Edge, Chrome, Brave and Chromium (Vivaldi and Opera read Chrome's).
+// registers the bridge with Edge, Chrome, Brave and Chromium (Vivaldi and Opera read Chrome's), and Firefox.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,10 +38,19 @@ const BROWSERS = {
     .map((d) => ({ root: path.join(XDG_CONFIG, d), dir: path.join(XDG_CONFIG, d, 'NativeMessagingHosts') })),
 }[PLATFORM];
 
+// Firefox keeps its own list, and allows add-ons by id instead of extension addresses.
+const FIREFOX = {
+  win32: { reg: 'Mozilla' },
+  darwin: { dir: path.join(MAC_SUPPORT, 'Mozilla', 'NativeMessagingHosts') },
+  linux: { dir: path.join(HOME, '.mozilla', 'native-messaging-hosts') },
+}[PLATFORM];
+const FIREFOX_ID = 'rold@federicoroldos';
+
 const DEST = IS_WIN ? path.join(LOCAL, 'Rold', 'claude-host')
   : PLATFORM === 'darwin' ? path.join(MAC_SUPPORT, 'Rold', 'bridge')
   : path.join(XDG_DATA, 'rold', 'bridge');
 const MANIFEST = path.join(DEST, `${NAME}.json`);
+const FIREFOX_MANIFEST = path.join(DEST, `${NAME}.firefox.json`);
 const CLIS = { claude: 'Claude Code', opencode: 'OpenCode', codex: 'Codex CLI' };
 
 function fail(text) {
@@ -54,7 +63,7 @@ const writeJson = (file, data) => fs.writeFileSync(file, JSON.stringify(data, nu
 const reg = (...args) => spawnSync('reg', args, { encoding: 'utf8', windowsHide: true });
 
 function uninstall() {
-  for (const b of BROWSERS) {
+  for (const b of [...BROWSERS, FIREFOX]) {
     if (b.reg) reg('delete', `HKCU\\Software\\${b.reg}\\NativeMessagingHosts\\${NAME}`, '/f');
     if (b.dir) fs.rmSync(path.join(b.dir, `${NAME}.json`), { force: true });
   }
@@ -62,7 +71,7 @@ function uninstall() {
   console.log("\nRemoved Rold's bridge to the coding agent CLIs.\n");
 }
 
-function install(extraIds) {
+function install(extraIds, firefox) {
   if (!BROWSERS) fail(`Rold's bridge doesn't run on ${PLATFORM} yet: Windows, macOS and Linux only.`);
 
   const paths = {};
@@ -74,7 +83,8 @@ function install(extraIds) {
     const m = /^chrome-extension:\/\/([a-p]{32})\/$/.exec(o);
     if (m) ids.add(m[1]);
   }
-  if (!ids.size) fail("Couldn't tell which Rold to allow. Copy the command from Rold's Settings, in the CLI's tab: it has Rold's id.");
+  firefox ||= fs.existsSync(FIREFOX_MANIFEST);
+  if (!ids.size && !firefox) fail("Couldn't tell which Rold to allow. Copy the command from Rold's Settings, in the CLI's tab: it has Rold's id.");
 
   fs.mkdirSync(DEST, { recursive: true });
   for (const f of ['host.mjs', 'find.mjs']) fs.copyFileSync(path.join(HERE, f), path.join(DEST, f));
@@ -93,6 +103,10 @@ function install(extraIds) {
     fs.chmodSync(launcher, 0o755);
   }
 
+  const register = (b, file) => {
+    const r = reg('add', `HKCU\\Software\\${b.reg}\\NativeMessagingHosts\\${NAME}`, '/ve', '/t', 'REG_SZ', '/d', file, '/f');
+    if (r.status !== 0) fail(`Couldn't register the bridge with ${b.reg.split('\\').pop()}: ${(r.stderr || r.stdout || '').trim()}`);
+  };
   const manifest = {
     name: NAME,
     description: "Rold's bridge to coding agent CLIs",
@@ -103,12 +117,21 @@ function install(extraIds) {
   writeJson(MANIFEST, manifest);
   for (const b of BROWSERS) {
     if (b.reg) {
-      const r = reg('add', `HKCU\\Software\\${b.reg}\\NativeMessagingHosts\\${NAME}`, '/ve', '/t', 'REG_SZ', '/d', MANIFEST, '/f');
-      if (r.status !== 0) fail(`Couldn't register the bridge with ${b.reg.split('\\').pop()}: ${(r.stderr || r.stdout || '').trim()}`);
+      register(b, MANIFEST);
     }
     if (b.dir && fs.existsSync(b.root)) {
       fs.mkdirSync(b.dir, { recursive: true });
       writeJson(path.join(b.dir, `${NAME}.json`), manifest);
+    }
+  }
+  if (firefox) {
+    const { allowed_origins, ...rest } = manifest;
+    const own = { ...rest, allowed_extensions: [FIREFOX_ID] };
+    writeJson(FIREFOX_MANIFEST, own);
+    if (FIREFOX.reg) register(FIREFOX, FIREFOX_MANIFEST);
+    else {
+      fs.mkdirSync(FIREFOX.dir, { recursive: true });
+      writeJson(path.join(FIREFOX.dir, `${NAME}.json`), own);
     }
   }
 
@@ -133,7 +156,7 @@ const args = process.argv.slice(2);
 if (args.includes('--uninstall')) uninstall();
 else if (args.includes('--update')) update();
 else {
-  const bad = args.filter((a) => a !== '--id' && !/^[a-p]{32}$/.test(a));
+  const bad = args.filter((a) => a !== '--id' && a !== FIREFOX_ID && !/^[a-p]{32}$/.test(a));
   if (bad.length) fail(`Not a Rold extension id: ${bad.join(' ')}. Copy the command from Rold's Settings, in the CLI's tab.`);
-  install(args.filter((a) => /^[a-p]{32}$/.test(a)));
+  install(args.filter((a) => /^[a-p]{32}$/.test(a)), args.includes(FIREFOX_ID));
 }

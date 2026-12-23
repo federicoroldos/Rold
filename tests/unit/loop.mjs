@@ -1,6 +1,5 @@
-// Offline check of the agent loop for every model API (Anthropic Messages, OpenAI Responses,
-// Chat Completions, and the coding agent CLIs): a scripted model replies, and the test checks what Rold sends back and
-// answers. It tests the conversation protocol only; no web page is involved.
+// Offline check of the agent loop with the coding agent CLIs: a scripted bridge replies, and the test
+// checks what Rold sends back and answers. It tests the conversation protocol only; no web page is involved.
 //   node tests/unit/loop.mjs
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -19,43 +18,8 @@ const deep = () => new Proxy(function () {}, {
   apply: () => deep(),
 });
 globalThis.chrome = deep();
-const { runAgent, OFFER_FIGURE, RESEARCH, NO_OPEN, productPage, wantsPresearch, execTool, searchKey, modelCodes, buildHistory, warmAgent, listModels, CLAUDE_MODELS, namesSite } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
+const { runAgent, OFFER_FIGURE, RESEARCH, NO_OPEN, productPage, wantsPresearch, execTool, searchKey, modelCodes, buildHistory, warmAgent, listModels, CLAUDE_MODELS, namesSite, modelName } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
 
-const MODELS = {
-  anthropic: ['claude-sonnet-5-5', 'messages'],
-  responses: ['gpt-6-luna', 'responses'],
-  chat: ['kimi-k3', 'chat-completions'],
-};
-const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-const sse = (events) => new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('') + 'data: [DONE]\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } });
-
-// Runs one chat against a scripted model. Each reply is a function of the request body.
-async function chat(format, replies, { live = false, userText = 'quién ganó el mundial 2022' } = {}) {
-  const sent = [];
-  let n = 0;
-  globalThis.fetch = async (url, init) => {
-    const body = JSON.parse(init.body);
-    sent.push(body);
-    const reply = replies[n++];
-    if (!reply) throw new Error(`${format}: the model was called ${n} times, more than scripted`);
-    return reply(body);
-  };
-  const drafts = [];
-  const [model, api] = MODELS[format];
-  const ui = {
-    step: () => 1, updateStep() {}, source() {}, text() {}, confirm: async () => false, log() {},
-    ...(live ? { preview: (t) => drafts.push(t) } : {}),
-  };
-  const settings = {
-    provider: 'opencodego', permission: 'read', memory: { enabled: false, reads: false }, computerUse: false,
-    providers: { opencodego: { apiKey: 'test', model, models: [model], apis: { [model]: api } } },
-  };
-  const answer = await runAgent({ settings, history: [], userText, ui, headless: true, mode: 'chat' });
-  assert.equal(n, replies.length, `${format}: expected ${replies.length} model requests, got ${n}`);
-  return { answer, sent, drafts };
-}
-const msgs = (b) => b.messages || b.input;
-const hasTool = (b, pred) => (b.tools || []).some(pred);
 let passed = 0;
 // SHARD=1/4 runs every fourth test, so parts can run side by side.
 const [part, parts] = (process.env.SHARD || '1/1').split('/').map(Number);
@@ -93,153 +57,13 @@ await test('offer questions include singular and plural plans', async () => {
   assert.ok(!OFFER_FIGURE.test('cuál es la capital de Uruguay'));
 });
 
-// A tool call, its result, then an answer with no link after a search: the source check asks
-// again without the draft, and the final answer keeps its link.
-await test('anthropic: tool round, source check, answer', async () => {
-  const { answer, sent } = await chat('anthropic', [
-    () => json({ content: [{ type: 'text', text: 'Checking.' }, { type: 'tool_use', id: 't1', name: 'no_such_tool', input: {} }], stop_reason: 'tool_use' }),
-    () => json({ content: [{ type: 'server_tool_use', id: 's1', name: 'web_search', input: { query: 'q' } }, { type: 'web_search_tool_result', tool_use_id: 's1', content: [] }, { type: 'text', text: 'Draft.' }], stop_reason: 'end_turn' }),
-    () => json({ content: [{ type: 'text', text: 'Argentina ([fifa.com](https://www.fifa.com/a)).' }], stop_reason: 'end_turn' }),
-  ]);
-  assert.match(answer, /Argentina/);
-  assert.ok(!hasTool(sent[0], (t) => String(t.type).startsWith('web_search')), 'no built-in search: Rold searches with Exa');
-  assert.ok(hasTool(sent[0], (t) => t.name === 'web_search' && t.input_schema), "Rold's search offered");
-  const third = msgs(sent[2]);
-  assert.equal(third[1].content[1].type, 'tool_use');
-  assert.equal(third[2].content[0].type, 'tool_result');
-  assert.match(third[2].content[0].content, /^\[Rold tool result/);
-  assert.deepEqual(third[3].content.map((b) => b.type), ['server_tool_use', 'web_search_tool_result'], 'draft text hidden');
-  assert.match(JSON.stringify(third[4].content), /Rold app instruction/);
-});
-
-await test('anthropic: search citations become links', async () => {
-  const { answer } = await chat('anthropic', [
-    () => json({ content: [
-      { type: 'server_tool_use', id: 's1', name: 'web_search', input: { query: 'q' } },
-      { type: 'web_search_tool_result', tool_use_id: 's1', content: [{ type: 'web_search_result', url: 'https://www.fifa.com/a', title: 'FIFA' }] },
-      { type: 'text', text: 'Argentina won', citations: [{ type: 'web_search_result_location', url: 'https://www.fifa.com/a', title: 'FIFA', cited_text: 'x' }] },
-      { type: 'text', text: '.' },
-    ], stop_reason: 'end_turn' }),
-  ]);
-  assert.match(answer, /Argentina won \(\[fifa\.com\]\(https:\/\/www\.fifa\.com\/a\)\)\./);
-});
-
-await test('anthropic: streamed reply with a tool call', async () => {
-  const { answer, drafts, sent } = await chat('anthropic', [
-    () => sse([
-      { type: 'message_start', message: { id: 'm1', role: 'assistant', content: [] } },
-      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
-      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Checking.' } },
-      { type: 'content_block_stop', index: 0 },
-      { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 't1', name: 'no_such_tool', input: {} } },
-      { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"a":' } },
-      { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '1}' } },
-      { type: 'content_block_stop', index: 1 },
-      { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
-      { type: 'message_stop' },
-    ]),
-    () => sse([
-      { type: 'message_start', message: { id: 'm2', role: 'assistant', content: [] } },
-      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
-      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Argentina ([fifa.com](https://www.fifa.com/a)).' } },
-      { type: 'content_block_stop', index: 0 },
-      { type: 'message_delta', delta: { stop_reason: 'end_turn' } },
-      { type: 'message_stop' },
-    ]),
-  ], { live: true });
-  assert.ok(sent[0].stream, 'asked for a stream');
-  assert.match(answer, /Argentina/);
-  assert.deepEqual(msgs(sent[1])[1].content[1].input, { a: 1 }, 'tool input rebuilt from the stream');
-  assert.ok(drafts.some((d) => /Argentina/.test(d)), 'answer shown while written');
-});
-
-await test('responses: tool round, source check, answer', async () => {
-  const { answer, sent } = await chat('responses', [
-    () => json({ output: [{ type: 'function_call', call_id: 'c1', name: 'no_such_tool', arguments: '{}' }] }),
-    () => json({ output: [{ type: 'web_search_call', id: 'w1', action: { type: 'search', query: 'q' } }, { type: 'message', content: [{ type: 'output_text', text: 'Draft.' }] }] }),
-    () => json({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'Argentina ([fifa.com](https://www.fifa.com/a)).' }] }] }),
-  ]);
-  assert.match(answer, /Argentina/);
-  assert.ok(!hasTool(sent[0], (t) => t.type === 'web_search'), 'no built-in search: Rold searches with Exa');
-  assert.ok(hasTool(sent[0], (t) => t.type === 'function' && t.name === 'web_search'), "Rold's search offered");
-  const third = msgs(sent[2]);
-  assert.ok(third.some((i) => i.type === 'function_call_output' && /^\[Rold tool result/.test(i.output)));
-  assert.ok(!third.some((i) => i.type === 'message'), 'draft text hidden');
-});
-
-await test('citation marker cleanup preserves line breaks', async () => {
-  const { answer } = await chat('responses', [
-    () => json({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'First row\nciteturn0search0Second row ([source](https://example.com))' }] }] }),
-  ]);
-  assert.match(answer, /First row\nSecond row/);
-});
-
-await test('responses: streamed answer', async () => {
-  const final = { output: [{ type: 'message', content: [{ type: 'output_text', text: 'Argentina ([fifa.com](https://www.fifa.com/a)).' }] }], status: 'completed' };
-  const { answer, drafts } = await chat('responses', [
-    () => sse([
-      { type: 'response.output_item.added', output_index: 0, item: { type: 'message' } },
-      { type: 'response.output_text.delta', output_index: 0, delta: 'Argentina ([fifa.com](https://www.fifa.com/a)).' },
-      { type: 'response.completed', response: final },
-    ]),
-  ], { live: true });
-  assert.match(answer, /Argentina/);
-  assert.ok(drafts.length, 'answer shown while written');
-});
-
-await test('chat: tool round and answer', async () => {
-  const { answer, sent } = await chat('chat', [
-    () => json({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: '', tool_calls: [{ id: 'k1', type: 'function', function: { name: 'no_such_tool', arguments: '{}' } }] } }] }),
-    () => json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Argentina ([fifa.com](https://www.fifa.com/a)).' } }] }),
-  ]);
-  assert.match(answer, /Argentina/);
-  const second = msgs(sent[1]);
-  assert.equal(second[2].role, 'assistant');
-  assert.equal(second[3].role, 'tool');
-  assert.match(second[3].content, /^\[Rold tool result/);
-});
-
-await test('chat: a memory answer that calls a past event "not yet played" is sent back once', async () => {
-  const year = new Date().getFullYear();
-  const { answer, sent } = await chat('chat', [
-    () => json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Todavía no se jugó.' } }] }),
-    () => json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Ganó X ([fifa.com](https://www.fifa.com/a)).' } }] }),
-  ], { userText: `quién ganó el mundial ${year}` });
-  assert.match(answer, /Ganó X/);
-  assert.match(JSON.stringify(msgs(sent[1])), /not in the future/);
-});
-
-await test('chat: streamed reply with a split tool call', async () => {
-  const chunk = (delta, finish_reason = null) => ({ choices: [{ index: 0, delta, finish_reason }] });
-  const { answer, sent, drafts } = await chat('chat', [
-    () => sse([
-      chunk({ role: 'assistant', reasoning_content: 'think' }),
-      chunk({ tool_calls: [{ index: 0, id: 'k1', type: 'function', function: { name: 'no_such', arguments: '{"a"' } }] }),
-      chunk({ tool_calls: [{ index: 0, function: { name: '_tool', arguments: ':1}' } }] }, 'tool_calls'),
-    ]),
-    () => sse([chunk({ content: 'Argentina ' }), chunk({ content: '([fifa.com](https://www.fifa.com/a)).' }, 'stop')]),
-  ], { live: true });
-  assert.match(answer, /Argentina/);
-  const call = msgs(sent[1])[2];
-  assert.equal(call.tool_calls[0].function.name, 'no_such_tool');
-  assert.equal(call.tool_calls[0].function.arguments, '{"a":1}');
-  assert.equal(call.reasoning_content, 'think', 'reasoning kept for thinking models');
-  assert.ok(drafts.some((d) => /Argentina/.test(d)));
-});
-
-await test('chat: backend that ignores the stream request', async () => {
-  const { answer } = await chat('chat', [
-    () => json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Argentina ([fifa.com](https://www.fifa.com/a)).' } }] }),
-  ], { live: true });
-  assert.match(answer, /Argentina/);
-});
-
 // ---- Coding agent CLIs (Claude Code, OpenCode, Codex through Rold's native host): a scripted
 // host replies with the bridge's messages (text, call, permission, turn_end...).
 const CLI_PROVIDER = { claude: ['claudecli', 'claude-sonnet-5-5', 'low'], opencode: ['opencodecli', 'opencode/deepseek-v4.1-flash-free', ''], codex: ['codexcli', 'gpt-6-luna', 'low'] };
-async function cliChat(host, { cli = 'claude', mode = 'default', permission = 'guard', confirm = async () => false, userText = 'quién ganó el mundial 2022', headless = true, warm = false, effort: want } = {}) {
+async function cliChat(host, { cli = 'claude', mode = 'default', permission = 'guard', confirm = async () => false, userText = 'quién ganó el mundial 2022', headless = true, warm = false, effort: want, vision, images } = {}) {
   const posted = [];
   const asked = [];
+  const drafts = [];
   const base = globalThis.chrome;
   let connects = 0;
   const connect = () => {
@@ -257,16 +81,16 @@ async function cliChat(host, { cli = 'claude', mode = 'default', permission = 'g
   try {
     const [key, model, usual] = CLI_PROVIDER[cli];
     const effort = want ?? usual;
-    const ui = { step: () => 1, updateStep() {}, source() {}, text() {}, log() {}, confirm: async (t) => { asked.push(t); return confirm(t); } };
+    const ui = { step: () => 1, updateStep() {}, source() {}, text() {}, log() {}, preview: (t) => drafts.push(t), confirm: async (t) => { asked.push(t); return confirm(t); } };
     const settings = {
       provider: key, permission, memory: { enabled: false, reads: false }, computerUse: false,
-      providers: { [key]: { connected: true, model, models: [model], efforts: { [model]: effort ? [effort] : [] }, mode } },
+      providers: { [key]: { connected: true, model, models: [model], efforts: { [model]: effort ? [effort] : [] }, mode, ...(vision === undefined ? {} : { vision: { [model]: vision } }) } },
       effortByModel: effort ? { [`${key}:${model}`]: effort } : {},
     };
     if (warm) { await warmAgent(settings); await new Promise((r) => setTimeout(r, 5)); }
-    const answer = await runAgent({ settings, history: [], userText, ui, headless, mode: 'chat' });
+    const answer = await runAgent({ settings, history: [], userText, images, ui, headless, mode: 'chat' });
     await new Promise((r) => setTimeout(r, 10));
-    return { answer, posted, asked, connects };
+    return { answer, posted, asked, connects, drafts };
   } finally {
     globalThis.chrome = base;
   }
@@ -290,7 +114,6 @@ for (const [cli, prefix] of [['claude', 'mcp__rold__'], ['opencode', 'rold_'], [
     assert.equal(start.effort, CLI_PROVIDER[cli][2]);
     assert.equal(start.files, false);
     // Every CLI searches with Rold's web_search (Exa), Claude Code too, whatever the setting.
-    assert.equal(start.nativeSearch, false);
     assert.equal(start.tools.some((t) => t.name === 'web_search'), true);
     assert.ok(start.tools.every((t) => t.inputSchema), 'tools sent as MCP tools');
     if (prefix) assert.ok(start.system.includes(`${prefix}read_url`), 'tool names with their prefix');
@@ -300,6 +123,40 @@ for (const [cli, prefix] of [['claude', 'mcp__rold__'], ['opencode', 'rold_'], [
     assert.equal(posted.at(-1).type, 'stop', 'the agent stopped when the task ended');
   });
 }
+
+await test('citation marker cleanup preserves line breaks', async () => {
+  const { answer } = await cliChat((m, emit) => { if (m.type === 'user') said('First row\nciteturn0search0Second row ([source](https://example.com))').forEach(emit); });
+  assert.match(answer, /First row\nSecond row/);
+});
+
+await test('a memory answer that calls a past event "not yet played" is sent back once', async () => {
+  let n = 0;
+  const { answer, posted } = await cliChat((m, emit) => {
+    if (m.type === 'user') said(n++ ? 'Ganó X ([fifa.com](https://www.fifa.com/a)).' : 'Todavía no se jugó.').forEach(emit);
+  }, { userText: `quién ganó el mundial ${new Date().getFullYear()}` });
+  assert.match(answer, /Ganó X/);
+  assert.match(posted.filter((m) => m.type === 'user')[1].text, /not in the future/);
+});
+
+await test('the answer shows while it is written, and a draft before a tool goes away', async () => {
+  const { drafts } = await cliChat((m, emit) => {
+    if (m.type === 'user') { emit({ type: 'text', delta: 'Checking.' }); emit({ type: 'call', id: 't1', name: 'mcp__rold__no_such_tool', args: {} }); }
+    if (m.type === 'result') said(LINKED).forEach(emit);
+  });
+  assert.equal(drafts[0], 'Checking.');
+  assert.equal(drafts[1], '');
+  assert.ok(drafts.some((d) => /Argentina/.test(d)));
+});
+
+await test("a model that can't see images is told about one instead of getting it", async () => {
+  const image = { mediaType: 'image/png', data: 'AAAA' };
+  const host = (m, emit) => { if (m.type === 'user') said(LINKED).forEach(emit); };
+  const blind = (await cliChat(host, { cli: 'opencode', vision: false, images: [image] })).posted.find((m) => m.type === 'user');
+  assert.deepEqual(blind.images, []);
+  assert.match(blind.text, /can't see images/);
+  const sees = (await cliChat(host, { cli: 'opencode', vision: true, images: [image] })).posted.find((m) => m.type === 'user');
+  assert.deepEqual(sees.images, [image]);
+});
 
 await test('claude code: default mode refuses file and terminal tools without asking', async () => {
   const { answer, posted, asked } = await cliChat((m, emit) => {
@@ -558,31 +415,30 @@ await test('slow research keeps time for one last check, which runs even when it
   const now = Date.now;
   let skew = 0;
   Date.now = () => now() + skew;
-  const sent = [];
   const searched = [];
-  const search = (id, query) => () => json({ content: [{ type: 'tool_use', id, name: 'web_search', input: { query } }], stop_reason: 'tool_use' });
+  const sent = [];
   // The check is asked for after the 120 s of work time are over.
-  const replies = [search('a', 'laptops 32GB'), search('b', 'laptops lenovo 32GB'), search('c', 'Chuwi CoreBook X i9'),
-    () => json({ content: [{ type: 'text', text: 'Chuwi ([shop](https://shop.example/a)).' }], stop_reason: 'end_turn' })];
-  globalThis.fetch = async (url, init) => {
-    if (!/opencode\.ai/.test(String(url))) { searched.push(decodeURIComponent(String(url)) + (init?.body || '')); throw new Error('offline'); }
-    skew += [30000, 30000, 100000, 5000][sent.length];
-    sent.push(JSON.parse(init.body));
-    return replies[sent.length - 1]();
-  };
-  const [model, api] = MODELS.anthropic;
-  const settings = { provider: 'opencodego', permission: 'read', memory: { enabled: false, reads: false }, computerUse: false, providers: { opencodego: { apiKey: 'test', model, models: [model], apis: { [model]: api } } } };
+  const queries = ['laptops 32GB', 'laptops lenovo 32GB', 'Chuwi CoreBook X i9'];
+  const before = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { searched.push(decodeURIComponent(String(url)) + (init?.body || '')); throw new Error('offline'); };
+  let r;
   try {
-    const answer = await runAgent({ settings, history: [], userText: 'market research: check every store for a 32GB laptop', headless: true, mode: 'chat', ui: { step: () => 1, updateStep() {}, source() {}, text() {}, confirm: async () => false, log() {} } });
-    assert.match(answer, /Chuwi/);
-  } finally { Date.now = now; }
+    r = await cliChat((m, emit) => {
+      if (m.type !== 'user' && m.type !== 'result') return;
+      skew += [30000, 30000, 100000, 5000][sent.length];
+      const query = queries[sent.length];
+      sent.push(JSON.stringify(m));
+      if (query) emit({ type: 'call', id: `t${sent.length}`, name: 'mcp__rold__web_search', args: { query } });
+      else said('Chuwi ([shop](https://shop.example/a)).').forEach(emit);
+    }, { userText: 'market research: check every store for a 32GB laptop' });
+  } finally { Date.now = now; globalThis.fetch = before; }
+  assert.match(r.answer, /Chuwi/);
   assert.equal(sent.length, 4);
-  const lastMsg = (b) => JSON.stringify(b.messages.at(-1));
-  assert.match(JSON.stringify(sent[0].system), /How to answer/);
-  assert.doesNotMatch(lastMsg(sent[1]), /one last round/);
-  assert.match(lastMsg(sent[2]), /one last round/);
+  assert.match(r.posted.find((m) => m.type === 'start').system, /How to answer/);
+  assert.doesNotMatch(sent[1], /one last round/);
+  assert.match(sent[2], /one last round/);
   assert.ok(searched.some((x) => /CoreBook/.test(x)), 'the late check was run');
-  assert.match(lastMsg(sent[3]), /Answer now[\s\S]*top 3/);
+  assert.match(sent[3], /Answer now[\s\S]*top 3/);
 });
 
 await test('the sweep searches every store it finds, keeps what fits the budget and says what it left out', async () => {
@@ -809,10 +665,12 @@ await test('the sweep searches each brand by name, knows the city, and reads 12.
 });
 
 await test('only research gets the sweep; after it, the answer', async () => {
-  const names = (b) => b.tools.map((t) => t.name);
-  const done = () => json({ content: [{ type: 'text', text: 'Hola.' }], stop_reason: 'end_turn' });
-  assert.ok(!names((await chat('anthropic', [done], { userText: 'hola' })).sent[0]).includes('survey'));
-  assert.ok(names((await chat('anthropic', [done], { userText: 'market research: check every store for a 32GB laptop' })).sent[0]).includes('survey'));
+  const tools = async (userText) => {
+    const { posted } = await cliChat((m, emit) => { if (m.type === 'user') said(LINKED).forEach(emit); }, { userText });
+    return posted.find((m) => m.type === 'start').tools.map((t) => t.name);
+  };
+  assert.ok(!(await tools('hola')).includes('survey'));
+  assert.ok((await tools('market research: check every store for a 32GB laptop')).includes('survey'));
 });
 
 await test('comparisons ask for the key figures, in the quick prompt and the full one', async () => {
@@ -825,7 +683,7 @@ await test('comparisons ask for the key figures, in the quick prompt and the ful
 });
 
 // The model lists of the CLIs come from the bridge.
-async function listed(hello, cfg) {
+async function listed(hello, cfg, key = 'claudecli') {
   const base = globalThis.chrome;
   const connectNative = () => {
     const on = [];
@@ -834,7 +692,7 @@ async function listed(hello, cfg) {
   };
   const runtime = new Proxy({}, { get: (t, k) => (k === 'connectNative' ? connectNative : k === 'lastError' ? undefined : base.runtime[k]) });
   globalThis.chrome = new Proxy({}, { get: (t, k) => (k === 'runtime' ? runtime : base[k]) });
-  try { return await listModels('claudecli', cfg); } finally { globalThis.chrome = base; }
+  try { return await listModels(key, cfg); } finally { globalThis.chrome = base; }
 }
 await test('claude code: a model Rold never heard of shows up when Claude Code lists it', async () => {
   const cfg = {};
@@ -846,6 +704,42 @@ await test('claude code: a model Rold never heard of shows up when Claude Code l
 await test('claude code: an older bridge keeps the built-in list and the models already known', async () => {
   const ids = await listed({ host: 4 }, { models: ['claude-sonnet-9'], efforts: { 'claude-sonnet-9': ['low'] } });
   assert.deepEqual(ids, [...CLAUDE_MODELS, 'claude-sonnet-9']);
+});
+
+await test('opencode: free models first, then Go, then the ones paid from the balance', async () => {
+  const cfg = {};
+  const ids = await listed({ host: 7, models: ['opencode/gpt-6-luna', 'opencode/big-pickle', 'opencode-go/glm-5.3', 'other/x'],
+    free: ['opencode/big-pickle'], efforts: { 'opencode-go/glm-5.3': ['low', 'bogus'] }, vision: { 'opencode-go/glm-5.3': true, 'opencode/big-pickle': false } }, cfg, 'opencodecli');
+  assert.deepEqual(ids, ['opencode/big-pickle', 'opencode-go/glm-5.3', 'opencode/gpt-6-luna']);
+  assert.deepEqual(cfg.efforts['opencode-go/glm-5.3'], ['low']);
+  assert.equal(cfg.vision['opencode/big-pickle'], false);
+  assert.equal(modelName('opencode-go/glm-5.3'), 'GLM-5.3 (Go)');
+});
+await test('opencode: an older bridge says nothing of what is free, so the names do', async () => {
+  const ids = await listed({ host: 6, models: ['opencode/gpt-6-luna', 'opencode/iceman-free'] }, {}, 'opencodecli');
+  assert.deepEqual(ids, ['opencode/iceman-free', 'opencode/gpt-6-luna']);
+});
+
+await test("the accounts Rold had before move to their CLI, and their keys are deleted", async () => {
+  const { getSettings } = await import(pathToFileURL(path.join(tmp, 'storage.js')).href);
+  const base = globalThis.chrome;
+  const move = async (settings) => {
+    let stored = { settings };
+    globalThis.chrome = { storage: { local: { get: async () => structuredClone(stored), set: async (x) => { stored = { ...stored, ...structuredClone(x) }; } } } };
+    try { return { s: await getSettings(), stored }; } finally { globalThis.chrome = base; }
+  };
+  const go = await move({ provider: 'opencodego', providers: { opencodego: { apiKey: 'sk-secret', model: 'glm-5.3' } }, effortByModel: { 'opencodego:glm-5.3': 'high' } });
+  assert.equal(go.s.provider, 'opencodecli');
+  assert.equal(go.s.providers.opencodecli.model, 'opencode-go/glm-5.3');
+  assert.equal(go.s.effortByModel['opencodecli:opencode-go/glm-5.3'], 'high');
+  assert.ok(!JSON.stringify(go.stored).includes('sk-secret'), 'the key is gone from storage');
+  const gpt = await move({ provider: 'chatgpt', providers: { chatgpt: { oauth: { access: 'tok-secret' }, model: 'gpt-6-luna' }, codexcli: { connected: true, model: 'gpt-5.6-luna' } } });
+  assert.equal(gpt.s.provider, 'codexcli');
+  assert.equal(gpt.s.providers.codexcli.model, 'gpt-5.6-luna', "a model already chosen in the CLI stays");
+  assert.ok(!JSON.stringify(gpt.stored).includes('tok-secret'));
+  const claude = await move({ provider: 'claudecli', providers: { claudecli: { connected: true, model: 'claude-sonnet-5-6' }, opencodego: { apiKey: 'sk-secret' } } });
+  assert.equal(claude.s.provider, 'claudecli');
+  assert.ok(!JSON.stringify(claude.stored).includes('sk-secret'));
 });
 
 await test('a bridge too old for Rold, or whose CLI fails, still says which bridge it is', async () => {
@@ -876,6 +770,12 @@ await test('working on a site the user named gets more time, once; other sites d
     await execTool([open], 'open_tab', { url }, ctx, ui);
     assert.equal(ctx.deadline, now + 47000);
   }
+});
+await test('an escaped asterisk is shown as one, and code and folders keep their backslashes', async () => {
+  const { inline } = await import(pathToFileURL(path.join(tmp, 'markdown.js')).href);
+  assert.equal(inline('\\*Measured on **x**'), '*Measured on <strong>x</strong>');
+  assert.equal(inline('`a\\*b`'), '<code>a\\*b</code>');
+  assert.equal(inline('C:\\Users\\me'), 'C:\\Users\\me');
 });
 await test('wait never sleeps through the time left to answer', async () => {
   const { TOOLS } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);

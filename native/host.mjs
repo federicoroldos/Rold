@@ -20,7 +20,7 @@ import { findCli } from './find.mjs';
 
 // Raise this with every change to the bridge, and set BRIDGE in js/agent.js to match: that is what
 // makes a release carry a new bridge and Rold offer it to people with an older one.
-const HOST_VERSION = 6; // 6: updates itself when Rold's Update button is pressed. 5: lists Claude Code's models. 4: Codex can be started ahead (warm). 3: Codex runs Rold's tools that are not read-only
+const HOST_VERSION = 7; // 7: Firefox, and OpenCode's models by what the account can use. 6: updates itself when Rold's Update button is pressed. 5: lists Claude Code's models. 4: Codex can be started ahead (warm). 3: Codex runs Rold's tools that are not read-only
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const config = (() => { try { return JSON.parse(fs.readFileSync(path.join(HERE, 'config.json'), 'utf8')); } catch { return {}; } })();
 const MAX_OUT = 900000; // the browser takes messages up to 1 MB from a host
@@ -181,10 +181,11 @@ async function hello(cli) {
   }
   let models = null;
   let efforts = null;
-  if (cli === 'opencode') ({ models, efforts } = await openCodeModels());
+  let more = null;
+  if (cli === 'opencode') ({ models, efforts, ...more } = await openCodeModels());
   if (cli === 'codex') models = await codexModels().catch(() => null);
   if (cli === 'claude') models = await claudeModels().catch(() => null);
-  send({ type: 'hello', host: HOST_VERSION, cli, version, ...(models ? { models } : {}), ...(efforts ? { efforts } : {}) });
+  send({ type: 'hello', host: HOST_VERSION, cli, version, ...(models ? { models } : {}), ...(efforts ? { efforts } : {}), ...more });
 }
 
 // The models Claude Code offers on this account, newest of each kind first, then earlier versions.
@@ -221,24 +222,77 @@ function claudeModels() {
   });
 }
 
-// OpenCode's models and each one's effort levels (its "variants"). The verbose list prints each
-// model's id on a line of its own, then its details as JSON.
+// What the signed-in OpenCode account can use: { go, balance }, each true, false, or null when it
+// couldn't be told (then nothing is hidden). OpenCode itself lists every model of an account that
+// is signed in, paid for or not. Its key is read here, sent only to OpenCode, and never to Rold.
+const OPENCODE_API = 'https://opencode.ai/inference';
+function openCodeKeys() {
+  const dir = process.env.XDG_DATA_HOME ? path.join(process.env.XDG_DATA_HOME, 'opencode') : path.join(os.homedir(), '.local', 'share', 'opencode');
+  let auth = {};
+  try { auth = JSON.parse(fs.readFileSync(path.join(dir, 'auth.json'), 'utf8')); } catch {}
+  const key = (id) => (auth[id]?.type === 'api' && auth[id].key) || process.env.OPENCODE_API_KEY || '';
+  return { zen: key('opencode'), go: key('opencode-go') };
+}
+async function openCodeAccess() {
+  const keys = openCodeKeys();
+  const ask = async (key, url, body) => {
+    if (!key) return null;
+    try {
+      const res = await fetch(OPENCODE_API + url, {
+        method: body ? 'POST' : 'GET', signal: AbortSignal.timeout(10000),
+        headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      return { status: res.status, data: await res.json().catch(() => null) };
+    } catch { return null; }
+  };
+  const [usage, paid, list] = await Promise.all([
+    ask(keys.go, '/go/v1/usage'), // 403 without a Go subscription
+    // OpenCode has no way to ask for the balance, but checks it before anything else: 402 when it is
+    // empty. The request is one no model accepts (an unknown role), so it is never run or charged.
+    ask(keys.zen, '/v1/messages', { model: 'claude-haiku-5-5', max_tokens: 1, messages: [{ role: 'nobody', content: '.' }] }),
+    ask(keys.zen, '/v1/models'), // what the account's workspace allows
+  ]);
+  const ids = list?.status === 200 && Array.isArray(list.data?.data) ? list.data.data.map((m) => m.id) : [];
+  return {
+    go: usage?.status === 200 ? true : usage?.status === 403 && usage.data?.error?.type === 'EntitlementError' ? false : null,
+    balance: paid?.status === 402 ? false : paid?.status === 400 ? true : null,
+    allowed: ids.length ? new Set(ids) : null,
+  };
+}
+
+// OpenCode's models that the account can use now: the free ones, OpenCode Go's with a
+// subscription, and the rest with balance. With each one's effort levels (its "variants") and
+// whether it sees images. The verbose list prints each model's id on a line of its own, then its
+// details as JSON.
 async function openCodeModels() {
   const isId = (s) => /^[\w.-]+\/\S+$/.test(s);
-  const out = await output('opencode', ['models', '--verbose'], 60000);
+  const [out, access] = await Promise.all([
+    output('opencode', ['models', '--verbose', '--refresh'], 60000).then((o) => o || output('opencode', ['models', '--verbose'], 60000)),
+    openCodeAccess(),
+  ]);
   const lines = (out || '').split(/\r?\n/);
   const models = [];
   const efforts = {};
+  const vision = {};
+  const free = [];
   for (let i = 0; i < lines.length; i++) {
     const id = lines[i].trim();
     if (!isId(id) || lines[i + 1]?.trim() !== '{') continue;
-    models.push(id);
     let end = i + 1;
     while (end < lines.length && lines[end].trimEnd() !== '}') end++;
-    try { efforts[id] = Object.keys(JSON.parse(lines.slice(i + 1, end + 1).join('\n')).variants || {}); } catch {}
+    let m = {};
+    try { m = JSON.parse(lines.slice(i + 1, end + 1).join('\n')); } catch {}
     i = end;
+    const isGo = id.startsWith('opencode-go/');
+    const isFree = !isGo && m.cost?.input === 0 && m.cost?.output === 0;
+    if (isGo ? access.go === false : id.startsWith('opencode/') && !isFree && access.balance === false) continue;
+    if (id.startsWith('opencode/') && access.allowed && !access.allowed.has(id.slice(9))) continue;
+    models.push(id);
+    if (isFree) free.push(id);
+    efforts[id] = Object.keys(m.variants || {});
+    if (m.capabilities?.input) vision[id] = !!m.capabilities.input.image;
   }
-  if (models.length) return { models, efforts };
+  if (models.length) return { models, efforts, vision, free, access: { go: access.go, balance: access.balance } };
   const plain = await output('opencode', ['models'], 60000);
   return { models: (plain || '').split(/\r?\n/).map((s) => s.trim()).filter(isId), efforts: null };
 }

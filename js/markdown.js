@@ -35,6 +35,7 @@ export function inline(src) {
     const h = safeUrl(u);
     return h ? pre + put(link(h, esc(u.replace(/^https?:\/\/(www\.)?/, '')))) : m;
   });
+  s = s.replace(/\\([*_~`])/g, (m, c) => put(c)); // "\*" is a plain asterisk
   return basic(s).replace(/\u0000(\d+)\u0000/g, (m, i) => toks[+i]);
 }
 

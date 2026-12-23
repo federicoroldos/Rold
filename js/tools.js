@@ -3360,7 +3360,6 @@ export const TOOLS = [
     name: 'web_search',
     parallel: true,
     kind: 'search',
-    clientSearch: true, // replaced by the provider's native search when available
     description:
       "Search the web. Returns titles, URLs and, for most results, text from the page itself (specs, listed prices, stock, dates), so a survey of many stores or sources often needs no page opened. The search engine doesn't know where the user is: for anything local (stores, prices, places, rates, news) put the country or city in the query. site:example.com limits a search to one site, also one that blocks reading its pages. Batch independent searches for broad questions, and read a page when the results didn't settle it or its figure changes by the hour.",
     parameters: obj({ query: str('The search query.'), max_results: int('Number of results, 1-15 (default 8).') }, ['query']),
@@ -5277,9 +5276,8 @@ export const TOOLS = [
   },
 ];
 
-export function selectTools({ nativeSearch, permission, memory, history, headless, computer, vision = computer, sub = false, extras = {}, reads = true }) {
+export function selectTools({ permission, memory, history, headless, computer, vision = computer, sub = false, extras = {}, reads = true }) {
   return TOOLS.filter((t) =>
-    !(t.clientSearch && nativeSearch) &&
     !(t.available && !t.available()) &&
     !(t.noSub && sub) &&
     !(t.needsComputer && !computer) &&

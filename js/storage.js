@@ -1,53 +1,43 @@
 // Settings + chat persistence (chrome.storage.local — never synced).
 
+// Rold runs on the coding agent CLIs on this computer, each with its own sign-in and plan. It
+// reaches them through its bridge (native/host.mjs) and holds no keys or accounts of its own.
 export const PROVIDERS = {
-  opencodecli: {
-    label: 'OpenCode CLI',
-    plan: 'free API key',
-    vendor: 'OpenCode',
-    cli: 'opencode', // the opencode command on this computer, through Rold's native host
-    color: '#8b8b8b',
-  },
-  opencodego: {
-    label: 'OpenCode Go',
-    plan: 'subscription',
-    vendor: 'OpenCode Go',
-    keyHint: 'Go API key',
-    color: '#e8b04b',
-  },
-  chatgpt: {
-    label: 'ChatGPT',
-    plan: 'subscription',
-    vendor: 'OpenAI',
-    oauth: true, // signs in with a ChatGPT account instead of an API key
-    color: '#10a37f',
-  },
-  codexcli: {
-    label: 'Codex',
-    plan: 'subscription',
-    vendor: 'OpenAI',
-    cli: 'codex', // the codex command on this computer, through Rold's native host
-    color: '#10a37f',
-  },
-  claudecli: {
-    label: 'Claude Code',
-    plan: 'subscription',
-    vendor: 'Anthropic',
-    cli: 'claude', // the claude command on this computer, through Rold's native host
-    color: '#d97757',
-  },
+  opencodecli: { label: 'OpenCode CLI', plan: 'free models, balance or OpenCode Go', cli: 'opencode' },
+  codexcli: { label: 'Codex', plan: 'subscription', cli: 'codex' },
+  claudecli: { label: 'Claude Code', plan: 'subscription', cli: 'claude' },
 };
 
-// OpenCode Zen with a key in Rold (before 1.0.2) still works for chats that use it, but is no
-// longer offered: OpenCode CLI replaces it.
-const RETIRED = { opencode: 'opencodecli' };
+// Accounts connected in Rold itself, before 1.4.0: the CLI that replaces each one, and the name
+// its models have there.
+const RETIRED = {
+  opencode: { to: 'opencodecli', model: (m) => `opencode/${m}` },
+  opencodego: { to: 'opencodecli', model: (m) => `opencode-go/${m}` },
+  chatgpt: { to: 'codexcli', model: (m) => m },
+};
+// Moves the choices made with those accounts to their CLI, and deletes their keys and sign-ins.
+function retireAccounts(s) {
+  let changed = false;
+  for (const [key, { to, model }] of Object.entries(RETIRED)) {
+    const old = s.providers[key];
+    const next = s.providers[to];
+    if (s.provider === key) {
+      s.provider = to;
+      if (old?.model && !next.model) {
+        next.model = model(old.model);
+        const effort = s.effortByModel[`${key}:${old.model}`];
+        if (effort) s.effortByModel[`${to}:${next.model}`] = effort;
+      }
+      changed = true;
+    }
+    if (old) { delete s.providers[key]; changed = true; }
+  }
+  return changed;
+}
 
 const DEFAULTS = {
   provider: 'opencodecli',
   providers: {
-    opencode: { apiKey: '', model: '', models: [], apis: {} },
-    opencodego: { apiKey: '', model: '', models: [], apis: {} },
-    chatgpt: { oauth: null, model: '', models: [] },
     // mode: 'default' (browser only) | 'files' (adds Claude Code's files and terminal tools)
     claudecli: { connected: false, model: '', models: [], mode: 'default', folder: '' },
     opencodecli: { connected: false, model: '', models: [], mode: 'default', folder: '' },
@@ -88,7 +78,7 @@ export async function getSettings() {
     delete s.providers[key]; // removed providers
     cleaned = true;
   }
-  if (RETIRED[s.provider]) s.provider = RETIRED[s.provider];
+  if (retireAccounts(s)) cleaned = true;
   if (!PROVIDERS[s.provider]) s.provider = 'opencodecli';
   if (cleaned) {
     try { await chrome.storage.local.set({ settings: s }); } catch {}
@@ -101,22 +91,11 @@ export async function getSettings() {
 }
 
 export async function saveSettings(settings) {
-  // A sign-in may have been refreshed by another page (a routine, another tab) since this
-  // copy was loaded. Refresh tokens are single use, so never write an older login over a newer one.
-  try {
-    const { settings: stored } = await chrome.storage.local.get('settings');
-    for (const [key, p] of Object.entries(PROVIDERS)) {
-      if (!p.oauth) continue;
-      const mine = settings.providers?.[key]?.oauth;
-      const theirs = stored?.providers?.[key]?.oauth;
-      if (mine && theirs && (theirs.expires || 0) > (mine.expires || 0)) settings.providers[key].oauth = theirs;
-    }
-  } catch {}
   await chrome.storage.local.set({ settings });
 }
 
 export function hasCredentials(cfg) {
-  return !!(cfg?.apiKey || cfg?.oauth?.access || cfg?.connected);
+  return !!cfg?.connected;
 }
 
 export function isConfigured(settings, key = settings.provider) {

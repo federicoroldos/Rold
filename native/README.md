@@ -8,18 +8,18 @@ Lets [Rold](https://github.com/federicoroldos/Rold), the AI browsing agent exten
 2. Run the command Rold shows in Settings, in the CLI's tab, in a terminal. It looks like this, with your Rold's version and id:
 
    ```
-   npx -y https://github.com/federicoroldos/Rold/releases/download/v1.0.5/rold-bridge.tgz mdfkhjpaghpedjknjoeamnfiojokpmee
+   npx -y https://github.com/federicoroldos/Rold/releases/download/v1.4.0/rold-bridge.tgz mdfkhjpaghpedjknjoeamnfiojokpmee
    ```
 
 3. That's it: with Settings open, Rold notices the bridge within a few seconds and each installed CLI connects on its own.
 
-It finds every CLI you have and works with Edge, Chrome, Brave, Chromium, Vivaldi and Opera (not Firefox yet). A CLI you install later is found when you press Connect in its tab. No admin rights needed.
+It finds every CLI you have and works with Edge, Chrome, Brave, Chromium, Vivaldi, Opera and Firefox (run the command shown in that browser's Rold: each has its own id). A CLI you install later is found when you press Connect in its tab. No admin rights needed.
 
 The same command with `--uninstall` in place of the id removes the bridge.
 
 ## Your account and its terms
 
-Each CLI uses its own sign-in, which the bridge never reads or stores. Using a subscription plan (Claude Pro or Max, ChatGPT) from another app like Rold may not be allowed by that provider's terms: Anthropic's [Claude Code legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance), for one, says third-party products may not route requests through Claude plan credentials. Signing the CLI in with an API key avoids that. See Rold's [Terms of Use](https://github.com/federicoroldos/Rold/blob/main/TERMS.md). Rold isn't affiliated with Anthropic, OpenAI or OpenCode.
+Each CLI uses its own sign-in, and the bridge never stores it or gives it to Rold. It reads only the key OpenCode CLI saved, to ask OpenCode which models your account can use (free, balance or OpenCode Go), and sends it nowhere else. Using a subscription plan (Claude Pro or Max, ChatGPT) from another app like Rold may not be allowed by that provider's terms: Anthropic's [Claude Code legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance), for one, says third-party products may not route requests through Claude plan credentials. Signing the CLI in with an API key avoids that. See Rold's [Terms of Use](https://github.com/federicoroldos/Rold/blob/main/TERMS.md). Rold isn't affiliated with Anthropic, OpenAI or OpenCode.
 
 ## How it works
 

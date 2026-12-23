@@ -1,37 +1,24 @@
 // Real chats with the user's own Rold setup (provider, sign-in, model, effort), copied from their
 // browser profile into a test profile that loads this folder's Rold. Nothing is sent to the user's
-// running browser. The copied sign-in isn't refreshed here (OpenAI rotates refresh tokens, which
-// would sign the real browser out): if the access token is near expiry the run stops.
+// running browser.
 //
 //   SRC="%LOCALAPPDATA%/Microsoft/Edge/User Data/Default/Local Extension Settings/<id>" \
 //   PROFILE=<test profile dir> node e2e/live.mjs "question" ["question 2" ...]
 // Env: BROWSER (msedge.exe), EFFORT (high), PROVIDER and MODEL (keep the user's), OUT (json file),
-// HEADFUL=1, TZ_EMU, TIMING=1, READ_ONLY=1, NATIVE_SEARCH=0 or 1 (the provider's built-in web search off or on).
+// HEADFUL=1, TZ_EMU, TIMING=1, READ_ONLY=1.
 // PROVIDER=claudecli, opencodecli or codexcli uses that coding agent CLI on this computer (run
 // node native/install.mjs <id> with the id this prints first). CLAUDE_MODE=files turns on
 // files and terminal in CLAUDE_FOLDER, and AUTO_APPROVE=1 approves what Rold asks (only for test
 // folders).
-// PROVIDER picks another provider the user has set up in their own Rold (opencodego, chatgpt); its
-// key comes with the copied settings and is never printed.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const puppeteer = (await import('puppeteer-core')).default;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '../..');
-// The coding agent CLIs need the native messaging permission, which Rold asks for on a click (optional).
-// Tests can't click the browser's prompt, so they load a copy that has it granted up front.
-const CLI_MODELS = { claudecli: 'claude-sonnet-5-5', opencodecli: 'opencode/deepseek-v4.1-flash-free', codexcli: '' };
+const CLI_MODELS = { claudecli: 'claude-sonnet-5-6', opencodecli: 'opencode/deepseek-v4.1-flash-free', codexcli: '' };
 const CLAUDE = process.env.PROVIDER in CLI_MODELS;
-let EXT = REPO;
-if (CLAUDE) {
-  EXT = `${process.env.PROFILE}-ext`;
-  fs.rmSync(EXT, { recursive: true, force: true });
-  fs.cpSync(REPO, EXT, { recursive: true, filter: (src) => !/^(?:tests|\.git|dist)(?:[\\/]|$)/.test(path.relative(REPO, src)) });
-  const m = JSON.parse(fs.readFileSync(path.join(EXT, 'manifest.json'), 'utf8'));
-  m.permissions.push('nativeMessaging');
-  fs.writeFileSync(path.join(EXT, 'manifest.json'), JSON.stringify(m, null, 2));
-}
+const EXT = REPO;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const exe = process.env.BROWSER || [process.env['PROGRAMFILES(X86)'], process.env.PROGRAMFILES].map((p) => `${p}/Microsoft/Edge/Application/msedge.exe`).find((p) => fs.existsSync(p));
 const PROFILE = process.env.PROFILE;
@@ -69,7 +56,7 @@ console.log('extension id', id);
 const results = [];
 let previousPermission;
 try {
-  const info = await run(async (effort, model, readOnly, provider, claude, nativeSearch) => {
+  const info = await run(async (effort, model, readOnly, provider, claude) => {
     const { settings: s } = await chrome.storage.local.get('settings');
     if (claude.cli) {
       const m = model || claude.model;
@@ -83,23 +70,18 @@ try {
       s.provider = provider;
     }
     const p = s.providers?.[s.provider] || {};
-    if (!p.oauth && !p.apiKey && !p.connected) throw new Error(`${s.provider} has no API key in the copied settings: add it in your own Rold first.`);
+    if (!p.connected) throw new Error(`${s.provider} isn't connected in the copied settings: connect it in your own Rold first.`);
     if (model) p.model = model;
-    // This copy never refreshes the sign-in: OpenAI rotates refresh tokens, so a refresh here would
-    // sign the user's real browser out. Without it, an expired token just fails the run.
-    if (p.oauth) p.oauth.refresh = '';
-    if (nativeSearch) s.nativeSearch = nativeSearch === '1';
     const previousPermission = s.permission;
     if (readOnly) s.permission = 'read';
     s.effortByModel = { ...(s.effortByModel || {}), [`${s.provider}:${p.model}`]: effort };
-    await chrome.storage.local.set({ settings: s });
-    return { provider: s.provider, model: p.model, effort, nativeSearch: s.nativeSearch, hoursLeft: p.oauth?.expires ? Math.round((p.oauth.expires - Date.now()) / 36e5) : null, permission: s.permission, previousPermission };
-  }, EFFORT, process.env.MODEL || '', !!process.env.READ_ONLY, process.env.PROVIDER || '', { cli: CLAUDE, model: CLI_MODELS[process.env.PROVIDER] || '', mode: process.env.CLAUDE_MODE || 'default', folder: process.env.CLAUDE_FOLDER || '', effortSet: !!process.env.EFFORT }, process.env.NATIVE_SEARCH || '');
+    await chrome.storage.local.set({ settings: s, newsSeen: chrome.runtime.getManifest().version });
+    return { provider: s.provider, model: p.model, effort, permission: s.permission, previousPermission };
+  }, EFFORT, process.env.MODEL || '', !!process.env.READ_ONLY, process.env.PROVIDER || '', { cli: CLAUDE, model: CLI_MODELS[process.env.PROVIDER] || '', mode: process.env.CLAUDE_MODE || 'default', folder: process.env.CLAUDE_FOLDER || '', effortSet: !!process.env.EFFORT });
   ({ previousPermission } = info);
   // EXA_KEY: an Exa key for this copy only, so a run does not hit the keyless limit.
   if (process.env.EXA_KEY) await run(async (key) => { const { settings } = await chrome.storage.local.get('settings'); await chrome.storage.local.set({ settings: { ...settings, exaKey: key } }); }, process.env.EXA_KEY);
   console.log('setup', JSON.stringify(info));
-  if (info.hoursLeft != null && info.hoursLeft < 1) throw new Error('The copied ChatGPT sign-in is about to expire; not refreshing it here.');
   for (const q of process.argv.slice(2)) {
     const chat = await browser.newPage();
     const timeline = [];
@@ -146,7 +128,7 @@ try {
     results.push(r);
     console.log(`\n===== ${seconds}s Q: ${q}\n${r.tools.join('\n')}\n---\n${r.answer}`);
     if (process.env.TIMING) console.log('timeline', JSON.stringify(timeline));
-    if (/sign.in.+expir|sign in to ChatGPT again|^401:/.test(msg?.error || '')) break;
+    if (/sign.in.+expir|^401:/.test(msg?.error || '')) break;
     await chat.close().catch(() => {});
   }
 } finally {
