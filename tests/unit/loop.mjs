@@ -19,7 +19,7 @@ const deep = () => new Proxy(function () {}, {
   apply: () => deep(),
 });
 globalThis.chrome = deep();
-const { runAgent, OFFER_FIGURE, RESEARCH, NO_OPEN, productPage, wantsPresearch, execTool, searchKey, modelCodes, buildHistory, warmAgent, listModels, CLAUDE_MODELS } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
+const { runAgent, OFFER_FIGURE, RESEARCH, NO_OPEN, productPage, wantsPresearch, execTool, searchKey, modelCodes, buildHistory, warmAgent, listModels, CLAUDE_MODELS, namesSite } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
 
 const MODELS = {
   anthropic: ['claude-sonnet-5-5', 'messages'],
@@ -846,6 +846,37 @@ await test('claude code: a model Rold never heard of shows up when Claude Code l
 await test('claude code: an older bridge keeps the built-in list and the models already known', async () => {
   const ids = await listed({ host: 4 }, { models: ['claude-sonnet-9'], efforts: { 'claude-sonnet-9': ['low'] } });
   assert.deepEqual(ids, [...CLAUDE_MODELS, 'claude-sonnet-9']);
+});
+
+await test('a site the user named is recognized by its address', async () => {
+  const sky = 'https://www.espanol.skyscanner.com/transporte/vuelos/mvd/icn/';
+  assert.ok(namesSite('busca en skyscanner el mejor combo de dias', sky));
+  assert.ok(namesSite('buscá en Mercado Libre', 'https://listado.mercadolibre.com.uy/x'));
+  assert.ok(!namesSite('vuelos baratos de mvd a icn', sky));
+  assert.ok(!namesSite('a www com site', 'https://www.example.com/'));
+  assert.ok(!namesSite('skyscanner', undefined));
+});
+await test('working on a site the user named gets more time, once; other sites do not', async () => {
+  const ui = { step: () => 1, updateStep() {}, source() {} };
+  const open = { name: 'open_tab', kind: 'tab', label: () => 'Open', run: async ({ url }) => ({ content: 'page', url }) };
+  const now = Date.now();
+  const make = (extra = {}) => ({ gate: async () => {}, skillsSeen: new Set(), startedAt: now, deadline: now + 47000, asked: 'busca en skyscanner', question: true, ...extra });
+  const named = make();
+  await execTool([open], 'open_tab', { url: 'https://www.skyscanner.com/a' }, named, ui);
+  assert.equal(named.deadline, now + 120000);
+  await execTool([open], 'open_tab', { url: 'https://www.skyscanner.com/b' }, named, ui);
+  assert.equal(named.deadline, now + 120000);
+  for (const [ctx, url] of [[make(), 'https://www.kayak.com/a'], [make({ quick: true }), 'https://www.skyscanner.com/a']]) {
+    await execTool([open], 'open_tab', { url }, ctx, ui);
+    assert.equal(ctx.deadline, now + 47000);
+  }
+});
+await test('wait never sleeps through the time left to answer', async () => {
+  const { TOOLS } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);
+  const wait = TOOLS.find((t) => t.name === 'wait');
+  const started = Date.now();
+  await wait.run({ seconds: 20 }, { deadline: Date.now() + 14000 });
+  assert.ok(Date.now() - started < 3500);
 });
 
 fs.rmSync(tmp, { recursive: true, force: true });

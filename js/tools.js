@@ -1169,6 +1169,23 @@ async function searchPageText(tabId, ctx) {
   return { content: '\n\nPage text after search (' + page.url + '):\n' + page.text.slice(0, 16000), sources: [{ title: page.title || host(page.url), url: page.url }] };
 }
 
+// What opening or navigating a tab returns: the page itself, so the model never has to spend another
+// turn (or a blind wait) to see what loaded.
+async function loadedPage(tabId, ctx, did) {
+  const t = await chrome.tabs.get(tabId);
+  try {
+    const page = await TOOLS.find((tool) => tool.name === 'read_tab').run({ tab_id: t.id }, ctx);
+    // Surface the one-call form tool before the model starts clicking individual controls.
+    const view = await pageView(t.id, { selector: '', text: false, limit: 300 }).catch(() => null);
+    const fields = (view?.text?.match(/^\s*\[[^\]]+\] (?:textbox|combobox|searchbox|spinbutton|radio|checkbox|select|input)\b|\((?:collapsed|expanded)\)/gm) || []).length;
+    const tip = fields >= 4 ? '\n[This page has a form: fill_form fills all its fields by name and submits a search in one call.]' : '';
+    return { ...page, content: `${did} id=${t.id}.${tip}\n${page.content}`, url: t.url };
+  } catch (e) {
+    if (e.name === 'AbortError') throw e;
+    return { content: `${did} id=${t.id}: ${t.title} (${t.url})`, url: t.url };
+  }
+}
+
 // What waitForText looks at in the page. Self-contained: injected with chrome.scripting.
 function pageProgress(store) {
   if (document.readyState === 'loading') return { n: -1 };
@@ -1202,10 +1219,10 @@ const learnedTabFirst = new Set();
 const hostOf = (u) => { try { return new URL(u).hostname.toLowerCase().replace(/^www\./, ''); } catch { return ''; } };
 const wantsTab = (u) => { const h = hostOf(u); return !!h && (TAB_FIRST.test(h) || learnedTabFirst.has(h)); };
 const learnWantsTab = (u) => { const h = hostOf(u); if (h) learnedTabFirst.add(h); };
-const WALL = /\/(gz\/)?(account-verification|captcha|challenge|security-check|robot-check|validate-captcha)|\/cdn-cgi\/challenge|\/sorry\/index/i;
+const WALL = /\/(gz\/)?(account-verification|captcha(?:-v\d+)?|challenge|security-check|robot-check|validate-captcha)|\/cdn-cgi\/challenge|\/sorry\/index/i;
 // A security check a tab landed on instead of the page (Mercado Libre's /captcha/wall, its
 // /gz/account-verification, Cloudflare, Google's /sorry).
-const WALL_PAGE = /\/(gz\/)?(account-verification|captcha|challenge|security-check|robot-check|validate-captcha)(\/|$)|\/cdn-cgi\/challenge|\/sorry\/index/i;
+const WALL_PAGE = /\/(gz\/)?(account-verification|captcha(?:-v\d+)?|challenge|security-check|robot-check|validate-captcha)(\/|$)|\/cdn-cgi\/challenge|\/sorry\/index/i;
 const wallUrl = (u) => { try { return WALL_PAGE.test(new URL(u).pathname); } catch { return false; } };
 function botWall(asked, res) {
   if ([401, 403, 429].includes(res.status) || (res.status === 503 && /cloudflare/i.test(res.headers.get('server') || ''))) return true;
@@ -3961,26 +3978,14 @@ export const TOOLS = [
       if (active || keep) keepTab(ctx, tab);
       await waitForText(tab.id, ctx);
       if (wantsTab(url)) await passStopPage(tab.id, ctx); // only stores known for a stop page: other short pages may be apps to act on
-      const t = await chrome.tabs.get(tab.id);
-      try {
-        const page = await TOOLS.find((tool) => tool.name === 'read_tab').run({ tab_id: t.id }, ctx);
-        // Surface the one-call form tool before the model starts clicking individual controls.
-        const view = await pageView(t.id, { selector: '', text: false, limit: 300 }).catch(() => null);
-        const fields = (view?.text?.match(/^\s*\[[^\]]+\] (?:textbox|combobox|searchbox|spinbutton|radio|checkbox|select|input)\b|\((?:collapsed|expanded)\)/gm) || []).length;
-        const tip = fields >= 4 ? '\n[This page has a form: fill_form fills all its fields by name and submits a search in one call.]' : '';
-        return { ...page, content: `Opened tab id=${t.id}.${tip}
-${page.content}`, url: t.url };
-      } catch (e) {
-        if (e.name === 'AbortError') throw e;
-        return { content: `Opened tab id=${t.id}: ${t.title} (${t.url})`, url: t.url };
-      }
+      return loadedPage(tab.id, ctx, 'Opened tab');
     },
   },
   {
     name: 'navigate_tab',
     kind: 'tab',
     browserControl: true,
-    description: 'Navigate an existing tab to a URL, or go back/forward. Defaults to the current tab.',
+    description: 'Navigate an existing tab to a URL, or go back/forward, and wait for it to load. Returns the page text. Defaults to the current tab.',
     parameters: obj({ tab_id: TAB_ID, url: str('URL, or "back" / "forward".') }, ['url']),
     label: (a) => (a.url === 'back' || a.url === 'forward' ? `Going ${a.url}` : `Navigating to ${host(a.url)}`),
     async run({ tab_id, url }, ctx) {
@@ -3993,8 +3998,7 @@ ${page.content}`, url: t.url };
       // "complete" comes before an app (YouTube, a store) has drawn its results: wait for the text,
       // as open_tab does, so the next read doesn't see an empty shell.
       await waitForText(tab.id, ctx);
-      const t = await chrome.tabs.get(tab.id);
-      return { content: `Tab id=${t.id} is now at: ${t.title} (${t.url})`, url: t.url };
+      return loadedPage(tab.id, ctx, 'Navigated tab');
     },
   },
   {
@@ -4481,13 +4485,31 @@ ${page.content}`, url: t.url };
     name: 'wait',
     kind: 'wait',
     browserControl: true,
-    description: 'Wait a few seconds for a page to finish loading or updating.',
-    parameters: obj({ seconds: int('1-30 (default 3).') }),
+    description: 'Wait for a page that a read showed still loading or updating. With tab_id it ends as soon as the page has changed and settled, and returns the page text. Opening, navigating, clicking and reading already wait for the page: do not call this after them just in case.',
+    parameters: obj({ seconds: int('The longest to wait, 1-30 (default 3).'), tab_id: int('The tab you are waiting for (recommended).') }),
     label: (a) => `Waiting ${Math.max(1, Math.min(30, a.seconds || 3))}s`,
-    async run({ seconds }, ctx) {
-      const s = Math.max(1, Math.min(30, seconds || 3));
-      for (let i = 0; i < s * 4 && !ctx.signal?.aborted; i++) await sleep(250);
-      return { content: `Waited ${s} seconds.` };
+    async run({ seconds, tab_id }, ctx) {
+      const started = Date.now();
+      // Never sleep through the time left to read the page and use it.
+      const left = ctx.deadline ? Math.max(1000, ctx.deadline - started - 12000) : Infinity;
+      const until = started + Math.min(left, Math.max(1, Math.min(30, seconds || 3)) * 1000);
+      const id = Number(tab_id) || 0;
+      const size = () => withTimeout(inject(id, () => (document.body?.innerText || '').length), 2000, 'probe').catch(() => -1);
+      const first = id ? await size() : -1;
+      let last = first;
+      let steady = 0;
+      while (Date.now() < until && !ctx.signal?.aborted) {
+        await sleep(Math.min(500, Math.max(1, until - Date.now())));
+        if (!id) continue;
+        const n = await size();
+        steady = n >= 0 && n === last ? steady + 1 : 0;
+        last = n;
+        if (steady >= 2 && first >= 0 && Math.abs(n - first) > Math.max(20, first * 0.02)) break;
+      }
+      const waited = `Waited ${Math.max(1, Math.round((Date.now() - started) / 1000))} seconds.`;
+      if (!id || ctx.signal?.aborted) return { content: waited };
+      const page = await TOOLS.find((tool) => tool.name === 'read_tab').run({ tab_id: id }, ctx).catch((e) => ({ content: e.message }));
+      return { ...page, content: `${waited}\n${page.content}` };
     },
   },
   {

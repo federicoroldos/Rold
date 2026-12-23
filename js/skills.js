@@ -215,6 +215,17 @@ export const SKILLS = [
 - A /p/ product page compares sellers of the same product; open one only when the user needs the seller, stock, warranty or a spec the title doesn't give (weight, say), at most two or three.`,
   },
   {
+    name: 'skyscanner',
+    title: 'Skyscanner',
+    description: 'Flight prices and the cheapest dates on Skyscanner.',
+    hosts: /(^|\.)skyscanner\.[a-z.]+$/,
+    keywords: /\bsky ?scanner\b/i,
+    body: `- Prices for exact dates: https://www.espanol.skyscanner.com/transporte/vuelos/<from>/<to>/<yymmdd out>/<yymmdd back>/?adultsv2=1&cabinclass=economy&rtn=1 (lowercase airport codes, e.g. mvd/icn/270209/270223; one way: leave out the return date and use rtn=0). In English: www.skyscanner.com/transport/flights/ with the same path. Its text starts with the "Best", "Cheapest" and "Fastest" price, then each flight with airlines, stops, duration and total.
+- Month calendar: the same address without dates, plus &oym=<yymm>&iym=<yymm>. It only has prices for days somebody searched recently, for one direction, so most days are blank and the figures are not round-trip totals. A blank calendar does not mean there are no prices. Use it only as a hint of which days to try.
+- Cheapest dates: no page compares them all, so compare date pairs yourself. Open the results of 4 different pairs at once with open_tab (all in one turn), spread over the months or days the user can travel and with the trip length they gave (about two weeks if they gave none). Then open up to 4 more around the cheapest one, and answer: the best pair first, then a table with every pair compared and its cheapest price. Say that it is the cheapest of the dates compared, not of the whole year.
+- If the price is still missing in a results page, wait with that tab_id. If the site shows a security check ("Are you a person or a robot?"), don't retry or try to pass it: tell the user, and offer another source.`,
+  },
+  {
     name: 'outlook',
     title: 'Outlook',
     description: 'Read mail and calendar, and draft email in Outlook on the web.',

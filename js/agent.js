@@ -12,6 +12,7 @@ const MAX_ITERATIONS = 100; // model turns per task
 const HELPER_MS = 100000; // after this a helper wraps up with what it has
 const HELPER_ITERATIONS = 25; // turns per helper agent (delegate)
 const RESEARCH_MS = 47000; // work time; the final answer fits in the rest of ~60 s
+const SITE_MS = 120000; // work time once the agent is on a site the user named ("look on Skyscanner")
 const BUDGET_MESSAGE = '[Rold app time budget: answer now using available evidence and identify anything unverified or unfinished.]';
 // Research gets its answer rules again right when it writes: a long run buries the ones in the prompt.
 // Kept short on purpose: with a longer list of rules a reasoning model checked every line of its answer
@@ -45,6 +46,12 @@ function lookNote(ctx) {
   if (!ctx.question) return '';
   const looks = ctx.lookRounds || 0;
   const pages = ctx.pageRounds || 0;
+  // Working through a site the user named takes more steps than looking something up.
+  if (ctx.onNamedSite) {
+    if (looks + pages < 10 || ctx.lookLast) return '';
+    ctx.lookLast = ctx.answerDue = true;
+    return '[Rold app note: many steps already. Unless the very next one completes what was asked, answer now with what the site showed, and say in one line what is missing.]';
+  }
   // Enough rounds for a question: where the answer can be written by a quick session (the CLIs at the top
   // effort levels), it is, as soon as the calls of this reply are in.
   if ((looks >= 3 && !pages) || looks + pages >= 7) ctx.answerDue = ctx.writeSoon = true;
@@ -121,6 +128,20 @@ function timeNote(ctx) {
   return level === 1
     ? `[Rold app time: the user has been waiting ${min} minutes. If you are researching and already have enough for a useful answer, answer now and say what you didn't get to check. If you are partway through doing something on a page, carry on.]`
     : `[Rold app time: the user has been waiting ${min} minutes. Unless you are partway through an action on a page, answer now with what you have, and say what is left and how to continue.]`;
+}
+// "Busca en Skyscanner…": the user chose the site, so the work happens on its pages (loading, dates,
+// filters), which doesn't fit in the time of a question answered from a search.
+export function namesSite(text, url) {
+  let host;
+  try { host = new URL(url).hostname.toLowerCase(); } catch { return false; }
+  const words = String(text || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().match(/[a-z0-9]+/g) || [];
+  const said = new Set([...words, ...words.slice(1).map((w, i) => words[i] + w)]); // "mercado libre" too
+  return host.split('.').slice(0, -1).some((l) => l.length >= 4 && said.has(l.replace(/-/g, '')));
+}
+function namedSiteTime(name, r, ctx) {
+  if (ctx.onNamedSite || !ctx.deadline || ctx.quick || ctx.research || !ctx.asked || r.isError || !/^(?:open_tab|navigate_tab)$/.test(name) || !namesSite(ctx.asked, r.url)) return;
+  ctx.onNamedSite = true;
+  ctx.deadline = Math.max(ctx.deadline, ctx.startedAt + SITE_MS);
 }
 // Helpers also stop researching once their time is up, so one slow helper can't hold the answer back.
 const isLastTurn = (i, max, ctx) => i === max - 1 || ctx.quickReadDone || (ctx.deadline && Date.now() >= ctx.deadline - 6000);
@@ -1050,6 +1071,7 @@ export async function execTool(tools, name, args, ctx, ui) {
     if (dedupe) ctx.inflight.delete(sig);
     ui.timing?.({ event: 'tool', name, ms: Math.round(performance.now() - toolStarted) });
   }
+  namedSiteTime(name, r, ctx);
   // Give an in-progress page interaction one short chance to reach its results.
   // This is a one-time extension, bounded even when a sequence of clicks continues.
   if (!r.isError && ctx.deadline && !ctx.resultGrace && /^(?:click_element|fill_form|run_js)$/.test(name) && Date.now() >= ctx.deadline - 12000) {
@@ -2430,7 +2452,7 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
   const loop = runLoop;
   const ctx = {
     signal, mode, permission, headless, settings, computer, skillsSeen, siteNotesSeen, startedAt: Date.now(),
-    vision: seesImages, memories: memList, quick, research, question, noOpen, userText: noOpen ? plainText : '',
+    vision: seesImages, memories: memList, quick, research, question, noOpen, userText: noOpen ? plainText : '', asked: userText,
     deadline: deep ? 0 : Date.now() + (research ? RESEARCH_LONG_MS : RESEARCH_MS),
     chatId: sessionId,
     run: run || { agentTabs: new Set(), lastAgentFocus: 0 },
