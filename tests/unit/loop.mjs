@@ -848,6 +848,12 @@ await test('claude code: an older bridge keeps the built-in list and the models 
   assert.deepEqual(ids, [...CLAUDE_MODELS, 'claude-sonnet-9']);
 });
 
+await test('a bridge too old for Rold, or whose CLI fails, still says which bridge it is', async () => {
+  await assert.rejects(listed({ host: 2 }, {}), (e) => /out of date/.test(e.message) && e.host === 2);
+  await assert.rejects(listed({ host: undefined }, {}), (e) => /out of date/.test(e.message) && e.host === 1);
+  await assert.rejects(listed({ host: 4, error: "Couldn't run claude." }, {}), (e) => /Couldn't run/.test(e.message) && e.host === 4);
+});
+
 await test('a site the user named is recognized by its address', async () => {
   const sky = 'https://www.espanol.skyscanner.com/transporte/vuelos/mvd/icn/';
   assert.ok(namesSite('busca en skyscanner el mejor combo de dias', sky));

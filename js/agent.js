@@ -1939,7 +1939,8 @@ function takeWarm(cli) {
   return slot.port;
 }
 
-// Checks that the bridge and the agent's command work: { version, models? } or throws.
+// Checks that the bridge and the agent's command work: { version, models? } or throws. When the
+// bridge did answer, the error says which one it is (err.host), so its update can still be offered.
 export async function agentHello(cli) {
   const port = await agentPort(cli);
   try {
@@ -1948,8 +1949,9 @@ export async function agentHello(cli) {
     for (;;) {
       const m = await port.next(timeout).catch((e) => { throw e.name === 'AbortError' ? new Error(`${CLI_NAMES[cli]} did not answer.`) : e; });
       if (m.type !== 'hello') continue;
-      if (!(m.host >= 3)) throw new Error(BRIDGE_OLD);
-      if (m.error || !(m.version || m.claude)) throw new Error(m.error || cliSetup(cli));
+      const host = m.host || 1; // the first bridge didn't say
+      if (host < 3) throw Object.assign(new Error(BRIDGE_OLD), { host });
+      if (m.error || !(m.version || m.claude)) throw Object.assign(new Error(m.error || cliSetup(cli)), { host });
       return { ...m, version: m.version || m.claude };
     }
   } finally {

@@ -1886,6 +1886,16 @@ function modelsStale(key, cfg) {
 // background, when Rold opens or a list is about to be seen, if older than maxAge. Whatever goes
 // wrong, the list already there and the connection stay as they are.
 const HOUR = 3600000;
+// A bridge too old for Rold, or whose CLI fails, still says which one it is: keep that, so its
+// update is offered instead of the list just staying old.
+async function noteBridge(host) {
+  if (!host || settings.bridgeHost === host) return;
+  settings.bridgeHost = host;
+  const stored = await getSettings();
+  stored.bridgeHost = host;
+  await saveSettings(stored);
+  renderNotice();
+}
 const refreshTried = {}; // provider -> when this page last asked
 async function refreshModels(key, maxAge = HOUR) {
   const cfg = settings.providers[key];
@@ -1897,7 +1907,7 @@ async function refreshModels(key, maxAge = HOUR) {
   const seq = loadSeq[key] || 0;
   const draft = structuredClone(cfg);
   let models = [];
-  try { models = await listModels(key, draft); } catch { return; }
+  try { models = await listModels(key, draft); } catch (err) { return noteBridge(err.host); }
   if (!models.length || seq !== (loadSeq[key] || 0)) return; // Settings loaded it meanwhile
   const fresh = { models, modelsAt: Date.now() };
   for (const f of ['efforts', 'vision', 'apis', 'version']) if (draft[f]) fresh[f] = draft[f];
@@ -1956,6 +1966,7 @@ async function loadModels(key, { quiet = false } = {}) {
     if (seq !== loadSeq[key]) return false;
     // Any answer but "not set up" / "out of date" means the bridge is there (the CLI may not be).
     if (PROVIDERS[key].cli) settings.bridge = !BRIDGE_MISSING.test(err.message);
+    await noteBridge(err.host);
     if (quiet) quietErr[key] = err.message;
     else setStatus('bad', err.message);
   }
