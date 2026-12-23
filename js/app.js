@@ -41,6 +41,8 @@ const ICONS = {
   check: ic('<path d="m5 12 5 5 9-10"/>'),
   x: ic('<path d="M6 6l12 12M18 6 6 18"/>'),
   chevron: ic('<path d="m6 9 6 6 6-6"/>'),
+  prev: ic('<path d="m15 6-6 6 6 6"/>'),
+  next: ic('<path d="m9 6 6 6-6 6"/>'),
   plug: ic('<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>'),
   gauge: ic('<path d="M4.5 18.5a9 9 0 1 1 15 0"/><path d="m12 14 4-5"/><circle cx="12" cy="14" r="1.2"/>'),
   page: ic('<path d="M4 5a2 2 0 0 1 2-2h9l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M14 3v5h5"/>'),
@@ -1577,29 +1579,41 @@ function updateStatus(text, kind = '') {
 function openNews() {
   const m = $('#newsModal');
   const dark = settings.theme === 'system' ? matchMedia('(prefers-color-scheme: dark)').matches : settings.theme === 'dark';
-  const shots = NEWS.items.filter((n) => n.shot);
-  m.innerHTML = `<div class="news" role="dialog" aria-modal="true" aria-labelledby="newsTitle">
-    ${shots.length ? `<div class="news-art">${shots.map((n) => `<img src="icons/news/${n.shot}-${dark ? 'dark' : 'light'}.webp" alt="" data-shot="${n.shot}">`).join('')}</div>` : ''}
-    <button type="button" class="news-x" data-close title="Close">${ICONS.x}</button>
-    <div class="news-text">
-      <h2 id="newsTitle">${esc(NEWS.title)}</h2>
-      <div class="news-list">${NEWS.items.map((n) => (n.shot
-        ? `<button type="button" data-shot="${n.shot}">${esc(n.text)}</button>`
-        : `<p>${esc(n.text)}</p>`)).join('')}</div>
-      <div class="news-foot"><span>Rold ${esc(NEWS.version)}</span><button type="button" class="btn primary" data-close>Got it</button></div>
+  m.innerHTML = `<div class="news" role="dialog" aria-modal="true" aria-labelledby="newsTitle" tabindex="-1">
+    <div class="news-head"><h2 id="newsTitle">What's new</h2><button type="button" class="icon-btn" data-close title="Close">${ICONS.x}</button></div>
+    <div class="news-art">${NEWS.items.map((n) => `<img src="icons/news/${n.shot}-${dark ? 'dark' : 'light'}.webp" alt="">`).join('')}</div>
+    <p class="news-text" aria-live="polite"></p>
+    <div class="news-foot">
+      <span>Rold ${esc(NEWS.version)}</span>
+      <div class="news-nav">
+        <button type="button" class="icon-btn" data-step="-1" title="Previous">${ICONS.prev}</button>
+        <span class="news-count"></span>
+        <button type="button" class="icon-btn" data-step="1" title="Next">${ICONS.next}</button>
+      </div>
+      <button type="button" class="btn primary" data-close>Got it</button>
     </div>
   </div>`;
   m.hidden = false;
-  if (shots.length) showShot(shots[0].shot);
-  $('.news-foot .btn', m).focus();
+  showNews(0);
+  $('.news', m).focus(); // not a button: it would open with a ring around it
 }
-// The screenshot of the line that was pressed.
-function showShot(shot) {
-  $$('#newsModal [data-shot]').forEach((el) => {
-    const on = el.dataset.shot === shot;
-    el.classList.toggle('on', on);
-    if (el.tagName === 'BUTTON') el.setAttribute('aria-pressed', String(on));
-  });
+let newsAt = 0;
+function showNews(i) {
+  if (!NEWS.items[i]) return;
+  newsAt = i;
+  const m = $('#newsModal');
+  const last = NEWS.items.length - 1;
+  $$('.news-art img', m).forEach((el, n) => el.classList.toggle('on', n === i));
+  $('.news-text', m).textContent = NEWS.items[i].text;
+  $('.news-count', m).textContent = `${i + 1} / ${last + 1}`;
+  $('.news-nav', m).hidden = !last;
+  const [prev, next] = $$('[data-step]', m);
+  const had = document.activeElement;
+  prev.disabled = i === 0;
+  next.disabled = i === last;
+  // An arrow that turns off would lose the focus.
+  if (had === next && next.disabled) $('.news-foot .btn', m).focus();
+  if (had === prev && prev.disabled) next.focus();
 }
 function closeNews() {
   $('#newsModal').hidden = true;
@@ -2661,8 +2675,8 @@ function bind() {
   $('#openSettings').addEventListener('click', () => openSettings());
   $('#newsModal').addEventListener('click', (e) => {
     if (e.target === e.currentTarget || e.target.closest('[data-close]')) return closeNews();
-    const line = e.target.closest('button[data-shot]');
-    if (line) showShot(line.dataset.shot);
+    const step = e.target.closest('[data-step]');
+    if (step) showNews(newsAt + Number(step.dataset.step));
   });
   $('#collapseSidebar').addEventListener('click', () => {
     $('.app').classList.add('sidebar-collapsed');
@@ -2750,6 +2764,7 @@ function bind() {
       else if (MENUS.some((id) => !$('#' + id).hidden)) closeMenus();
       else stopCurrent();
     }
+    if (!$('#newsModal').hidden && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) showNews(newsAt + (e.key === 'ArrowRight' ? 1 : -1));
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); newChat(); }
   });
 
