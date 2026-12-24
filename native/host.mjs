@@ -20,7 +20,7 @@ import { findCli } from './find.mjs';
 
 // Raise this with every change to the bridge, and set BRIDGE in js/agent.js to match: that is what
 // makes a release carry a new bridge and Rold offer it to people with an older one.
-const HOST_VERSION = 7; // 7: Firefox, and OpenCode's models by what the account can use. 6: updates itself when Rold's Update button is pressed. 5: lists Claude Code's models. 4: Codex can be started ahead (warm). 3: Codex runs Rold's tools that are not read-only
+const HOST_VERSION = 8; // 8: ends everything a CLI started, and keeps no prompt file. 7: Firefox, and OpenCode's models by what the account can use. 6: updates itself when Rold's Update button is pressed. 5: lists Claude Code's models. 4: Codex can be started ahead (warm). 3: Codex runs Rold's tools that are not read-only
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const config = (() => { try { return JSON.parse(fs.readFileSync(path.join(HERE, 'config.json'), 'utf8')); } catch { return {}; } })();
 const MAX_OUT = 900000; // the browser takes messages up to 1 MB from a host
@@ -74,8 +74,9 @@ function command(cli) {
 }
 function run(cli, args, opts = {}) {
   const { exe, shell } = command(cli);
-  return shell ? spawn([quote(exe), ...args.map(quote)].join(' '), { ...opts, shell: true, windowsHide: true })
-    : spawn(exe, args, { ...opts, windowsHide: true });
+  // Elsewhere than Windows it leads a group of its own, so that killTree can end all of it.
+  const all = { ...opts, windowsHide: true, detached: !IS_WIN };
+  return shell ? spawn([quote(exe), ...args.map(quote)].join(' '), { ...all, shell: true }) : spawn(exe, args, all);
 }
 function output(cli, args, timeout = 30000) {
   return new Promise((resolve) => {
@@ -111,28 +112,62 @@ function lines(stream, onLine) {
 let agent = null; // { child, user(msg), permission(msg) }
 let server = null;
 let promptFile = '';
+const asking = new Set(); // CLIs started only to list their models
 const calls = new Map(); // MCP call id -> pending MCP response
 const early = new Map(); // results that came before the agent's call reached this server
 let errText = '';
-const emptyDir = () => path.join(os.tmpdir(), 'rold-agent-empty');
+// Where the bridge keeps what a run needs. The temporary folder is the user's own on Windows; elsewhere
+// everyone on the computer shares it, so the bridge's own folder is used.
+const WORK = IS_WIN ? os.tmpdir() : HERE;
+const emptyDir = () => path.join(WORK, 'rold-agent-empty');
 
-function shutdown() {
-  for (const c of [agent?.child, warm?.child]) {
-    try { c?.kill(); } catch {}
-    if (IS_WIN && c?.pid) try { execFile('taskkill', ['/pid', String(c.pid), '/t', '/f'], () => {}); } catch {}
-  }
-  try { server?.close(); } catch {}
+// Rold's prompt, with the user's facts in it, for the CLIs that read it from a file. Only the user can
+// open it, and it goes when the run ends. One left by a bridge that was cut off goes a day later.
+function writePrompt(text) {
+  try {
+    for (const f of fs.readdirSync(WORK)) {
+      if (!/^rold-agent-[0-9a-f]{12}\.md$/.test(f)) continue;
+      const old = path.join(WORK, f);
+      if (Date.now() - fs.statSync(old).mtimeMs > 86400000) fs.unlinkSync(old);
+    }
+  } catch {}
+  promptFile = path.join(WORK, `rold-agent-${crypto.randomBytes(6).toString('hex')}.md`);
+  fs.writeFileSync(promptFile, text || '', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+}
+function dropPrompt() {
   if (promptFile) try { fs.unlinkSync(promptFile); } catch {}
-  setTimeout(() => process.exit(0), 300);
+  promptFile = '';
+}
+
+// Ends a CLI and everything it started: the npm ones run inside a shell, which is all kill() would end.
+function killTree(child) {
+  return new Promise((resolve) => {
+    if (!child?.pid || child.exitCode !== null) return resolve();
+    if (IS_WIN) return execFile('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true }, () => { try { child.kill(); } catch {} resolve(); });
+    try { process.kill(-child.pid, 'SIGTERM'); } catch { try { child.kill(); } catch {} }
+    resolve();
+  });
+}
+
+let closing = false;
+async function shutdown() {
+  if (closing) return;
+  closing = true;
+  setTimeout(() => process.exit(0), 3000); // whatever happens below
+  dropPrompt();
+  try { server?.close(); } catch {}
+  await Promise.all([killTree(agent?.child), killTree(warm?.child), ...[...asking].map(killTree)]);
+  setTimeout(() => process.exit(0), 100);
 }
 
 // Messages that come while the agent is still starting (Rold sends the question right after
 // start) wait for it, in order.
 let starting = null;
 async function handle(msg) {
-  if (msg.type === 'hello') return hello(msg.cli || 'claude');
+  if (msg.type === 'hello') return msg.only === 'host' ? send({ type: 'hello', host: HOST_VERSION }) : hello(msg.cli || 'claude');
   if (msg.type === 'warm') return warmUp(msg);
   if (msg.type === 'update') return update(msg.release);
+  if (msg.type === 'folder') return pickFolder(msg.current);
   if (msg.type === 'start') {
     starting = start(msg);
     try { return await starting; } finally { starting = null; }
@@ -173,6 +208,54 @@ function update(release) {
   });
 }
 
+// The system's window to choose a folder, over the browser. Answers { path } ('' when it was closed), or
+// { error } when this computer has none: Rold then asks for the path in a box.
+// The current folder travels in the environment, never inside the script.
+const FOLDER_WINDOW = `
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; Opacity = 0; StartPosition = 'CenterScreen'; Width = 1; Height = 1 }
+$owner.Show(); $owner.Activate()
+$start = $env:ROLD_FOLDER
+$title = 'Folder for Files and terminal'
+try {
+  # The same window as File Explorer's (the plain one below only shows a tree).
+  $dialog = New-Object Windows.Forms.OpenFileDialog -Property @{ Title = $title }
+  if ($start -and (Test-Path -LiteralPath $start)) { $dialog.InitialDirectory = $start }
+  $all = [Reflection.BindingFlags]'Instance,Public,NonPublic'
+  $native = $dialog.GetType().Assembly.GetType('System.Windows.Forms.FileDialogNative+IFileDialog')
+  $window = $dialog.GetType().GetMethod('CreateVistaDialog', $all).Invoke($dialog, @())
+  [void]$dialog.GetType().GetMethod('OnBeforeVistaDialog', $all).Invoke($dialog, @($window))
+  $folders = [Enum]::ToObject($dialog.GetType().Assembly.GetType('System.Windows.Forms.FileDialogNative+FOS'), [uint32]0x60)
+  [void]$native.GetMethod('SetOptions', $all).Invoke($window, @($folders))
+  if ($native.GetMethod('Show', $all).Invoke($window, @($owner.Handle)) -eq 0) {
+    [object[]]$picked = @($null); [void]$native.GetMethod('GetResult', $all).Invoke($window, $picked)
+    $item = $dialog.GetType().Assembly.GetType('System.Windows.Forms.FileDialogNative+IShellItem')
+    $sigdn = $dialog.GetType().Assembly.GetType('System.Windows.Forms.FileDialogNative+SIGDN')
+    [object[]]$name = @([Enum]::Parse($sigdn, 'SIGDN_FILESYSPATH'), $null); [void]$item.GetMethod('GetDisplayName', $all).Invoke($picked[0], $name)
+    [Console]::Out.Write($name[1])
+  }
+} catch {
+  $plain = New-Object Windows.Forms.FolderBrowserDialog -Property @{ Description = $title; SelectedPath = "$start" }
+  if ($plain.ShowDialog($owner) -eq 'OK') { [Console]::Out.Write($plain.SelectedPath) }
+}
+$owner.Close()`;
+async function pickFolder(current) {
+  const env = { ...process.env, ROLD_FOLDER: String(current || '') };
+  const ask = (exe, args) => new Promise((resolve) => {
+    const child = execFile(exe, args, { env, windowsHide: true, timeout: 10 * 60000 }, (err, out) => {
+      asking.delete(child);
+      resolve(err?.code === 'ENOENT' ? null : String(out || '').trim());
+    });
+    asking.add(child);
+  });
+  let folder = null;
+  if (IS_WIN) folder = await ask(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'), ['-NoProfile', '-NonInteractive', '-STA', '-Command', FOLDER_WINDOW]);
+  else if (process.platform === 'darwin') folder = await ask('osascript', ['-e', 'POSIX path of (choose folder with prompt "Folder for Files and terminal")']);
+  else folder = await ask('zenity', ['--file-selection', '--directory', '--title=Folder for Files and terminal']) ?? await ask('kdialog', ['--getexistingdirectory', String(current || os.homedir())]);
+  send(folder === null ? { type: 'folder', error: 'This computer has no window to choose a folder.' } : { type: 'folder', path: folder });
+}
+
 async function hello(cli) {
   const version = (await output(cli, ['--version']))?.trim().split(/\r?\n/).pop() || '';
   if (!version) {
@@ -198,10 +281,11 @@ function claudeModels() {
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence',
     ], { cwd, env: agentEnv(), stdio: ['pipe', 'pipe', 'ignore'] });
+    asking.add(child);
     const finish = (fn, value) => {
       clearTimeout(timer);
       fn(value);
-      try { child.stdin.end(); child.kill(); } catch {}
+      killTree(child).then(() => asking.delete(child));
     };
     const timer = setTimeout(() => finish(reject, new Error('Claude Code did not list its models.')), 20000);
     child.on('error', (e) => finish(reject, e));
@@ -346,8 +430,7 @@ async function start(msg) {
   }));
   server = await mcpServer(tools, token);
   const mcp = { url: `http://127.0.0.1:${server.address().port}/mcp`, token };
-  promptFile = path.join(os.tmpdir(), `rold-agent-${token.slice(0, 12)}.md`);
-  fs.writeFileSync(promptFile, msg.system || '', 'utf8');
+  if (cli !== 'codex') writePrompt(msg.system); // Codex takes it with the task
   // Default mode: Rold's browser tools only, from an empty folder. Files and terminal: the agent's
   // own tools in the folder the user chose; anything that changes files or runs a command asks first.
   const cwd = msg.files ? (msg.folder || path.join(os.homedir(), 'Documents', 'Rold')) : emptyDir();
@@ -360,13 +443,13 @@ async function start(msg) {
   agent.child.on('exit', (code) => {
     send({ type: 'exit', code, stderr: errText.trim().slice(-1500) });
     agent = null;
+    dropPrompt();
   });
 }
 
 // ---- Claude Code: claude -p with stream-json in and out ----
 function startClaude(msg, { mcp, cwd }) {
   const mcpConfig = JSON.stringify({ mcpServers: { rold: { type: 'http', url: mcp.url, headers: { Authorization: `Bearer ${mcp.token}` } } } });
-  const toolList = [msg.files ? CLAUDE_FILE_TOOLS : '', msg.nativeSearch ? 'WebSearch' : ''].filter(Boolean).join(',');
   const args = [
     '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     '--model', msg.model, ...(msg.effort ? ['--effort', msg.effort] : []),
@@ -374,15 +457,16 @@ function startClaude(msg, { mcp, cwd }) {
     '--mcp-config', mcpConfig, '--strict-mcp-config',
     '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence',
     '--permission-prompt-tool', 'stdio',
-    '--allowedTools', 'WebSearch', // searching changes nothing: never ask
-    '--tools', toolList,
+    '--tools', msg.files ? CLAUDE_FILE_TOOLS : '',
   ];
   const child = run('claude', args, { cwd, env: agentEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
   const write = (o) => child.stdin.writable && child.stdin.write(JSON.stringify(o) + '\n');
   const natives = new Set();
   const asked = new Map(); // permission request id -> tool input
   let stop = '';
+  let wrote = false; // text since the last tool: more of it in another block is another paragraph
   lines(child.stdout, (ev) => {
+    dropPrompt(); // it was read before the first line
     if (ev.type === 'control_request') {
       const r = ev.request || {};
       if (r.subtype !== 'can_use_tool') {
@@ -401,7 +485,9 @@ function startClaude(msg, { mcp, cwd }) {
     if (ev.parent_tool_use_id) return; // a Claude Code helper's own steps
     if (ev.type === 'stream_event') {
       const e = ev.event || {};
-      if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta') send({ type: 'text', delta: e.delta.text });
+      if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta') { wrote = true; send({ type: 'text', delta: e.delta.text }); }
+      else if (e.type === 'content_block_start' && e.content_block?.type === 'text') { if (wrote) send({ type: 'text', delta: '\n\n' }); }
+      else if (e.type === 'content_block_start' && e.content_block?.type === 'tool_use') wrote = false;
       else if (e.type === 'message_delta' && e.delta?.stop_reason && e.delta.stop_reason !== 'tool_use') stop = e.delta.stop_reason;
       return;
     }
@@ -426,6 +512,7 @@ function startClaude(msg, { mcp, cwd }) {
       const STOP = { max_tokens: 'length', refusal: 'refusal' };
       send({ type: 'turn_end', stop: STOP[stop] || 'done', ...(ev.is_error ? { error: String(ev.result || ev.subtype) } : {}) });
       stop = '';
+      wrote = false;
     }
   });
   send({ type: 'ready' });
@@ -603,7 +690,7 @@ function warmUp(msg) {
     child.on('exit', () => { if (warm === w) warm = null; });
     await peer.request('thread/start', { model: msg.model, cwd, ephemeral: true, approvalPolicy: 'untrusted', sandbox: 'read-only', developerInstructions: '', config: codexConfig(false) });
   })();
-  w.ready.catch(() => { if (warm === w) warm = null; try { w.child?.kill(); } catch {} });
+  w.ready.catch(() => { if (warm === w) warm = null; killTree(w.child); });
 }
 // The process started ahead if there is one that works, else a new one.
 async function takeCodex(cwd, handlers) {
@@ -614,13 +701,14 @@ async function takeCodex(cwd, handlers) {
       await w.ready;
       if (w.child.exitCode === null && !w.child.killed) { Object.assign(w.handlers, handlers); return { child: w.child, peer: w.peer }; }
     } catch {}
-    try { w.child?.kill(); } catch {}
+    killTree(w.child);
   }
   return codexPeer(cwd, handlers);
 }
 
 async function codexModels() {
-  const { child, peer } = await codexPeer(os.tmpdir());
+  const { child, peer } = await codexPeer(WORK);
+  asking.add(child);
   try {
     const r = await peer.request('model/list', {});
     return (r?.data || []).filter((m) => !m.hidden).map((m) => ({
@@ -629,12 +717,13 @@ async function codexModels() {
       vision: (m.inputModalities || []).includes('image'),
     }));
   } finally {
-    child.kill();
+    killTree(child).then(() => asking.delete(child));
   }
 }
 
 async function startCodex(msg, { mcp, cwd }) {
   let thread = '';
+  let writing = ''; // the message being written: another one with no tool between them is another paragraph
   const natives = new Set();
   const asked = new Map();
   const ITEM = {
@@ -647,8 +736,14 @@ async function startCodex(msg, { mcp, cwd }) {
     onNotify(m) {
       const p = m.params || {};
       if (p.threadId && thread && p.threadId !== thread) return; // the throwaway thread of a process started ahead
-      if (m.method === 'item/agentMessage/delta') send({ type: 'text', delta: p.delta || '' });
-      else if (m.method === 'item/started' && ITEM[p.item?.type]) {
+      if (m.method === 'item/agentMessage/delta') {
+        if (writing && p.itemId && p.itemId !== writing) send({ type: 'text', delta: '\n\n' });
+        writing = p.itemId || writing;
+        send({ type: 'text', delta: p.delta || '' });
+        return;
+      }
+      if (m.method === 'turn/completed' || (m.method === 'item/started' && !/^(agentMessage|reasoning)$/.test(p.item?.type || ''))) writing = '';
+      if (m.method === 'item/started' && ITEM[p.item?.type]) {
         const n = ITEM[p.item.type](p.item);
         if (!n) return;
         natives.add(p.item.id);

@@ -95,7 +95,10 @@ function install(extraIds, firefox) {
   let launcher;
   if (IS_WIN) {
     launcher = path.join(DEST, 'rold-host.cmd');
-    fs.writeFileSync(launcher, `@echo off\r\nset "PATH=${path.dirname(process.execPath)};%PATH%"\r\n"${process.execPath}" "%~dp0host.mjs" %*\r\n`);
+    const node = process.execPath.replaceAll('%', '%%');
+    // cmd reads this file in the computer's old code page unless told otherwise: a path with ñ or accents needs UTF-8.
+    const utf8 = /[^\x20-\x7e]/.test(node) ? 'chcp 65001 >nul <nul\r\n' : '';
+    fs.writeFileSync(launcher, `@echo off\r\n${utf8}set "PATH=${path.dirname(node)};%PATH%"\r\n"${node}" "%~dp0host.mjs" %*\r\n`);
   } else {
     launcher = path.join(DEST, 'rold-host');
     const q = (s) => `'${s.replace(/'/g, `'\\''`)}'`;

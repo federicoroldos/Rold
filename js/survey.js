@@ -4,13 +4,16 @@
 // the way is left unsearched. Results are kept short: one entry per page, only the lines that carry
 // the wanted words, a price or stock.
 
+import { plain as lower } from './text.js';
+import { PRICE_TEXT } from './money.js';
+
 // Sites about products, not selling them, and platforms whose pages are not offers.
 // A country's own ending: example.cl, example.es.
 const COUNTRY_TLD = /\.(ar|at|be|bo|br|ca|ch|cl|cr|cz|de|dk|do|ec|es|fi|fr|gt|hn|hu|ie|in|it|jp|kr|mx|ni|nl|no|nz|pa|pe|pl|pt|py|ro|se|sv|uk|uy|ve|za)$/;
 const NOT_A_SOURCE = /(?:^|\.)(?:youtube|facebook|instagram|tiktok|reddit|wikipedia|pinterest|linkedin|x|twitter|threads|quora|medium|scribd|issuu|google|bing|github|archive|whatsapp|telegram|t)\.(?:com|org|net|me)$/i;
-const PRICE = /(?:US\$|U\$S|U\$D|USD|UYU|ARS|EUR|GBP|R\$|\$|€|£)\s*\d[\d.,]*|\d[\d.,]*\s*(?:USD|UYU|ARS|EUR|€|d[oó]lares|dollars|pesos|euros)\b/i;
+const PRICE = PRICE_TEXT;
 const STATE = /\b(?:agotad[oa]|sin stock|out of stock|sold out|en stock|in stock|disponible|usad[oa]|used|reacondicionad[oa]|recertificad[oa]|refurbished|renewed|open box|outlet|garant[ií]a|warranty)\b/i;
-const plain = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/(\d)\s+(gb|tb|mb|kg|cm|mm|hz|l|w)\b/g, '$1$2')
+const plain = (t) => lower(t).replace(/(\d)\s+(gb|tb|mb|kg|cm|mm|hz|l|w)\b/g, '$1$2')
   .replace(/\b(\d{1,3})[.,](\d{3})(?![\d.,]*\d)/g, '$1$2'); // "12.000 BTU" is written "12000" too
 
 // shop.example.com.uy -> example.com.uy: one store, however many subdomains it uses.

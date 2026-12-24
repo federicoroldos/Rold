@@ -1,7 +1,8 @@
 # Pushing a version tag (v0.9.1, v1.0.0…) builds the store zips (Chromium and Firefox) and publishes a GitHub release with them.
 # The bridge to the CLIs (rold-bridge.tgz) is attached only to the releases that change it: the ones where
 # BRIDGE.release in js/agent.js is the version being released. Rold always uses the bridge of that release.
-# Release notes come from store/release-notes/<version>.md; without that file, GitHub writes them from the commits.
+# Release notes come from store/release-notes/<version>.md, with store/install.md after them (the older notes with
+# an install text of their own keep it); without that file, GitHub writes them from the commits.
 # To redo a release (say, after fixing its notes), run this workflow by hand with the tag.
 
 name: Release
@@ -25,7 +26,7 @@ jobs:
       TAG: ${{ inputs.tag || github.ref_name }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0, pinned: a tag can be moved
         with:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0 # the bridge is compared with the one released before
@@ -69,6 +70,11 @@ jobs:
           $zips = "dist/Rold-$v-chromium.zip", "dist/Rold-$v-firefox.zip"
           if (Test-Path dist/rold-bridge.tgz) { $zips += "dist/rold-bridge.tgz" }
           $notes = "store/release-notes/$v.md"
+          if ((Test-Path $notes) -and (Get-Content $notes -Raw -Encoding utf8) -notmatch '(?m)^## Install or update') {
+            $install = (Get-Content store/install.md -Raw -Encoding utf8).Replace('{version}', $v)
+            Set-Content dist/notes.md ((Get-Content $notes -Raw -Encoding utf8).TrimEnd() + "`n`n" + $install) -Encoding utf8
+            $notes = 'dist/notes.md'
+          }
           function Invoke-Gh { gh @args; if ($LASTEXITCODE -ne 0) { throw "gh $($args -join ' ') failed" } }
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE -eq 0) {

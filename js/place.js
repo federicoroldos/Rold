@@ -5,10 +5,10 @@
 // IANA zone → ISO country code. Zones not listed fall back to the browser language's region.
 const ZONES = {
   // South America
-  'America/Montevideo': 'UY', 'America/Buenos_Aires': 'AR', 'America/Asuncion': 'PY', 'America/Santiago': 'CL', 'America/Punta_Arenas': 'CL',
+  'America/Montevideo': 'UY', 'America/Buenos_Aires': 'AR', 'America/Cordoba': 'AR', 'America/Mendoza': 'AR', 'America/Rosario': 'AR', 'America/Catamarca': 'AR', 'America/Jujuy': 'AR', 'America/Asuncion': 'PY', 'America/Santiago': 'CL', 'America/Punta_Arenas': 'CL', 'America/Coyhaique': 'CL', 'Pacific/Easter': 'CL',
   'America/Sao_Paulo': 'BR', 'America/Bahia': 'BR', 'America/Fortaleza': 'BR', 'America/Recife': 'BR', 'America/Belem': 'BR', 'America/Manaus': 'BR',
   'America/Cuiaba': 'BR', 'America/Campo_Grande': 'BR', 'America/Porto_Velho': 'BR', 'America/Rio_Branco': 'BR', 'America/Maceio': 'BR', 'America/Araguaina': 'BR', 'America/Noronha': 'BR',
-  'America/La_Paz': 'BO', 'America/Lima': 'PE', 'America/Guayaquil': 'EC', 'America/Bogota': 'CO', 'America/Caracas': 'VE',
+  'America/La_Paz': 'BO', 'America/Lima': 'PE', 'America/Guayaquil': 'EC', 'Pacific/Galapagos': 'EC', 'America/Bogota': 'CO', 'America/Caracas': 'VE',
   'America/Guyana': 'GY', 'America/Paramaribo': 'SR', 'America/Cayenne': 'GF',
   // Central America, Mexico and the Caribbean
   'America/Mexico_City': 'MX', 'America/Monterrey': 'MX', 'America/Merida': 'MX', 'America/Cancun': 'MX', 'America/Chihuahua': 'MX', 'America/Hermosillo': 'MX',
@@ -54,7 +54,7 @@ export function userPlace() {
   let zone = '';
   try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch {}
   const langs = (navigator.languages?.length ? navigator.languages : [navigator.language]).filter(Boolean).slice(0, 4);
-  let country = ZONES[zone] || '';
+  let country = ZONES[zone] || (/^America\/Argentina\//.test(zone) ? 'AR' : /^America\/(Indiana|Kentucky|North_Dakota)\//.test(zone) ? 'US' : '');
   if (!country) {
     for (const l of langs) {
       const m = /^[a-z]{2,3}-([A-Z]{2})$/i.exec(l);

@@ -1,12 +1,16 @@
-// Provider adapters + the agent loop.
-// Formats: Anthropic Messages, OpenAI Responses, OpenAI-compatible Chat Completions.
+// The agent: what every model is told, the loop that runs its tools and checks its answers, and the
+// connection to the coding agent CLIs it works through.
 
-import { TOOLS, prefetchReads, readAheadReady, selectTools, releaseComputer, setBlockedSites, closeAgentTabs, dayTabs, DAY_TABS_NOTE, DAYS_INSIDE, DAYS_INSIDE_NOTE } from './tools.js';
+import { TOOLS, prefetchReads, selectTools } from './tools.js';
+import { setBlockedSites, closeAgentTabs } from './tabs.js';
+import { readAheadReady, dayTabs, DAY_TABS_NOTE, DAYS_INSIDE, DAYS_INSIDE_NOTE } from './reading.js';
+import { releaseComputer } from './computer.js';
 import { skillForUrl, skillsForText, skillIndex, skillText } from './skills.js';
 import { PROVIDERS } from './storage.js';
 import { BROWSER, CAN_RUN_VISUALS } from './compat.js';
 import { userPlace } from './place.js';
 import { chatsSection } from './chats.js';
+import { noAccents, plain } from './text.js';
 
 const MAX_ITERATIONS = 100; // model turns per task
 const HELPER_MS = 100000; // after this a helper wraps up with what it has
@@ -135,7 +139,7 @@ function timeNote(ctx) {
 export function namesSite(text, url) {
   let host;
   try { host = new URL(url).hostname.toLowerCase(); } catch { return false; }
-  const words = String(text || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().match(/[a-z0-9]+/g) || [];
+  const words = plain(text).match(/[a-z0-9]+/g) || [];
   const said = new Set([...words, ...words.slice(1).map((w, i) => words[i] + w)]); // "mercado libre" too
   return host.split('.').slice(0, -1).some((l) => l.length >= 4 && said.has(l.replace(/-/g, '')));
 }
@@ -241,7 +245,7 @@ const PRIOR_CHOICE = /^(?:which(?: (?:one|of (?:these|those)))? would you (?:buy
 function researchScope(text, history) {
   const t = text.trim();
   if (!t || t.length > 100) return 'full';
-  const plain = t.normalize('NFD').replace(/\p{M}/gu, '');
+  const plain = noAccents(t);
   if (history?.length) return history.at(-1)?.role === 'assistant' && PRIOR_CHOICE.test(plain.replace(/^¿\s*/, '')) ? 'history' : 'full';
   const quick = LOOKUP.test(plain) && !PAST_CHAT.test(plain) && !HARD.test(plain) && !DEPTH.test(plain) && !REVIEWS.test(plain) && !FRESH.test(plain) && !ACTION.test(plain) &&
     !/[\r\n;]|\?\s*\S|https?:\/\/|\b(?:rold|my|mi|our|your|cheaper|best deal|and (?:what|who|when|how)|y (?:que|cuando|como))\b/i.test(plain);
@@ -264,7 +268,7 @@ function resolveRoute(settings) {
   const model = (cfg.model || '').trim();
   if (!model) throw new Error('Pick a model in Settings first.');
   if (!cfg.connected) throw new Error(`Connect ${CLI_NAMES[cli]} in Settings first.`);
-  return { cli, model, files: cfg.mode === 'files', folder: cfg.folder || '' };
+  return { cli, model, files: cfg.mode === 'files', folder: settings.folder || '' };
 }
 
 const resultImages = (r) => r.images || (r.image ? [r.image] : []);
@@ -274,7 +278,7 @@ const resultImages = (r) => r.images || (r.image ? [r.image] : []);
 
 const PERMISSION_TEXT = {
   read: 'Read only. You can search, read pages and tabs, but you cannot click, type or navigate. If the task needs browser actions, say so and suggest switching the permission picker under the chat box to Guard or Full access.',
-  guard: "Guard. Act on your own for ordinary steps. Crucial actions (sending, posting, paying, buying, booking, deleting, submitting forms, changing settings) wait for the user's approval: set consequential=true on those clicks, key presses, batch steps and scripts. If the user declines, do not retry; ask how to proceed.",
+  guard: "Guard. Act on your own for ordinary steps. Crucial actions (sending, posting, paying, buying, booking, deleting, submitting forms, changing settings) wait for the user's approval: set consequential=true on those clicks, key presses and batch steps. Every run_js script waits for it too, even one that only reads: use it only when the other tools can't do the job. If the user declines, do not retry; ask how to proceed.",
   full: 'Full access. Act without approval prompts. Still only do crucial actions (sending, paying, deleting, submitting) that the user asked for.',
 };
 
@@ -371,10 +375,15 @@ function formatsSection() {
 - When a chart, diagram, timeline or small interactive tool explains better than text, add a ${F}visual block of ${CAN_RUN_VISUALS ? 'self-contained HTML (SVG or canvas, CSS, JS). It renders sandboxed and sized to its content, with no network, external scripts, fonts or images.' : `self-contained HTML and inline SVG with CSS. Scripts don't run in ${BROWSER}, so draw everything as static SVG and HTML (no canvas, no JS, no interactivity). It is sized to its content, with no network, external fonts or images.`} Use the CSS variables --text, --muted, --accent, --line and --bg. Keep it under about 150 lines and still state the key facts in text.`;
 }
 
-// Models slip em/en dashes in despite the instruction; swap them for plain hyphens. ChatGPT's
-// built-in search can leave its own citation markers (citeturn0search2) in the
-// text: the sources are already linked, so they go.
-const tidy = (t) => String(t).replace(/[ \t]*[^]{0,200}/g, '').replace(/(\d)\s*[–—]\s*(\d)/g, '$1-$2').replace(/ *[–—] */g, ' - ');
+// Models slip em/en dashes in despite the instruction; swap them for plain hyphens. Not inside code or
+// a block (a draft, a file): there every character counts.
+const KEEP = /(^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\2[`~]*[ \t]*$|(?![\s\S]))|`[^`\n]+`)/m;
+const tidy = (t) => {
+  let rest = String(t), out = '';
+  for (let m; (m = KEEP.exec(rest)); rest = rest.slice(m.index + m[0].length)) out += dashes(rest.slice(0, m.index)) + m[0];
+  return out + dashes(rest);
+};
+const dashes = (t) => t.replace(/(\d)\s*[–—]\s*(\d)/g, '$1-$2').replace(/ *[–—] */g, ' - ');
 
 const nowText = () => new Date().toLocaleString('en-US', {
   weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
@@ -416,7 +425,7 @@ Current date: ${nowText()}.${placeText()}${factsSection(memories)}${chats && "\n
   const acts = `
 - Tabs you open go into your "Rold" tab group, in the background unless the user wants to watch. Act on the user's other tabs only when the task is about them.
 - Pages: get_page_elements lists headings, areas and controls with ids and state. Act with click_element, type_text, press_key and scroll_page; each reports what changed, so look again only when the page changed a lot. Do several known steps in one batch_actions call. Search forms (trips, stays, availability): fill the site's own form instead of guessing a URL, the whole form with ONE fill_form call (fields by name, no ids: places pick their suggestion, dates as YYYY-MM-DD, counts like "2 adultos", plus submit); if it fails it lists the fields and options. Check what each field shows (verify every requested date in the fields before claiming no results), then quote the fares on the results list; stop there: when a round trip shows the return fares or the total only after an outbound fare is picked, pick the cheapest outbound fare (or the one asked for) on the results list to see them; that is still searching. Stop there: never a button that reserves, adds to a cart or goes to checkout, never enter traveler data or pay.
-- Prefer direct URLs (search results, filtered lists, compose links) over click paths: a link already in the list (also offscreen or in the footer) is opened by its address with navigate_tab, not by hunting through menus. run_js pulls data out in bulk or drives pages that ignore normal clicks (consequential=true if it changes anything). It is not for finding your way around: look with get_page_elements, read_tab find${computer ? ' or a screenshot' : ''} first, and switch to them after one script comes back empty.
+- Prefer direct URLs (search results, filtered lists, compose links) over click paths: a link already in the list (also offscreen or in the footer) is opened by its address with navigate_tab, not by hunting through menus. run_js pulls data out in bulk or drives pages that ignore normal clicks. It is not for finding your way around: look with get_page_elements, read_tab find${computer ? ' or a screenshot' : ''} first, and switch to them after one script comes back empty.
 - Code editors (Monaco, CodeMirror) add indentation and closing brackets as you type: select all and type the code without leading spaces, then read the editor back to check it.${
     computer
       ? `
@@ -463,7 +472,7 @@ Current date: ${nowText()}.${placeText()}${factsSection(memories)}${chats && "\n
 - Use update_todos for tasks that need a checklist. Skip it for lookups, simple comparisons and follow-ups.
 - Verify: after anything that should change something (sent, saved, added, changed), confirm it from a fresh look at the page. What the page shows (a "Saved" note, the item in its new place) is enough: don't repeat the action or probe the site's code or API to double-check. Only claim what you confirmed (never promise an undo, trash, refund or recovery the site didn't show you), and put anything not done on a line starting with [blocked] with the reason.
 - Use save_file when the user wants a file or export, then summarize it briefly instead of pasting it again.
-- Never do arithmetic over more than a few numbers in your head: compute totals, averages and counts ${acting ? "with run_js" : "step by step in writing"} (or use the figure the page shows).
+- Never do arithmetic over more than a few numbers in your head: compute totals, averages and counts ${permission === 'full' ? "with run_js" : "step by step in writing"} (or use the figure the page shows).
 - [User follow-up] messages arrive mid-task: adjust right away. Earlier turns may start with a [Tool log] recorded by the app (never write one yourself). On long tasks old tool results may be cleared; re-run a tool if you need one again.
 - You have about ${maxIter} turns. Plan the shortest path and answer once you have what the user asked for.
 - When only a departure date is given, explicitly search one-way; when dates are flexible, limit any cheapest claim to the dates actually checked.
@@ -505,7 +514,6 @@ Current date and time: ${nowText()}.${placeText()}`;
 // what is found are dropped, so another brand, model or site is always another search.
 const SEARCH_FILLER = new Set('a al and at buy comprar con de del el en for from in la las lo los of on or para por precio price prices ram shop store the tienda venta with y'.split(' '));
 export function searchKey(query, country = '') {
-  const plain = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
   const sites = new Set();
   let q = plain(query).replace(/(^|\s)(-?)(?:site:)?((?:[a-z0-9-]+\.)+[a-z]{2,})(?:\/\S*)?(?=\s|$)/g, (m, sp, minus, host) => {
     sites.add(minus + host.replace(/^www\./, ''));
@@ -533,7 +541,7 @@ const DETOUR_TOOLS = new Set(['update_todos', 'delegate']);
 const DEEP = /\b(?:a fondo|in depth|in-depth|detailed|thorough|comprehensive|detallad[oa]s?|exhaustiv[oa]s?)\b/i;
 // A survey across many sources ("market research", "check every store", "todas las tiendas"): about
 // three minutes instead of the usual one, like a person would take to go through them all.
-export const RESEARCH = /\b(?:research\w*|investig\w*|relevamiento|survey|(?:pretty |bien |muy )?complet[eoa]s?|every (?:\w+ )?(?:store|shop|site|website|option|listing|seller)s?|check every|all (?:the )?(?:stores|shops|sites|websites|options|listings|sellers)|tod[oa]s (?:las |los )?(?:tiendas|sitios|webs|paginas|opciones|publicaciones|vendedores)|cada (?:tienda|sitio|web|pagina)|as many as|todo lo que (?:encuentres|puedas)|lo mas (?:que|posible))\b|\b(?:(?:the )?best\b[^.?\n]{0,60}?\b(?:under|below|for less than|up to)\s*(?:US\$|u\$s|usd|\$|€|£)?\s*\d|mejor(?:es)?\b[^.?\n]{0,60}?\b(?:por menos de|menos de|hasta|por debajo de|que no pase de)\s*(?:US\$|u\$s|usd|\$|€)?\s*\d)/i;
+export const RESEARCH = /\b(?:research\w*|investig\w*|relevamiento|(?:pretty|bien|muy) complet[eoa]s?|complete (?:list|comparison|report|guide|overview|analysis|study|picture)|(?:lista|listado|comparacion|comparativa|informe|analisis|busqueda|estudio|guia|panorama) (?:\w+ )?complet[oa]s?|(?:do|make|run|market|price|full|quick) (?:me )?(?:an? )?survey|survey (?:of|the|all|every)|every (?:\w+ )?(?:store|shop|site|website|option|listing|seller)s?|check every|all (?:the )?(?:stores|shops|sites|websites|options|listings|sellers)|tod[oa]s (?:las |los )?(?:tiendas|sitios|webs|paginas|opciones|publicaciones|vendedores)|cada (?:tienda|sitio|web|pagina)|as many as|todo lo que (?:encuentres|puedas)|lo mas (?:que|posible))\b|\b(?:(?:the )?best\b[^.?\n]{0,60}?\b(?:under|below|for less than|up to)\s*(?:US\$|u\$s|usd|\$|€|£)?\s*\d|mejor(?:es)?\b[^.?\n]{0,60}?\b(?:por menos de|menos de|hasta|por debajo de|que no pase de)\s*(?:US\$|u\$s|usd|\$|€)?\s*\d)/i;
 // "Don't open every listing": the user wants the search results, not a visit to each page.
 export const NO_OPEN = /\b(?:don'?t|do not|no|sin|without|never|nunca)\s+(?:need to\s+)?(?:open\w*|abr\w*|entr\w*|visit\w*|click\w*)\b[^.\n]{0,40}?\b(?:listings?|publicacion\w*|paginas?|pages?|links?|productos?|products?|avisos?|sites?|sitios?)\b/i;
 // Which pages "don't open" is about: each listing or product (a store's list pages are fine), or any page.
@@ -550,7 +558,8 @@ export function productPage(u) {
   const path = x.hostname.replace(/^www\./, '').startsWith('listado.') ? '' : x.pathname;
   if (!path || LIST_PAGE.test(x.hostname.replace(/^www\./, '') + x.pathname + x.search) && !/\/(?:producto|product|item|articulo|dp)\/[^/?#]+$/i.test(x.pathname)) return false;
   if (PRODUCT_PAGE.test(where)) return true;
-  const last = decodeURIComponent(x.pathname.split('/').filter(Boolean).pop() || '');
+  let last = x.pathname.split('/').filter(Boolean).pop() || '';
+  try { last = decodeURIComponent(last); } catch {} // a % of its own in the address
   return (last.match(/-/g) || []).length >= 4 && /\d/.test(last);
 }
 const RESEARCH_LONG_MS = 120000; // most work time for research; with the sweep it usually needs about half
@@ -614,7 +623,10 @@ ${l.page}`;
 }
 
 // Completed user/assistant pairs, with any mid-task follow-ups folded into the user turn.
-// The last few turns keep their tool results; older ones keep only the list of calls.
+// The last few turns keep their tool results; older ones keep only the list of calls. A long chat is sent up to
+// HISTORY_MAX characters: the newest turn whole, older ones cut short when they don't fit, then left out.
+const HISTORY_MAX = 200000;
+const OLDER = { user: 3000, assistant: 1500 };
 export function buildHistory(msgs) {
   const pairs = [];
   for (let i = 0; i + 1 < msgs.length; i += 2) {
@@ -622,7 +634,7 @@ export function buildHistory(msgs) {
     const a = msgs[i + 1];
     if (u.role === 'user' && a.role === 'assistant' && a.text) pairs.push([u, a]);
   }
-  return pairs.flatMap(([u, a], idx) => {
+  const turns = pairs.map(([u, a], idx) => {
     const steers = (a.steers || []).map((t) => `\n\n[User follow-up]: ${t}`).join('');
     const log = toolLogText(a.log, idx >= pairs.length - 3, idx === pairs.length - 1);
     return [
@@ -630,7 +642,24 @@ export function buildHistory(msgs) {
       { role: 'assistant', text: (log ? log + '\n\n' : '') + a.text },
     ];
   });
+  const size = (turn) => turn[0].text.length + turn[1].text.length;
+  const kept = [];
+  let room = HISTORY_MAX;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    let turn = turns[i];
+    if (kept.length && size(turn) > room) {
+      turn = turn.map((m, n) => ({ ...m, text: cutOld(n ? pairs[i][1].text : m.text, OLDER[m.role]) }));
+      if (size(turn) > room) break;
+    }
+    kept.unshift(turn);
+    room = Math.max(room - size(turn), kept.length === 1 ? HISTORY_MAX / 5 : 0); // one huge turn leaves some for the others
+  }
+  const out = kept.flat();
+  const gone = turns.length - kept.length;
+  if (gone) out[0] = { ...out[0], text: `[Rold app note: this chat is long, and its first ${gone} question${gone > 1 ? 's' : ''} and answer${gone > 1 ? 's' : ''} are not included. If the user refers to something you don't see here, say so.]\n\n${out[0].text}` };
+  return out;
 }
+const cutOld = (text, max) => (text.length > max ? `${text.slice(0, max)}\n[Older message, cut here.]` : text);
 
 function logArgs(args) {
   const s = JSON.stringify(args || {});
@@ -806,8 +835,6 @@ export async function execTool(tools, name, args, ctx, ui) {
       } catch { /* Ignore invalid source addresses. */ }
     }
   }
-  // Rold's own web search (models without a built-in one): the reply checks treat it like a
-  // built-in search, so every model's answers go through the same checks.
   if (!r.isError && name === 'survey') ctx.surveyed = true;
   // The sweep has done that search: a blocked page is no reason for another round.
   if (ctx.surveyed && r.isError) r.content = r.content.replace(/ Its pages can still be found with web_search: site:[^\n]*/g, ' The sweep already searched for its pages.');
@@ -936,13 +963,13 @@ export async function blankCheck(text, tools, ctx, ui) {
 // { message, hideDraft, reads } to send `message` back and ask again. With hideDraft, the loop
 // leaves the draft reply out, so the next answer reads as a first answer.
 // `pages` = { cited, opened, found } from the reply's own citations and built-in searches.
-async function replyCheck({ text, pages = {}, nativeCalls = 0, last, userText, tools, ctx, ui }) {
+async function replyCheck({ text, pages = {}, last, userText, tools, ctx, ui }) {
   const blanks = await blankCheck(text, tools, ctx, ui);
   if (blanks) return blanks;
   // The sweep brought the text of dozens of pages: reading two of them again and answering "from them
   // only" threw the rest of the comparison away.
   if (last || ctx.surveyed) return null;
-  const searched = nativeCalls > 0 || (ctx.searches || 0) > 0;
+  const searched = (ctx.searches || 0) > 0; // the web: a command or a file is not something to cite
   const all = {
     cited: [...(pages.cited || []), ...textLinks(text)],
     opened: pages.opened || [],
@@ -1070,7 +1097,7 @@ function turnTimer(timing, turn, effort) {
     got() { end = performance.now(); },
     finish(calls, firstTextMs) {
       const now = performance.now();
-      timing({ turn, effort: effort ?? 'default', requestMs: Math.round((end || now) - start), calls, nativeCalls: 0, nativeMs: 0, toolMs: end ? Math.round(now - end) : 0, firstTextMs });
+      timing({ turn, effort: effort ?? 'default', requestMs: Math.round((end || now) - start), calls, toolMs: end ? Math.round(now - end) : 0, firstTextMs });
     },
   };
 }
@@ -1078,7 +1105,7 @@ function turnTimer(timing, turn, effort) {
 // ---------------------------------------------------------------------------
 // The agent loop. There is one, for every model: what Rold does (tools, checks, time budget,
 // links) lives here. cliAdapter only translates to and from the coding agent CLIs:
-//   send({ last, turn, signal }) -> { text, calls: [{ id, name, args }], pages, nativeCalls, stop, stopNote }
+//   send({ last, turn, signal }) -> { text, calls: [{ id, name, args }], pages, stop, stopNote }
 //       stop: 'done' (answered), 'tools' (wants tools), 'length' | 'refusal' (cut short; stopNote says so)
 //   retry(note, hideDraft)     asks for the reply again with an app note (hideDraft: the user never saw it)
 //   results(calls, rs, notes)  adds the tool results, then the notes
@@ -1115,7 +1142,7 @@ async function runTurns(api, { tools, userText, ui, ctx, signal, maxIter: turns 
     if (newReply) ctx.replyMs = [...(ctx.replyMs || []), Date.now() - asked];
 
     if (!r.calls.length && r.stop === 'done') {
-      const check = await replyCheck({ text: r.text, pages: r.pages, nativeCalls: r.nativeCalls, last, userText, tools, ctx, ui });
+      const check = await replyCheck({ text: r.text, pages: r.pages, last, userText, tools, ctx, ui });
       if (check) {
         api.finish(check.reads || 0);
         api.clear();
@@ -1184,7 +1211,7 @@ function draftPreview(write) {
       pending += delta || '';
       const now = performance.now();
       if (now - lastPaint < 100) return;
-      const text = tidy(pending.split(/^\s*`{3,}/m, 1)[0].replace(/[^]*$/, '')).trimEnd();
+      const text = tidy(pending.split(/^\s*`{3,}/m, 1)[0]).trimEnd();
       if (!text.trim() || text === visible) return;
       lastPaint = now;
       visible = text;
@@ -1209,15 +1236,14 @@ function draftPreview(write) {
 // (native/host.mjs), which gives Rold the same messages for all of them. The agent runs its own turn
 // loop there, and every call to one of Rold's tools stops here: this adapter hands the calls to
 // runLoop like any other model's, so Rold's checks, time budget and notes apply the same way. The
-// agent's own tools (web search; files and terminal when the user picks that mode) run inside it
-// and show as steps.
+// agent's own tools (files and terminal, when the user picks that mode) run inside it and show as steps.
 
 const AGENT_HOST = 'com.rold.claude'; // the bridge's registered name (kept from 0.13 setups)
 export const CLI_NAMES = { claude: 'Claude Code', opencode: 'OpenCode', codex: 'Codex' };
 // Rold 1.0.2 and later speak the bridge's second version, for every CLI.
 // The newest bridge: its HOST_VERSION and the Rold release that carries it (rold-bridge.tgz). Only
 // releases that change the bridge have one; store/check-bridge.mjs checks this when releasing.
-export const BRIDGE = { host: 7, release: '1.4.0' };
+export const BRIDGE = { host: 8, release: '1.6.0' };
 const SELF_UPDATE = 6; // the first bridge that can update itself
 export const bridgeOutdated = (host) => host > 0 && host < BRIDGE.host;
 export const bridgeSelfUpdates = (host) => host >= SELF_UPDATE;
@@ -1230,13 +1256,13 @@ export const cliSetup = () => "Rold's bridge isn't set up on this computer yet. 
 
 // nativeMessaging is a required permission, so the bridge can be reached (and found as soon as
 // the setup command runs) without the user allowing anything first.
-export async function nativeRuntime() {
+export function nativeRuntime() {
   const rt = globalThis.chrome?.runtime;
   return rt?.connectNative ? rt : null;
 }
 
-async function agentPort(cli) {
-  const rt = await nativeRuntime();
+function agentPort(cli) {
+  const rt = nativeRuntime();
   if (!rt) throw new Error(`This browser doesn't let Rold talk to ${CLI_NAMES[cli]} on this computer.`);
   const port = rt.connectNative(AGENT_HOST);
   const queue = [];
@@ -1251,7 +1277,11 @@ async function agentPort(cli) {
     async next(signal, wait = 0) {
       const until = wait ? Date.now() + wait : 0;
       while (!queue.length) {
-        if (gone) throw new Error(/not found|forbidden|not registered|no such native application/i.test(gone) ? cliSetup(cli) : `${CLI_NAMES[cli]} stopped: ${gone}`);
+        if (gone) {
+          // The bridge isn't on this computer, or it was set up for another copy of Rold and the browser refuses it.
+          const missing = /not found|forbidden|not registered|no such native application/i.test(gone);
+          throw Object.assign(new Error(missing ? cliSetup() : `${CLI_NAMES[cli]} stopped: ${gone}`), { missing });
+        }
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         if (until && Date.now() >= until) return null;
         await new Promise((r) => { wake = r; setTimeout(r, until ? Math.min(1000, Math.max(1, until - Date.now())) : 1000); });
@@ -1282,7 +1312,7 @@ export async function warmAgent(settings) {
   if (cli !== 'codex' || !cfg?.connected || !cfg.model || warmed) return;
   const slot = warmed = { cli, port: null, timer: null };
   try {
-    const port = await agentPort(cli);
+    const port = agentPort(cli);
     port.post({ type: 'warm', cli, model: cfg.model.trim() });
     slot.port = port;
     slot.timer = setTimeout(() => { if (warmed === slot) warmed = null; port.close(); }, WARM_MS);
@@ -1299,7 +1329,7 @@ function takeWarm(cli) {
 // Checks that the bridge and the agent's command work: { version, models? } or throws. When the
 // bridge did answer, the error says which one it is (err.host), so its update can still be offered.
 export async function agentHello(cli) {
-  const port = await agentPort(cli);
+  const port = agentPort(cli);
   try {
     const timeout = AbortSignal.timeout(90000);
     port.post({ type: 'hello', cli });
@@ -1308,20 +1338,49 @@ export async function agentHello(cli) {
       if (m.type !== 'hello') continue;
       const host = m.host || 1; // the first bridge didn't say
       if (host < 3) throw Object.assign(new Error(BRIDGE_OLD), { host });
-      if (m.error || !(m.version || m.claude)) throw Object.assign(new Error(m.error || cliSetup(cli)), { host });
-      return { ...m, version: m.version || m.claude };
+      if (m.error || !m.version) throw Object.assign(new Error(m.error || cliSetup()), { host });
+      return m;
     }
   } finally {
     port.close();
   }
 }
 
-// Which bridge is installed, asked through a CLI that is connected.
-export const bridgeVersion = async (cli) => (await agentHello(cli)).host;
+// Which bridge is installed, whatever CLIs are. Throws when this copy of Rold can't reach one (err.missing).
+export async function bridgeVersion() {
+  const port = agentPort('claude');
+  try {
+    const timeout = AbortSignal.timeout(30000); // bridges before 8 don't know `only` and look at the CLI too
+    port.post({ type: 'hello', cli: 'claude', only: 'host' });
+    for (;;) {
+      const m = await port.next(timeout).catch((e) => { throw e.name === 'AbortError' ? new Error("The bridge didn't answer. Try again.") : e; });
+      if (m.type === 'hello') return m.host || 1; // the first bridge didn't say
+    }
+  } finally {
+    port.close();
+  }
+}
+
+// The computer's own window to choose a folder, opened by the bridge (a browser never says where a folder is).
+// Its path, or '' when the user closed it.
+export const bridgePicksFolder = (host) => host >= 8;
+export async function pickFolder(current) {
+  const port = agentPort('claude');
+  try {
+    port.post({ type: 'folder', current });
+    for (;;) {
+      const m = await port.next();
+      if (m.type === 'error' || m.error) throw new Error(m.error || m.message);
+      if (m.type === 'folder') return m.path || '';
+    }
+  } finally {
+    port.close();
+  }
+}
 
 // Asks the installed bridge to update itself, then checks that the new one answers.
-export async function updateBridge(cli) {
-  const port = await agentPort(cli);
+export async function updateBridge() {
+  const port = agentPort('claude');
   try {
     const timeout = AbortSignal.timeout(150000);
     port.post({ type: 'update', release: BRIDGE.release });
@@ -1333,7 +1392,7 @@ export async function updateBridge(cli) {
   } finally {
     port.close();
   }
-  const host = await bridgeVersion(cli);
+  const host = await bridgeVersion();
   if (bridgeOutdated(host)) throw new Error('The bridge did not change. Try again.');
   return host;
 }
@@ -1390,7 +1449,7 @@ Rold's tools are named ${TOOL_PREFIX[cli]}<name> in this app: when these instruc
 const base = (p) => String(p || '').split(/[\\/]/).pop();
 function nativeStep(name, input = {}, kind = '') {
   const cut = (s, n = 90) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
-  if (name === 'WebSearch' || kind === 'search' && input.query) return { kind: 'search', label: `Searched “${cut(input.query, 70)}”` };
+  if (kind === 'search' && input.query) return { kind: 'search', label: `Searched “${cut(input.query, 70)}”` };
   if (/^(?:Bash|PowerShell|Shell|bash)$/.test(name) || kind === 'execute') return { kind: 'code', label: `Ran ${cut(input.description || input.command || name)}` };
   if (name === 'Read' || kind === 'read') return { kind: 'file', label: `Read ${base(input.file_path || input.filePath || input.path) || cut(name, 60)}` };
   if (/^write$/i.test(name)) return { kind: 'file', label: `Wrote ${base(input.file_path || input.filePath || input.filepath) || 'a file'}` };
@@ -1458,7 +1517,7 @@ function cliAdapter({ route, tools, system, history, userText, images, ui, ctx }
   }
 
   async function begin(text, { effort = route.effort || '', withTools = true } = {}) {
-    port = takeWarm(cli) || await agentPort(cli);
+    port = takeWarm(cli) || agentPort(cli);
     port.post({
       type: 'start', cli, model: route.model, effort, files: !!route.files, folder: route.folder || '',
       system: withTools ? system + toolNames(cli) + (route.files ? FILES_SECTION : '') : writerPrompt(ctx.settings?.instructions, ctx.memories),
@@ -1477,8 +1536,7 @@ function cliAdapter({ route, tools, system, history, userText, images, ui, ctx }
 
   async function permission(m, signal) {
     let ok = false;
-    if (m.tool === 'WebSearch') ok = true; // searching changes nothing
-    else if (ctx.permission === 'read') ok = false;
+    if (ctx.permission === 'read') ok = false;
     else if (!route.files) ok = false; // the default mode has no file or terminal tools; never allow one
     else ok = !!(await ctx.confirm?.(permissionText(m.tool, m.input)));
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -1510,7 +1568,6 @@ function cliAdapter({ route, tools, system, history, userText, images, ui, ctx }
       let text = '';
       const calls = [];
       const pages = { cited: [], opened: [], found: [] };
-      let nativeCalls = 0;
       let stop = '';
       // OpenCode hands over the calls of one reply one at a time: SAME_REPLY_MS lets the rest of them come.
       const due = canHurry() ? Date.now() + (ctx.writeSoon ? SAME_REPLY_MS : ctx.question ? Math.min(LIMITS.stall, LIMITS.question) : LIMITS.stall) : 0;
@@ -1530,7 +1587,6 @@ function cliAdapter({ route, tools, system, history, userText, images, ui, ctx }
         if ((m.type === 'error' || m.type === 'exit') && await restart(m.message || 'stopped', signal)) continue;
         if (/^(?:text|call|native|permission)$/.test(m.type)) heard = true;
         if (m.type === 'error') throw new Error(m.message);
-        if (m.type === 'event') throw new Error(BRIDGE_OLD); // only the bridge's first version sends these
         if (m.type === 'exit') throw new Error(`${CLI_NAMES[cli]} stopped${m.code != null ? ` (code ${m.code})` : ''}${m.stderr ? `: ${m.stderr}` : '.'}`);
         if (m.type === 'permission') { await permission(m, signal); continue; }
         if (m.type === 'text') { text += m.delta; preview?.text(m.delta); continue; }
@@ -1546,7 +1602,6 @@ function cliAdapter({ route, tools, system, history, userText, images, ui, ctx }
           text = '';
           preview?.clear();
           preview = draftPreview(ui.preview);
-          nativeCalls++;
           ownTools = true;
           steps.set(m.id, { name: m.name, id: ui.step({ ...nativeStep(m.name, m.input, m.kind), status: 'running' }) });
           ui.log?.({ name: m.name, args: logArgs(m.input || {}), result: '' });
@@ -1557,12 +1612,6 @@ function cliAdapter({ route, tools, system, history, userText, images, ui, ctx }
           if (!s) continue;
           steps.delete(m.id);
           if (s.id != null) ui.updateStep(s.id, { status: m.isError ? 'error' : 'done', detail: m.isError ? String(m.text || '').slice(0, 300) : '' });
-          if (s.name === 'WebSearch') {
-            for (const [, title, url] of String(m.text || '').matchAll(/"title":"((?:[^"\\]|\\.)*)","url":"(https?:[^"]+)"/g)) {
-              ui.source({ title: title.replace(/\\(.)/g, '$1'), url });
-              pages.found.push(url);
-            }
-          }
           continue;
         }
         if (m.type === 'turn_end') {
@@ -1575,7 +1624,7 @@ function cliAdapter({ route, tools, system, history, userText, images, ui, ctx }
       if (calls.length) stop = 'tools';
       const stopNote = stop === 'refusal' ? '\n\n_The model declined to continue this request._'
         : stop === 'length' ? '\n\n_(Response cut off at the length limit.)_' : '';
-      return { text, calls, pages, nativeCalls, stop, stopNote };
+      return { text, calls, pages, stop, stopNote };
     },
     // The agent keeps every reply it wrote, so a hidden draft is described instead of removed.
     retry(note, hideDraft) {
@@ -1675,7 +1724,7 @@ const CHOICE = /\b(?:cual (?:me |te |nos )?(?:conviene|recomend\w*|es mejor|elij
 const LISTED = /\b(?:horarios?|salidas?|partidas?|arribos?|funcion(?:es)?|cartelera|peliculas?|cine|obras?|recital(?:es)?|vuelos?|pasajes?|ferry|barcos?|buquebus|bus(?:es)?|omnibus|tren(?:es)?|schedules?|timetables?|departures?|showtimes?|movies?|concerts?|flights?|trains?)\b/i;
 export function wantsPresearch(text) {
   const t = String(text || '').trim();
-  const plain = t.normalize('NFD').replace(/\p{M}/gu, '');
+  const plain = noAccents(t);
   return t.length >= 6 && t.length <= 140 && NEEDS_WEB.test(plain) && !PAST_CHAT.test(plain) && !ACTION.test(plain) && !DEEP.test(plain) && !DATED.test(plain) && !(DAY_WORD.test(plain) && SLOT.test(plain)) && !/[\r\n]|https?:\/\/|\b(?:rold|mi|my)\b/i.test(plain);
 }
 // Offers are compared across sellers: more pages, a little less of each.
@@ -1732,8 +1781,11 @@ Reply with the title only: no quotes, no period at the end, no emoji, no "Title:
 export function cleanTitle(raw) {
   let t = String(raw || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim().split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
     .find((line, i, all) => !(line.endsWith(':') && all[i + 1])) || ''; // "Title for the request:" goes before the title
-  t = t.replace(/^(?:#+\s*|\*\*|title\s*:\s*|t[ií]tulo\s*:\s*)/i, '').replace(/\*\*$/, '');
-  t = t.replace(/^["'“”«»`]+|["'“”«»`]+$/g, '').replace(/[.。]+$/, '').replace(/\s+/g, ' ').trim();
+  t = t.replace(/^(?:#+\s*|\*\*|title\s*:\s*|t[ií]tulo\s*:\s*)/i, '').replace(/\*\*$/, '').replace(/[.。]+$/, '');
+  // Quotes around the whole title go; the ones of a word in it (Meaning of "carpe diem") stay.
+  const Q = /["“”«»`]/g;
+  if ((t.match(Q) || []).length % 2 || /^(["'“«`]+)[^"“”«»`]*["'”»`]+$/.test(t)) t = t.replace(/^["'“”«»`]+|["'“”«»`]+$/g, '');
+  t = t.replace(/[.。]+$/, '').replace(/\s+/g, ' ').trim();
   if (!t || t.length > 80) return '';
   return t;
 }
@@ -1751,8 +1803,8 @@ const SPANISH_ONE = /\b(?:cual|cuanto|cuanta|cuesta|donde|precio|precios|hoy|mej
 export async function languageOf(text) {
   const words = String(text || '').replace(/https?:\/\/\S+/g, ' ').split(/\s+/)
     .filter((w) => w && !/[\d/\\_@]|\w\.\w|[a-z][A-Z]/.test(w)).join(' ');
-  const plain = words.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
-  const count = (re) => new Set(plain.match(re) || []).size;
+  const said = plain(words);
+  const count = (re) => new Set(said.match(re) || []).size;
   const en = count(ENGLISH);
   const es = count(SPANISH);
   let found = null;
@@ -1766,8 +1818,8 @@ export async function languageOf(text) {
   if (found?.sure && words.split(/\s+/).length >= 8) return nameOf(found.code);
   if (en >= 2 && en > es) return 'English';
   if (es >= 2 && es > en && !/[ãõçêàèùœ]/i.test(words) && !(found && ['pt', 'fr', 'it', 'gl', 'ca'].includes(base(found.code)))) return 'Spanish';
-  if (!es && ENGLISH_ONE.test(plain)) return 'English';
-  if (!en && SPANISH_ONE.test(plain)) return 'Spanish';
+  if (!es && ENGLISH_ONE.test(said)) return 'English';
+  if (!en && SPANISH_ONE.test(said)) return 'Spanish';
   const reads = (globalThis.navigator?.languages || []).map(base);
   return found && reads.includes(base(found.code)) ? nameOf(found.code) : '';
 }
@@ -1829,7 +1881,7 @@ export async function runAgent({ settings, history, userText, images = [], ui, s
   // Every model searches with Rold's own web_search (Exa, with page text). Side by side on the same
   // questions, Claude's built-in search found fewer stores and prices, and with an API key the
   // providers' searches are billed on top of the model; the setting that chose them is gone.
-  const plainText = userText.normalize('NFD').replace(/\p{M}/gu, '');
+  const plainText = noAccents(userText);
   const deep = mode === 'routine' || DEEP.test(plainText);
   const research = !deep && !quick && !priorChoice && !guideTurn && RESEARCH.test(plainText);
   // A question to look up (not a task to carry out on a page): it gets told when it has looked enough.

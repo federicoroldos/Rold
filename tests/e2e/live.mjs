@@ -4,41 +4,23 @@
 //
 //   SRC="%LOCALAPPDATA%/Microsoft/Edge/User Data/Default/Local Extension Settings/<id>" \
 //   PROFILE=<test profile dir> node e2e/live.mjs "question" ["question 2" ...]
-// Env: BROWSER (msedge.exe), EFFORT (high), PROVIDER and MODEL (keep the user's), OUT (json file),
+// Env: BROWSER, EFFORT (high), PROVIDER and MODEL (keep the user's), OUT (json file),
 // HEADFUL=1, TZ_EMU, TIMING=1, READ_ONLY=1.
-// PROVIDER=claudecli, opencodecli or codexcli uses that coding agent CLI on this computer (run
-// node native/install.mjs <id> with the id this prints first). CLAUDE_MODE=files turns on
+// PROVIDER=claudecli, opencodecli or codexcli uses that coding agent CLI on this computer. CLAUDE_MODE=files turns on
 // files and terminal in CLAUDE_FOLDER, and AUTO_APPROVE=1 approves what Rold asks (only for test
 // folders).
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-const puppeteer = (await import('puppeteer-core')).default;
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const REPO = path.resolve(HERE, '../..');
+import { launchRold, sleep } from '../browser.mjs';
 const CLI_MODELS = { claudecli: 'claude-sonnet-5-6', opencodecli: 'opencode/deepseek-v4.1-flash-free', codexcli: '' };
 const CLAUDE = process.env.PROVIDER in CLI_MODELS;
-const EXT = REPO;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const exe = process.env.BROWSER || [process.env['PROGRAMFILES(X86)'], process.env.PROGRAMFILES].map((p) => `${p}/Microsoft/Edge/Application/msedge.exe`).find((p) => fs.existsSync(p));
 const PROFILE = process.env.PROFILE;
 const SRC = process.env.SRC;
 const EFFORT = process.env.EFFORT || 'high';
 const TIMEOUT = Number(process.env.TIMEOUT_S || 480) * 1000;
 if (!PROFILE) { console.error('Set PROFILE'); process.exit(2); }
 
-const launch = () => puppeteer.launch({
-  executablePath: exe, headless: process.env.HEADFUL ? false : 'new', userDataDir: PROFILE,
-  ignoreDefaultArgs: ['--disable-extensions', '--enable-automation', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding'],
-  args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, '--no-first-run', '--edge-skip-compat-layer-relaunch', '--window-size=1280,900',
-    ...(process.env.HEADFUL ? [] : ['--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0'])],
-  defaultViewport: null,
-});
-const swOf = (b) => b.waitForTarget((t) => t.type() === 'service_worker' && t.url().startsWith('chrome-extension://') && /background\.js$/.test(t.url()), { timeout: 20000 });
-
-let browser = await launch();
-let swT = await swOf(browser);
-const id = new URL(swT.url()).host;
+let { browser, sw, id, base } = await launchRold({ profile: PROFILE });
 const dest = path.join(PROFILE, 'Default', 'Local Extension Settings', id);
 if (SRC && !fs.existsSync(path.join(PROFILE, '.copied'))) {
   await browser.close();
@@ -46,12 +28,9 @@ if (SRC && !fs.existsSync(path.join(PROFILE, '.copied'))) {
   fs.mkdirSync(dest, { recursive: true });
   for (const f of fs.readdirSync(SRC)) if (f !== 'LOCK') fs.copyFileSync(path.join(SRC, f), path.join(dest, f));
   fs.writeFileSync(path.join(PROFILE, '.copied'), new Date().toISOString());
-  browser = await launch();
-  swT = await swOf(browser);
+  ({ browser, sw } = await launchRold({ profile: PROFILE }));
 }
-const sw = await swT.worker();
 const run = (fn, ...a) => sw.evaluate(fn, ...a);
-const base = `chrome-extension://${id}`;
 console.log('extension id', id);
 const results = [];
 let previousPermission;
@@ -62,9 +41,10 @@ try {
       const m = model || claude.model;
       if (!m) throw new Error(`Set MODEL for ${provider}.`);
       const efforts = provider === 'opencodecli' && !claude.effortSet ? [] : ['low', 'medium', 'high', 'xhigh', 'max'];
-      s.providers[provider] = { ...(s.providers[provider] || {}), connected: true, model: m, models: [m], mode: claude.mode, folder: claude.folder,
+      s.providers[provider] = { ...(s.providers[provider] || {}), connected: true, model: m, models: [m], mode: claude.mode,
         efforts: { [m]: efforts }, vision: { [m]: provider !== 'opencodecli' } };
     }
+    if (claude.folder) s.folder = claude.folder;
     if (provider) {
       if (!s.providers?.[provider]) throw new Error(`No provider "${provider}" in the copied settings.`);
       s.provider = provider;

@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 // for the browser API (no tool in these scripts touches it).
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rold-loop-'));
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true })); // also when a test fails
 fs.cpSync(path.join(ROOT, 'js'), tmp, { recursive: true });
 fs.writeFileSync(path.join(tmp, 'package.json'), '{"type":"module"}');
 const deep = () => new Proxy(function () {}, {
@@ -141,11 +142,6 @@ for (const cli of ['claude', 'codex', 'opencode']) {
   });
 }
 
-await test('citation marker cleanup preserves line breaks', async () => {
-  const { answer } = await cliChat((m, emit) => { if (m.type === 'user') said('First row\nciteturn0search0Second row ([source](https://example.com))').forEach(emit); });
-  assert.match(answer, /First row\nSecond row/);
-});
-
 await test('a memory answer that calls a past event "not yet played" is sent back once', async () => {
   let n = 0;
   const { answer, posted } = await cliChat((m, emit) => {
@@ -183,15 +179,6 @@ await test('claude code: default mode refuses file and terminal tools without as
   assert.match(answer, /Argentina/);
   assert.equal(asked.length, 0);
   assert.equal(posted.find((m) => m.type === 'permission').allow, false);
-});
-
-await test('claude code: its web search runs without asking', async () => {
-  const { posted, asked } = await cliChat((m, emit) => {
-    if (m.type === 'user') emit({ type: 'permission', requestId: 'p1', tool: 'WebSearch', input: { query: 'mundial 2022' } });
-    if (m.type === 'permission') said(LINKED).forEach(emit);
-  });
-  assert.equal(asked.length, 0);
-  assert.equal(posted.find((m) => m.type === 'permission').allow, true);
 });
 
 await test('claude code: files and terminal asks the user first', async () => {
@@ -286,18 +273,11 @@ await test('warming only happens for Codex', async () => {
   assert.ok(!posted.some((m) => m.type === 'warm'));
 });
 
-await test("the bridge's first version asks to run the installer again", async () => {
-  await assert.rejects(cliChat((m, emit) => {
-    if (m.type === 'user') emit({ type: 'event', ev: { type: 'system', subtype: 'init' } });
-  }), /out of date.*Run the command from Settings/);
-});
-
 await test('a bridge that stops says so', async () => {
   await assert.rejects(cliChat((m, emit) => {
     if (m.type === 'user') emit({ type: 'exit', code: 1, stderr: 'opencode: not signed in' });
   }, { cli: 'opencode' }), /OpenCode stopped \(code 1\): opencode: not signed in/);
 });
-
 
 await test('the latest turn replays the text of the pages it read, so a follow-up needs no re-read', async () => {
   const msgs = [
@@ -341,7 +321,7 @@ await test('"the best X under Y" is research; a question about what is near gets
     assert.ok(RESEARCH.test(plain(q)), q);
   for (const q of ['mejor celular 2026', 'the best way to cook rice', 'completamente seguro?'])
     assert.ok(!RESEARCH.test(plain(q)), q);
-  const { nearHere } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);
+  const { nearHere } = await import(pathToFileURL(path.join(tmp, 'search.js')).href);
   const uy = { zone: 'America/Montevideo', country: 'UY', name: 'Uruguay' };
   assert.equal(nearHere('pizzería cerca para cenar hoy', uy), 'pizzería cerca para cenar hoy Montevideo, Uruguay');
   assert.equal(nearHere('farmacia abierta ahora', uy), 'farmacia abierta ahora Montevideo, Uruguay');
@@ -367,7 +347,7 @@ await test('"don\'t open the listings": product pages are refused, store list pa
   assert.equal(all.isError, true, '"don\'t open the pages" reads nothing');
 });
 await test('a page shown one day at a time (Hoy / Mañana tabs) is marked, so another day gets picked on the page', async () => {
-  const { dayTabs } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);
+  const { dayTabs } = await import(pathToFileURL(path.join(tmp, 'reading.js')).href);
   assert.ok(dayTabs('## Arribos y Partidas\nlun, 21 dic\nHoy\nmar, 22 dic\nMañana\nmié, 23 dic\nPasado mañana\n| Colonia | 11:20 |'));
   assert.ok(dayTabs('Showtimes\nToday\nTomorrow\nSat 26'));
   assert.ok(!dayTabs('El dólar hoy cotiza a $42,55. Mañana abre el mercado.'));
@@ -377,7 +357,7 @@ await test('a page shown one day at a time (Hoy / Mañana tabs) is marked, so an
 });
 
 await test('Exa search results keep their page text, date and address; a rate limit is an error', async () => {
-  const { parseExa } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);
+  const { parseExa } = await import(pathToFileURL(path.join(tmp, 'search.js')).href);
   const text = 'Title: Notebook Chuwi 14 Core I9 32gb 1tb\nURL: https://pcstore.com.uy/Notebook-Chuwi\nPublished: 2026-09-29T10:00:00.000Z\nAuthor: N/A\nHighlights:\n# Notebook Chuwi\n\n  USD 979  \n\n...\n\nSolo quedan 3 unidades\n'
     + '\n---\n\nTitle: Sin fecha\nURL: https://exm.com.uy/producto/x/\nPublished: N/A\nAuthor: N/A\nHighlights:\n' + 'Lenovo 32GB '.repeat(300)
     + '\n---\n\nTitle: Not a page\nURL: telegram:@x\nHighlights:\nskip me\n';
@@ -549,7 +529,7 @@ await test('a rate is not a purchase, and a schedule with every day in its text 
   const { RATE } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
   for (const q of ['a cuanto esta el dolar hoy en uruguay', 'cuánto vale el euro', 'cotización del real', 'bitcoin today']) assert.ok(RATE.test(q), q);
   for (const q of ['cuanto sale un iphone 17 en dolares', 'precio de un aire acondicionado', 'cuanto esta el pasaje a colonia']) assert.ok(!RATE.test(q), q);
-  const { DAYS_INSIDE } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);
+  const { DAYS_INSIDE } = await import(pathToFileURL(path.join(tmp, 'reading.js')).href);
   assert.ok(DAYS_INSIDE.test('[Another day, 2026-12-23: hidden on the page until it is picked] Funciones'));
   assert.ok(!DAYS_INSIDE.test('Hoy Mañana'));
 });
@@ -603,15 +583,16 @@ await test('the answer after a sweep is kept whole: no page is read again to rew
 });
 
 await test('an Exa key without credit is set aside: the sweep goes on with the free allowance, and says so', async () => {
-  const { TOOLS, searchExa } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);
+  const { TOOLS } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href), { searchExa } = await import(pathToFileURL(path.join(tmp, 'search.js')).href);
   const fetchWas = globalThis.fetch;
   const nowWas = Date.now;
   const start = nowWas() + 2 * 3600e3; // past any pause an earlier test left
   Date.now = () => start + (nowWas() - start + 2 * 3600e3);
   let paid = 0;
   let free = 0;
-  globalThis.fetch = async (u) => {
-    if (/exaApiKey=/.test(String(u))) { paid++; return new Response(JSON.stringify({ result: { isError: true, content: [{ text: 'web_search_exa error (402): No API credits available.' }] } })); }
+  globalThis.fetch = async (u, init) => {
+    assert.ok(!/key/i.test(String(u)), 'the key never goes in the address');
+    if (new Headers(init?.headers).get('x-api-key')) { paid++; return new Response(JSON.stringify({ result: { isError: true, content: [{ text: 'web_search_exa error (402): No API credits available.' }] } })); }
     free++;
     return new Response(JSON.stringify({ result: { content: [{ text: 'Title: Aire LG 12000\nURL: https://tienda.com.uy/lg\nUSD 590 Uruguay' }] } }));
   };
@@ -882,7 +863,8 @@ await test('a file from anywhere brings in only what a chat has', async () => {
 
 await test('one chat to hand over leaves out what the Share window leaves out', async () => {
   const c = talk('s', 'S', ['q', 'a']);
-  Object.assign(c.messages[1], { log: [{ name: 'read_tab', result: 'private' }], images: ['data:image/png;base64,AAAA'], steps: [{ kind: 'read', label: 'bank' }], sources: [{ url: 'https://a.com' }] });
+  Object.assign(c.messages[1], { log: [{ name: 'read_tab', result: 'private' }], images: ['data:image/png;base64,AAAA'], steps: [{ kind: 'read', label: 'bank' }], sources: [{ url: 'https://a.com' }, { url: 'https://mail.example/private' }] });
+  c.messages[1].text = 'See [A](https://a.com).';
   const out = exportFile([c], { share: { sources: true, steps: 'summary', screenshots: false, files: false } });
   assert.ok(!/private|base64|bank/.test(out) && out.includes('https://a.com'));
 });
@@ -1049,11 +1031,14 @@ await test('a chat title goes in the language of the message, whatever a product
     assert.equal(await languageOf('dolar hoy'), 'Spanish');
     assert.equal(cleanTitle('English title for the menu request:\n\nLe Monde menu sections'), 'Le Monde menu sections');
     assert.equal(cleanTitle('Radiance vs Strata'), 'Radiance vs Strata');
+    assert.equal(cleanTitle('Meaning of "carpe diem"'), 'Meaning of "carpe diem"');
+    assert.equal(cleanTitle('"Lisbon in a day"'), 'Lisbon in a day');
+    assert.equal(cleanTitle('“Lisbon in a day”.'), 'Lisbon in a day');
   } finally { globalThis.chrome = before; Object.defineProperty(globalThis, 'navigator', nav); }
 });
 
 await test('Guard lets a popup be closed and cookies be turned down, and still asks for the rest', async () => {
-  const { crucialClick } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);
+  const { crucialClick } = await import(pathToFileURL(path.join(tmp, 'actions.js')).href);
   const pop = { submit: true, floats: true };
   for (const label of ['No, thanks', 'No gracias', 'Close', 'Cerrar', '×', 'Not now', 'Skip ad', 'Más tarde']) assert.ok(!crucialClick({ ...pop, label }), label);
   for (const label of ['Reject all', 'Solo necesarias', 'Confirm my choices', 'Guardar preferencias']) assert.ok(!crucialClick({ submit: true, consent: true, label }), label);
@@ -1065,5 +1050,273 @@ await test('Guard lets a popup be closed and cookies be turned down, and still a
   for (const label of ['Subscribe', 'Delete account', 'Close account and delete', 'Sign up']) assert.ok(crucialClick({ ...pop, consent: true, label }), label);
 });
 
-fs.rmSync(tmp, { recursive: true, force: true });
+await test('Guard asks before buying, paying, sending or deleting, however the button says it', async () => {
+  const { crucialClick, crucialKey } = await import(pathToFileURL(path.join(tmp, 'actions.js')).href);
+  const button = (label) => ({ tag: 'button', label });
+  for (const label of ['Finalizar compra', 'Comprá ahora', 'Compra ahora', 'Pagá', 'Pague aquí', 'Confirmá', 'Confirmo', 'Checkout', 'Check out now', 'Realizar pedido', 'Hacer el pedido', 'Tramitar pedido',
+    'Transferir', 'Transferí', 'Enviá', 'Envíe', 'Eliminá', 'Borrá', 'Publicá', 'Reservá', 'Contratar', 'Suscribirme', 'Suscribite', 'Cancelar suscripción', 'Cancel my subscription', 'Close account', 'Cerrar cuenta',
+    'Dar de baja', 'Deactivate', 'Continue to payment', 'Continuar con el pago', 'Share', 'Compartir', 'Merge pull request', 'Deploy', 'Place order', 'Buy now', 'Excluir', 'Bezahlen', 'Löschen', 'Acheter', 'Acquista ora']) assert.ok(crucialClick(button(label)), label);
+  // Looking around, a cart and the next page don't stop for it.
+  for (const label of ['Agregar al carrito', 'Add to cart', 'Buscar', 'Search', 'Ver más', 'Siguiente', 'Next', 'Mis compras', 'Mis pedidos', 'Purchases', 'Envío gratis', 'Medios de pago', 'Ver precios', 'Compact view',
+    'Check out our blog', 'Done', 'Market share report', 'Quite good', 'Ordina per prezzo', 'Cancelar', 'Cancel', 'Filtrar', 'Menú', 'Iniciar sesión']) assert.ok(!crucialClick(button(label)), label);
+  // Enter and Space press what has the focus.
+  for (const key of ['Enter', ' ']) {
+    assert.ok(crucialKey(key, button('Pagar')));
+    assert.ok(crucialKey(key, { tag: 'div', role: 'button', label: 'Finalizar compra' }));
+    assert.ok(!crucialKey(key, button('Ver más')));
+  }
+  assert.ok(crucialKey('Enter', { tag: 'input', label: 'Mensaje' }));
+  assert.ok(!crucialKey(' ', { tag: 'input', label: 'Comprar' }));
+  assert.ok(!crucialKey('Enter', { tag: 'input', search: true, label: 'Buscar' }));
+  assert.ok(!crucialKey('Tab', button('Pagar')));
+});
+
+await test('a blocked site is out of reach of every tool, and of the lists of pages', async () => {
+  const base = globalThis.chrome;
+  const tab = { id: 7, windowId: 1, active: true, title: 'Saldo 987', url: 'https://www.bank.com/cuenta' };
+  const open = { ...tab, id: 8, title: 'Noticias', url: 'https://news.com/' };
+  const touched = [];
+  const touch = (what) => async (...a) => { touched.push([what, a[1]]); return []; };
+  const page = (t) => ({ ...t, lastVisitTime: 1, dateAdded: 1 });
+  globalThis.chrome = {
+    runtime: { getURL: () => 'chrome-extension://x/', getManifest: () => ({ version: '0' }), id: 'x' },
+    tabs: { get: async () => tab, query: async () => [tab], update: touch('update'), goBack: touch('goBack'), goForward: touch('goForward'), captureVisibleTab: touch('capture') },
+    scripting: { executeScript: touch('script') },
+    debugger: { attach: touch('attach'), sendCommand: touch('command'), detach: touch('detach') },
+    history: { search: async () => [page(tab), page(open)] },
+    bookmarks: { getRecent: async () => [page(tab), page(open)], search: async () => [page(tab), page(open)] },
+    sessions: { getRecentlyClosed: async () => [{ tab: { ...tab, sessionId: '1' } }, { tab: { ...open, sessionId: '2' } }, { window: { sessionId: '3', tabs: [tab, open] } }] },
+  };
+  const { TOOLS } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href), { setBlockedSites, isBlockedUrl } = await import(pathToFileURL(path.join(tmp, 'tabs.js')).href);
+  try {
+    setBlockedSites(['bank.com']);
+    for (const u of ['https://bank.com', 'https://bank.com./x', 'https://a.bank.com', 'view-source:https://bank.com/', 'blob:https://bank.com/1']) assert.ok(isBlockedUrl(u), u);
+    for (const u of ['https://mybank.com', 'https://bank.com.uy', 'about:blank']) assert.ok(!isBlockedUrl(u), u);
+    const ctx = () => ({ permission: 'full', computer: true, vision: true, settings: {}, gate: async () => {}, confirm: async () => true, run: { agentTabs: new Set() } });
+    const args = {
+      read_tab: {}, get_page_elements: {}, screenshot: {}, run_js: { code: 'return 1' }, navigate_tab: { url: 'back' }, click_element: { element_id: '1' }, type_text: { element_id: '1', text: 'a' }, press_key: { key: 'Enter' },
+      scroll_page: { direction: 'down' }, fill_form: { fields: [{ field: 'a', value: 'b' }] }, batch_actions: { actions: [{ action: 'key', key: 'Enter' }] }, click_at: { x: 1, y: 1 }, type_keys: { text: 'a' },
+      scroll_at: { x: 1, y: 1, direction: 'down' }, drag: { from_x: 1, from_y: 1, to_x: 2, to_y: 2 }, computer_batch: { steps: [{ action: 'click', x: 1, y: 1 }] },
+    };
+    for (const [name, a] of Object.entries(args)) await assert.rejects(TOOLS.find((t) => t.name === name).run({ tab_id: 7, ...a }, ctx()), /blocked Rold/, name);
+    assert.deepEqual(touched, [], 'nothing reached the page');
+    for (const name of ['list_tabs', 'browser_info', 'search_history', 'search_bookmarks', 'recently_closed']) {
+      const { content } = await TOOLS.find((t) => t.name === name).run({}, ctx());
+      assert.doesNotMatch(content, /Saldo|cuenta/, name);
+      if (/search|closed/.test(name)) assert.match(content, /Noticias/, name);
+    }
+  } finally { setBlockedSites([]); globalThis.chrome = base; }
+});
+
+await test('Guard shows every script whole before it runs', async () => {
+  const { TOOLS } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);
+  const base = globalThis.chrome;
+  let ran = 0;
+  globalThis.chrome = { tabs: { get: async () => ({ id: 7, url: 'https://shop.com/' }) }, scripting: { executeScript: async () => { ran++; return [{ result: { ok: true, value: '1' } }]; } } };
+  try {
+    const run = (ctx, code) => TOOLS.find((t) => t.name === 'run_js').run({ tab_id: 7, code }, ctx);
+    const asked = [];
+    const guard = { permission: 'guard', run: { askedApproval: { text: 'pay now', at: Date.now() } }, confirm: async (t) => { asked.push(t); return false; } };
+    const code = 'const a = "“Pay”";' + ' '.repeat(3000) + 'pay.click()';
+    assert.ok((await run(guard, code)).isError);
+    assert.ok(asked[0].endsWith('pay.click()'));
+    assert.equal(ran, 0);
+    await run({ permission: 'full' }, code);
+    assert.equal(ran, 1);
+  } finally { globalThis.chrome = base; }
+});
+
+await test('two Rold tabs save their settings without undoing each other', async () => {
+  const { getSettings, saveSettings, syncSettings } = await import(pathToFileURL(path.join(tmp, 'storage.js')).href);
+  const base = globalThis.chrome;
+  let stored = { settings: { permission: 'guard', provider: 'claudecli', privacy: { blocked: ['bank.com'] }, effortByModel: { a: 'low', b: 'high' } } };
+  globalThis.chrome = { storage: { local: { get: async () => structuredClone(stored), set: async (x) => { stored = { ...stored, ...structuredClone(x) }; } } } };
+  try {
+    const one = await getSettings(), two = await getSettings();
+    one.privacy = { ...one.privacy, blocked: ['bank.com', 'health.com'] };
+    await saveSettings(one);
+    two.theme = 'dark';
+    delete two.effortByModel.a;
+    await saveSettings(two);
+    assert.deepEqual(stored.settings.privacy.blocked, ['bank.com', 'health.com']);
+    assert.equal(stored.settings.theme, 'dark');
+    assert.deepEqual(stored.settings.effortByModel, { b: 'high' });
+    // Taking in what the other one saved keeps what this one hasn't saved yet, in the same object.
+    const provider = one.providers.claudecli;
+    provider.model = 'claude-x';
+    assert.ok(await syncSettings(one));
+    assert.equal(one.theme, 'dark');
+    assert.equal(one.providers.claudecli, provider);
+    await saveSettings(one);
+    assert.equal(stored.settings.providers.claudecli.model, 'claude-x');
+    assert.equal(await syncSettings(one), false);
+    // Emptying the list on purpose still empties it.
+    await syncSettings(two);
+    two.privacy = { ...two.privacy, blocked: [] };
+    await saveSettings(two);
+    assert.deepEqual(stored.settings.privacy.blocked, []);
+  } finally { globalThis.chrome = base; }
+});
+
+// Runs `fn` with an extension storage of its own.
+async function withStorage(data, fn) {
+  const base = globalThis.chrome;
+  const local = {
+    get: async (k) => structuredClone(k == null ? data : Object.fromEntries([k].flat().filter((x) => x in data).map((x) => [x, data[x]]))),
+    set: async (o) => { Object.assign(data, structuredClone(o)); },
+    remove: async (k) => { for (const x of [k].flat()) delete data[x]; },
+  };
+  globalThis.chrome = new Proxy({}, { get: (t, k) => (k === 'storage' ? { local, session: local } : base[k]) });
+  try { return await fn(data); } finally { globalThis.chrome = base; }
+}
+const load = (name) => import(pathToFileURL(path.join(tmp, name)).href);
+
+await test('a long chat is sent up to a limit: the newest turn whole, older ones cut, then left out', async () => {
+  const turn = (n, q, a) => [{ role: 'user', text: `q${n} ${'x'.repeat(q)}` }, { role: 'assistant', text: `a${n} ${'y'.repeat(a)}` }];
+  const size = (h) => h.reduce((n, m) => n + m.text.length, 0);
+  const short = buildHistory([...turn(1, 10, 10), ...turn(2, 10, 10)]);
+  assert.equal(short.length, 4);
+  assert.doesNotMatch(short[0].text, /Rold app note/);
+  const long = buildHistory(Array.from({ length: 300 }, (_, i) => turn(i, 200, 6000)).flat());
+  assert.ok(size(long) < 210000, `${size(long)} characters`);
+  assert.equal(long.length % 2, 0);
+  assert.match(long[0].text, /^\[Rold app note: .*first \d+ questions/);
+  assert.match(long.at(-2).text, /^q299 /);
+  assert.ok(long.at(-1).text.endsWith('y'.repeat(6000)), 'the newest one is whole');
+  const huge = buildHistory([...turn(1, 10, 9000), ...turn(2, 10, 9000), ...turn(3, 250000, 10)]);
+  assert.equal(huge.length, 6, 'a huge message leaves room for the ones before it');
+  assert.equal(huge.at(-2).text.length, 250003);
+});
+
+await test("a site's guide comes with what is about that site, not with a common word", async () => {
+  const { skillsForText } = await load('skills.js');
+  const of = (t) => skillsForText(t).map((s) => s.name);
+  const has = (t, name) => assert.ok(of(t).some((n) => n.includes(name)), `${t} -> ${of(t)}`);
+  has('check my email for the invoice', 'gmail'); has('mandá un mail a Juan', 'gmail'); has('revisá mis correos', 'gmail');
+  has('what is on my calendar tomorrow', 'calendar'); has('agendá una reunión con Ana', 'calendar');
+  has('open an issue about the crash', 'github'); has('look at this repo', 'github');
+  has('transcript of this video', 'youtube'); has('assign it to me in Linear', 'linear'); has('restaurants near me', 'maps');
+  for (const t of ['is email older than the web?', 'what event started the war', 'a map of the human genome', 'linear regression in python', 'linear equations', 'best video editor', 'what issues does this law have', 'the route of a virus in the body'])
+    assert.deepEqual(of(t), [], t);
+});
+
+await test('markdown: tables, code blocks and names that are also JavaScript properties', async () => {
+  const { renderMarkdown } = await load('markdown.js');
+  const table = renderMarkdown('| a | b |\n|---|---|\n| `x|y` | 2 |\n\nafter');
+  assert.match(table, /<table[\s\S]*<td[^>]*>2<\/td>[\s\S]*<\/table>/);
+  assert.match(table, /after/);
+  assert.match(renderMarkdown('```constructor\nlet a = 1 < 2;\n```'), /&lt;|<span/);
+  assert.doesNotMatch(renderMarkdown('```constructor\nx\n```'), /native code|function Object/);
+  const nested = renderMarkdown('````md\n```js\ncode\n```\n````\n\ndone');
+  assert.match(nested, /```js/);
+  assert.match(nested, /done/);
+  assert.doesNotMatch(renderMarkdown('[x](javascript:alert(1)) <img src=x onerror=alert(1)>'), /href="javascript|<img/i);
+});
+
+await test('research is asked for with its own words, not with any "every" or "complete"', async () => {
+  const plain = (t) => t.normalize('NFD').replace(/\p{M}/gu, '');
+  for (const q of ['do a full survey of laptops', 'check every store', 'todas las tiendas de Montevideo', 'hacé un informe completo', 'investigá el mercado']) assert.ok(RESEARCH.test(plain(q)), q);
+  for (const q of ['fill in the survey on this page', 'complete the form', 'I am completely sure', 'I go every day', 'todas las noches', 'completá el formulario']) assert.ok(!RESEARCH.test(plain(q)), q);
+});
+
+await test('an address with a % of its own is read as it is', async () => {
+  assert.equal(productPage('https://shop.com/100%-cotton-shirt-blue-size-42'), true);
+  assert.equal(productPage('not an address'), false);
+});
+
+await test("a chat's pictures are kept apart: opening the list doesn't read them, and deleting takes them", async () => {
+  await withStorage({ 'chat:old': { ...talk('old', 'Old', ['q', 'a'], 1), messages: [{ role: 'user', text: 'q', images: ['data:image/png;base64,OLD'] }, { role: 'assistant', text: 'a' }] } }, async (data) => {
+    const { getChats, saveChat, loadPictures, deleteChat, getChat } = await load('storage.js');
+    const pics = () => Object.keys(data).filter((k) => k.startsWith('pic:'));
+    const chats = await getChats();
+    assert.equal(pics().length, 1, 'those saved before move out once');
+    assert.doesNotMatch(JSON.stringify(data['chat:old']), /base64/);
+    await loadPictures(chats.old);
+    assert.equal(chats.old.messages[0].images[0], 'data:image/png;base64,OLD');
+    const chat = { ...talk('new', 'New', ['q', 'a'], 2), messages: [{ role: 'user', text: 'q', images: ['data:image/png;base64,A', 'data:image/png;base64,B'] }] };
+    await saveChat(chat);
+    assert.equal(pics().length, 3);
+    assert.equal(chat.messages[0].images.length, 2, 'the open chat keeps showing them');
+    assert.match(chat.messages[0].images[0], /^data:/);
+    chat.messages[0].images.pop();
+    await saveChat(chat);
+    assert.equal(pics().length, 2, 'one that is gone from the chat is deleted');
+    const stored = await getChat('new');
+    await loadPictures(stored);
+    assert.deepEqual(stored.messages[0].images, ['data:image/png;base64,A']);
+    await deleteChat('new');
+    await deleteChat('old');
+    assert.equal(pics().length, 0);
+  });
+});
+
+await test('two routines that finish at once both keep their result', async () => {
+  await withStorage({ routines: { a: { id: 'a', name: 'A', active: true }, b: { id: 'b', name: 'B', active: true } } }, async (data) => {
+    const { changeRoutines } = await load('storage.js');
+    // A lock like the browser's: one at a time.
+    let last = Promise.resolve();
+    const old = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: { request: (n, fn) => (last = last.then(fn, fn)) } } });
+    try {
+      await Promise.all(['a', 'b'].map((id) => changeRoutines(async (all) => { await new Promise((r) => setTimeout(r, 5)); all[id].lastRun = 1; })));
+    } finally { if (old) Object.defineProperty(globalThis, 'navigator', old); else delete globalThis.navigator; }
+    assert.deepEqual([data.routines.a.lastRun, data.routines.b.lastRun], [1, 1]);
+  });
+});
+
+await test('the folder for files is one for every CLI, and the one set before stays', async () => {
+  await withStorage({ settings: { provider: 'claudecli', permission: 'guard', providers: { claudecli: { connected: true, folder: 'D:\\work' }, codexcli: { folder: 'D:\\other' } } } }, async (data) => {
+    const { getSettings } = await load('storage.js');
+    const s = await getSettings();
+    assert.equal(s.folder, 'D:\\work');
+    assert.ok(!Object.values(data.settings.providers).some((p) => 'folder' in p));
+  });
+});
+
+await test('Security: a blocked site is not read, and what a page asks to click still goes to the user', async () => {
+  const { setBlockedSites, isBlockedUrl } = await load('tabs.js');
+  setBlockedSites(['bank.com']);
+  try {
+    for (const u of ['https://bank.com', 'https://www.bank.com/x', 'https://pay.BANK.com./a']) assert.ok(isBlockedUrl(u), u);
+    for (const u of ['https://notbank.com', 'https://bank.com.evil.org', 'https://x.com/?u=bank.com']) assert.ok(!isBlockedUrl(u), u);
+  } finally { setBlockedSites([]); }
+});
+
+await test('bridge: two pieces of one Claude answer are two paragraphs, and a tool between them starts anew', async () => {
+  // A claude of our own, first in the PATH, that writes in pieces.
+  const dir = fs.mkdtempSync(path.join(tmp, 'cli-'));
+  fs.writeFileSync(path.join(dir, 'fake.mjs'), `
+    const ev = (event) => console.log(JSON.stringify({ type: 'stream_event', event }));
+    const text = (t) => { ev({ type: 'content_block_start', content_block: { type: 'text' } }); for (const d of t.split('|')) ev({ type: 'content_block_delta', delta: { type: 'text_delta', text: d } }); };
+    process.stdin.once('data', () => {
+      text('One mo|ment.'); ev({ type: 'content_block_start', content_block: { type: 'thinking' } }); text('The ans|wer.');
+      ev({ type: 'content_block_start', content_block: { type: 'tool_use' } }); text('After.');
+      console.log(JSON.stringify({ type: 'result' }));
+    });`);
+  if (process.platform === 'win32') fs.writeFileSync(path.join(dir, 'claude.cmd'), `@"${process.execPath}" "%~dp0fake.mjs"\r\n`);
+  else fs.writeFileSync(path.join(dir, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${dir}/fake.mjs"\n`, { mode: 0o755 });
+  const { spawn } = await import('node:child_process');
+  const host = spawn(process.execPath, [path.join(ROOT, 'native/host.mjs')], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env: { ...process.env, PATH: dir + path.delimiter + (process.env.PATH || process.env.Path) } });
+  const post = (m) => { const b = Buffer.from(JSON.stringify(m)), n = Buffer.alloc(4); n.writeUInt32LE(b.length); host.stdin.write(Buffer.concat([n, b])); };
+  try {
+    let text = '';
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`no end of turn; so far: ${text}`)), 20000);
+      let got = Buffer.alloc(0);
+      host.stdout.on('data', (d) => {
+        got = Buffer.concat([got, d]);
+        for (let n; got.length >= 4 && got.length >= 4 + (n = got.readUInt32LE(0)); got = got.subarray(4 + n)) {
+          const m = JSON.parse(got.subarray(4, 4 + n));
+          if (m.type === 'text') text += m.delta;
+          if (m.type === 'turn_end') { clearTimeout(timer); resolve(); }
+          if (m.type === 'error') { clearTimeout(timer); reject(new Error(m.message)); }
+        }
+      });
+      post({ type: 'start', cli: 'claude', model: 'x', system: 's', tools: [] });
+      post({ type: 'user', text: 'hi' });
+    });
+    assert.equal(text, 'One moment.\n\nThe answer.After.');
+  } finally { host.stdin.end(); await new Promise((r) => host.once('exit', r)); }
+});
+
 console.log(`\n${passed} passed`);

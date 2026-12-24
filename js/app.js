@@ -1,10 +1,11 @@
 import {
-  PROVIDERS, getSettings, saveSettings, isConfigured, hasCredentials, getChats, saveChat, saveChats, chatId, deleteChat, clearChats,
+  PROVIDERS, getSettings, saveSettings, syncSettings, isConfigured, hasCredentials, getChats, saveChat, saveChats, loadPictures, chatId, deleteChat, clearChats,
   getMemories, saveMemories, getRoutines, saveRoutine, deleteRoutine, clearReads,
 } from './storage.js';
 import { renderMarkdown, esc } from './markdown.js';
-import { runAgent, listModels, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, CLI_NAMES, BRIDGE, bridgeCmd, bridgeOutdated, bridgeSelfUpdates, bridgeVersion, updateBridge, nativeRuntime, modelName, warmAgent, generateTitle } from './agent.js';
-import { clearPoint, setBlockedSites } from './tools.js';
+import { runAgent, listModels, effortOptions, pickEffort, effortKey, chosenEffort, buildHistory, userPrompt, CLI_NAMES, BRIDGE, bridgeCmd, bridgeOutdated, bridgeSelfUpdates, bridgeVersion, updateBridge, bridgePicksFolder, pickFolder, nativeRuntime, modelName, warmAgent, generateTitle } from './agent.js';
+import { clearPoint } from './page.js';
+import { setBlockedSites } from './tabs.js';
 import { DAYS, normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
 import { SHARE_DEFAULTS, shareInventory, shareFileName, buildShareHTML, orderSources } from './share.js';
 import { BROWSER, CAN_RUN_VISUALS, HAS_FAVICONS, HAS_DEBUGGER } from './compat.js';
@@ -13,7 +14,6 @@ import { checkForUpdate, installIntoFolder, downloadUpdate, afterUpdate, install
 import { NEWS } from './news.js';
 import { exportFile, readExport, toAdd, factsToAdd } from './chats.js';
 
-const MODE = document.body.dataset.mode; // 'newtab'
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -35,7 +35,6 @@ const ICONS = {
   plus: ic('<path d="M12 5v14M5 12h14"/>'),
   send: ic('<path d="M12 19V5M5 12l7-7 7 7"/>', 'stroke-width="2.2"'),
   stop: '<svg viewBox="0 0 24 24" width="14" height="14"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>',
-  gear: ic('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
   sidebar: ic('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>'),
   trash: ic('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'),
   copy: ic('<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>'),
@@ -114,7 +113,7 @@ let inputMode = 'chat'; // 'chat' sends to the agent, 'search' hands the text to
 
 function shell() {
   $('#root').innerHTML = `
-  <div class="app ${MODE}">
+  <div class="app">
     <aside class="sidebar" id="sidebar">
       <div class="sb-head">
         <span class="brand">Rold<span class="brand-ver">v${esc(chrome.runtime.getManifest().version)}</span></span>
@@ -200,12 +199,28 @@ function favicon(url) {
   if (!HAS_FAVICONS) return GLOBE;
   return chrome.runtime.getURL(`/_favicon/?pageUrl=${encodeURIComponent(url)}&size=32`);
 }
+// For a site it was never in, the browser gives a white outline that can't be seen on a light page: that one
+// gets the globe too.
+const iconBytes = (src) => fetch(src).then((r) => r.arrayBuffer()).then((b) => String(new Uint8Array(b)));
+let unknownIcon = null;
+document.addEventListener('load', async (e) => {
+  const img = e.target;
+  if (!HAS_FAVICONS || !img.matches?.('.source img') || img.src === GLOBE) return;
+  try {
+    unknownIcon ||= iconBytes(favicon('https://rold.invalid/'));
+    if (await iconBytes(img.src) === await unknownIcon) img.src = GLOBE;
+  } catch {}
+}, true);
 function hostOf(u) {
   try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; }
 }
+// The page always says which theme it shows (focus.js does, until the settings are read).
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
-  document.documentElement.dataset.theme = settings.theme === 'system' ? '' : settings.theme;
+  document.documentElement.dataset.theme = settings.theme !== 'system' ? settings.theme : systemDark.matches ? 'dark' : 'light';
 }
+systemDark.addEventListener('change', () => settings && applyTheme());
+const isDark = () => document.documentElement.dataset.theme === 'dark';
 function autosize() {
   const ta = $('#input');
   ta.style.height = 'auto';
@@ -382,6 +397,13 @@ function showChat(c) {
   renderQueue();
   updateSendBtn();
   closeSidebarOverlay();
+  showPictures(c);
+}
+
+// A chat's pictures are stored apart: they come in once it is on screen.
+async function showPictures(c) {
+  if (!c || !(await loadPictures(c)) || chat !== c) return;
+  c.messages.forEach((m, i) => { if (m.images?.length || m.files?.some((f) => f.src)) rerenderMessage(i, true); });
 }
 
 function openChat(id) {
@@ -529,7 +551,7 @@ function messageHTML(m, idx) {
         '<button type="button" class="btn" data-v="0">Deny</button><button type="button" class="btn primary" data-v="1">Approve</button>', 'confirm-card') : ''}${asking ? askCard(run.ask) : ''}</div>
       ${m.status !== 'running' ? `<div class="msg-actions">
         ${m.text ? `<button class="act" data-act="copy" title="Copy">${ICONS.copy}</button>` : ''}
-        <button class="act" data-act="retry" title="Regenerate">${ICONS.retry}</button>
+        <button class="act only-last" data-act="retry" title="Regenerate">${ICONS.retry}</button>
         <span class="meta" title="${esc([m.model, PROVIDERS[m.provider]?.label].filter(Boolean).join(' on '))}">${esc(modelName(m.model))}</span>
       </div>` : ''}
     </div>
@@ -607,7 +629,7 @@ function renderThread() {
   scrollToBottom(true);
 }
 
-function rerenderMessage(idx) {
+function rerenderMessage(idx, keepPlace = false) {
   const el = $(`.msg[data-idx="${idx}"]`);
   if (!el) return renderThread();
   const m = chat.messages[idx];
@@ -618,7 +640,7 @@ function rerenderMessage(idx) {
   el.replaceWith(fresh);
   mountVisuals(fresh);
   if (focused) $('.ask-text', fresh)?.focus();
-  scrollToBottom();
+  scrollToBottom(keepPlace && idx === chat.messages.length - 1);
 }
 
 // ```visual blocks render in a sandboxed page (visual.html) that has no extension access.
@@ -626,10 +648,9 @@ function rerenderMessage(idx) {
 function visualTheme() {
   const cs = getComputedStyle(document.documentElement);
   const v = (n) => cs.getPropertyValue(n).trim();
-  const t = document.documentElement.dataset.theme;
   return {
     theme: { '--text': v('--text'), '--muted': v('--text-2'), '--accent': v('--accent'), '--accent-soft': v('--accent-soft'), '--line': v('--line'), '--bg': v('--raised') || v('--bg') },
-    dark: t ? t === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches,
+    dark: isDark(),
     font: getComputedStyle(document.body).fontFamily,
   };
 }
@@ -1028,8 +1049,10 @@ chrome.notifications?.onClicked.addListener((nid) => {
 // ---------------------------------------------------------------------------
 // Sending
 
+// "node.js", "readme.md" or "main.py" are files or names people ask about, not addresses.
+const FILE_NAME = /^[^/:]+\.(?:m?jsx?|tsx?|json|txt|csv|pdf|docx?|xlsx?|pptx?|html?|css|java|cpp|cs|php|sql|ya?ml|xml|png|jpe?g|gif|svg|exe|bat|ps1|log|ini)$|^[^/:.]+\.(?:md|py|sh)$/i;
 function looksLikeUrl(s) {
-  return /^(https?:\/\/)?([\w-]+\.)+[a-z]{2,}(:\d+)?(\/\S*)?$/i.test(s) && !/\s/.test(s);
+  return !FILE_NAME.test(s) && /^(https?:\/\/)?([\w-]+\.)+[a-z]{2,}(:\d+)?(\/\S*)?$/i.test(s) && !/\s/.test(s);
 }
 
 // While a task runs, the send button stops it (empty box) or steers / queues a follow-up (text typed).
@@ -1122,7 +1145,7 @@ function setInputMode(mode) {
 async function webSearch(text) {
   text = text.trim();
   if (!text) return;
-  const disposition = MODE === 'newtab' && !runs.size ? 'CURRENT_TAB' : 'NEW_TAB';
+  const disposition = !runs.size ? 'CURRENT_TAB' : 'NEW_TAB';
   $('#input').value = '';
   autosize();
   updateSendBtn();
@@ -1144,7 +1167,7 @@ async function send(text, { regenerate = false, target = null, files = null, gui
   if (thisChat && runs.has(thisChat.id)) return;
   if (runningElsewhere(thisChat)) return toast('This chat is working in another Rold tab.');
 
-  if (MODE === 'newtab' && own && !files?.length && looksLikeUrl(text)) {
+  if (own && !files?.length && looksLikeUrl(text)) {
     const url = /^https?:\/\//i.test(text) ? text : `https://${text}`;
     // Leaving this page would stop the tasks running in it, so open the site in a new tab instead.
     if (runs.size) { chrome.tabs.create({ url }); $('#input').value = ''; autosize(); updateSendBtn(); }
@@ -1207,18 +1230,19 @@ async function send(text, { regenerate = false, target = null, files = null, gui
   const held = new Promise((res) => { release = res; });
   navigator.locks?.request(`rold-run-${thisChat.id}`, () => held).catch(() => {});
 
-  // Saves the chat as the task goes (at most once a second), so other Rold tabs show it live.
+  // Saves the chat as the task goes (at most once a second, or every three for a long one), so other Rold tabs show it live.
   let saveTimer = null;
   let lastSave = 0;
   function persist() {
     if (saveTimer) return;
+    const every = msgs.length > 40 ? 3000 : 1000; // a long chat takes longer to save and to send to the other tabs
     saveTimer = setTimeout(() => {
       saveTimer = null;
       if (!runs.has(thisChat.id) || !chats[thisChat.id]) return;
       lastSave = Date.now();
       thisChat.updated = lastSave;
       saveChat(thisChat).catch(() => {});
-    }, Math.max(0, 1000 - (Date.now() - lastSave)));
+    }, Math.max(0, every - (Date.now() - lastSave)));
   }
   persist();
 
@@ -1297,7 +1321,7 @@ async function send(text, { regenerate = false, target = null, files = null, gui
   };
 
   try {
-    const memories = await getMemories(settings);
+    const memories = await getMemories();
     const out = await runAgent({
       settings,
       history,
@@ -1305,7 +1329,7 @@ async function send(text, { regenerate = false, target = null, files = null, gui
       images,
       ui,
       signal,
-      mode: MODE,
+      mode: 'chat',
       sessionId: thisChat.id,
       memories,
       chats,
@@ -1354,8 +1378,11 @@ async function send(text, { regenerate = false, target = null, files = null, gui
   }
 }
 
-function regenerate() {
+async function regenerate() {
   if (!chat || controller) return;
+  const c = chat;
+  await loadPictures(c); // an attached image goes again
+  if (chat !== c || controller) return;
   const msgs = chat.messages;
   if (msgs[msgs.length - 1]?.role === 'assistant') msgs.pop();
   const lastUser = msgs[msgs.length - 1];
@@ -1455,9 +1482,7 @@ function localField(key) {
       <div class="key-row acct-row"><span class="acct-name">Connected${cfg.version ? ` <span class="plan">(${esc(name)} ${esc(cfg.version)})</span>` : ''}</span>
         <button type="button" class="btn small" data-loadmodels>Check again</button></div>
     </div>
-    <label class="field"><span>Folder for Files and terminal</span>
-      <input data-f="folder" value="${esc(cfg.folder || '')}" placeholder="Documents\\Rold" spellcheck="false" autocomplete="off">
-    </label></div>`;
+    </div>`;
 }
 
 function providerPane(key) {
@@ -1485,6 +1510,32 @@ function exaRow(editing) {
       : '<button type="button" class="btn small" data-exaadd>Add key</button>'}`;
 }
 
+// The folder for Files and terminal: one button, which says the folder once there is one and always lets the
+// user choose another. With a bridge that can't open the folder window, it's a box to write the path.
+const shortPath = (p) => { const parts = p.split(/[\\/]/).filter(Boolean); return parts.length > 3 ? `…\\${parts.slice(-2).join('\\')}`.replaceAll('\\', p.includes('\\') ? '\\' : '/') : p; };
+function folderRow(editing) {
+  const folder = settings.folder?.trim() || '';
+  return `<span>Folder for Files and terminal</span>${editing
+    ? `<input class="row-input" data-g="folder" value="${esc(folder)}" placeholder="Documents\\Rold" aria-label="Folder for Files and terminal" spellcheck="false" autocomplete="off">`
+    : `<button type="button" class="btn small" data-folder title="${esc(folder || 'Documents\\Rold is used until you choose one')}"${folder ? ' aria-label="Folder for Files and terminal: ' + esc(folder) + '. Change it"' : ''}><span class="t-label">${esc(folder ? shortPath(folder) : 'Choose')}</span></button>`}`;
+}
+let choosingFolder = false;
+async function chooseFolder() {
+  if (choosingFolder) return;
+  const row = () => $('#settingsModal [data-folderrow]');
+  const write = () => { if (row()) { row().innerHTML = folderRow(true); $('input', row()).focus(); } };
+  if (!bridgePicksFolder(settings.bridgeHost)) return write();
+  choosingFolder = true;
+  try {
+    const folder = await pickFolder(settings.folder || '');
+    if (folder) {
+      settings.folder = folder;
+      await saveSettings(settings);
+    }
+    if (row()) row().innerHTML = folderRow();
+  } catch { write(); } finally { choosingFolder = false; }
+}
+
 function openSettings(tab = settings.provider) {
   const m = $('#settingsModal');
   usedSnap = useSnap(settings.provider);
@@ -1509,11 +1560,12 @@ function openSettings(tab = settings.provider) {
         <input type="checkbox" class="switch" data-x="bookmarks" ${settings.extras?.bookmarks && chrome.bookmarks ? 'checked' : ''}></label>
       <label class="field row"><span>Find and reopen closed tabs</span>
         <input type="checkbox" class="switch" data-x="sessions" ${settings.extras?.sessions && chrome.sessions ? 'checked' : ''}></label>
-      <label class="field row"><span>Permissions</span>
-        <select data-g="permission">${Object.entries(PERMISSIONS).map(([v, l]) => `<option value="${v}" ${settings.permission === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <label class="field row"><span>Behaviour of messages sent while Rold is working</span>
-        <select data-g="followUp"><option value="steer" ${settings.followUp !== 'queue' ? 'selected' : ''}>Steer</option><option value="queue" ${settings.followUp === 'queue' ? 'selected' : ''}>Queue</option></select></label>
+      <div class="field row"><span>Permissions</span>
+        <select aria-label="Permissions" data-g="permission">${Object.entries(PERMISSIONS).map(([v, l]) => `<option value="${v}" ${settings.permission === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="field row"><span>Behaviour of messages sent while Rold is working</span>
+        <select aria-label="Behaviour of messages sent while Rold is working" data-g="followUp"><option value="steer" ${settings.followUp !== 'queue' ? 'selected' : ''}>Steer</option><option value="queue" ${settings.followUp === 'queue' ? 'selected' : ''}>Queue</option></select></div>
       <div class="field row" data-exarow>${exaRow()}</div>
+      <div class="field row" data-folderrow>${folderRow()}</div>
       </section>
 
       <h3>${ICONS.memory}Facts and Instructions</h3>
@@ -1541,8 +1593,8 @@ function openSettings(tab = settings.provider) {
 
       <h3>${ICONS.display}Appearance</h3>
       <section class="set-card">
-      <label class="field row"><span>Theme</span>
-        <select data-g="theme">${[['system', 'Match system'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<option value="${v}" ${settings.theme === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <div class="field row"><span>Theme</span>
+        <select aria-label="Theme" data-g="theme">${[['system', 'Match system'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<option value="${v}" ${settings.theme === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <label class="field row"><span>Focus cursor on Rold upon opening a new page</span>
         <input type="checkbox" class="switch" data-g="focusChat" ${settings.focusChat ? 'checked' : ''}></label>
       </section>
@@ -1623,10 +1675,9 @@ function updateStatus(text, kind = '', line = 'upstatus') {
 
 function openNews() {
   const m = $('#newsModal');
-  const dark = settings.theme === 'system' ? matchMedia('(prefers-color-scheme: dark)').matches : settings.theme === 'dark';
   m.innerHTML = `<div class="news" role="dialog" aria-modal="true" aria-labelledby="newsTitle" tabindex="-1">
     <div class="news-head"><h2 id="newsTitle">What's new</h2><button type="button" class="icon-btn" data-close title="Close">${ICONS.x}</button></div>
-    <div class="news-art">${NEWS.items.map((n) => `<img src="icons/news/${n.shot}-${dark ? 'dark' : 'light'}.webp" alt="">`).join('')}</div>
+    <div class="news-art">${NEWS.items.map((n) => `<img src="icons/news/${n.shot}-${isDark() ? 'dark' : 'light'}.webp" alt="">`).join('')}</div>
     <p class="news-text" aria-live="polite"></p>
     <div class="news-foot">
       <span>Rold ${esc(NEWS.version)}</span>
@@ -1686,13 +1737,6 @@ function updateButton(busy) {
   drawUpdate();
 }
 
-// The notice over the message box, and a green dot on Settings while an update (of Rold or its bridge) waits.
-function showUpdateDot() {
-  const btn = $('#openSettings');
-  if (!btn) return;
-  renderNotice(); // also sets the dot
-}
-
 // When a Rold tab opens or is looked at again, check for an update in the background. One check every
 // five minutes is shared by all tabs (GitHub allows 60 an hour). Store installs update themselves.
 const UPDATE_CHECK_EVERY = 5 * 60000;
@@ -1708,7 +1752,6 @@ async function autoCheckUpdate() {
   }
   if (updateStep) return; // the user is checking or installing
   setUpdate(result);
-  showUpdateDot();
   updateButton();
 }
 
@@ -1733,17 +1776,15 @@ async function checkClick() {
   checking = true;
   updateStatus('');
   updateButton('Checking…');
-  // The bridge says which one it is: it may have been updated by hand.
-  const key = connectedCli();
-  if (key) bridgeVersion(PROVIDERS[key].cli).then(noteBridge, (err) => noteBridge(err.host));
+  bridgeStatus('');
   let failed = '';
   try {
     // Long enough to see that it did something.
-    await Promise.all([lookForUpdate(), new Promise((r) => setTimeout(r, 500))]);
-  } catch (err) { failed = err.message || String(err); }
+    // The bridge is always asked, with or without a CLI connected: it may be old, or not set up for this Rold.
+    await Promise.all([lookForUpdate().catch((err) => { failed = err.message || String(err); }), askBridge(), new Promise((r) => setTimeout(r, 500))]);
+  } catch {}
   checking = false;
   updateButton();
-  showUpdateDot();
   if (failed) updateStatus(failed, 'bad');
   else if (update.state === 'throttled') updateStatus('The browser checked a moment ago. Try again later.');
   else if (update.state === 'managed') updateStatus('Your organization manages updates for Rold.');
@@ -1826,10 +1867,13 @@ function openRoutines() {
 
 let shareOpts = { ...SHARE_DEFAULTS };
 let shareChatRef = null;
-const shareDeps = () => ({ icons: ICONS, stepSummary, effortLabel: (k) => EFFORT_LABEL[k] || k, theme: document.documentElement.dataset.theme });
+const shareDeps = () => ({ icons: ICONS, stepSummary, effortLabel: (k) => EFFORT_LABEL[k] || k, theme: settings.theme === 'system' ? '' : settings.theme });
 
-function openShare() {
-  if (!chat?.messages?.length) return;
+async function openShare() {
+  const c = chat;
+  if (!c?.messages?.length) return;
+  await loadPictures(c);
+  if (chat !== c) return;
   shareChatRef = chat;
   shareOpts = { ...SHARE_DEFAULTS };
   const has = shareInventory(chat);
@@ -1841,8 +1885,8 @@ function openShare() {
     <div class="dlg-head"><h2>Share chat</h2><button class="icon-btn" data-close title="Close">${ICONS.x}</button></div>
     <div class="dlg-body">
       ${has.steps || has.sources || has.visuals || has.files || has.screenshots ? `<section class="set-card">
-        ${has.steps ? `<label class="field row"><span>Thought process</span>
-          <select data-s="steps"><option value="none">Leave out</option><option value="summary" selected>Summary</option><option value="all">Every step</option></select></label>` : ''}
+        ${has.steps ? `<div class="field row"><span>Thought process</span>
+          <select aria-label="Thought process" data-s="steps"><option value="none">Leave out</option><option value="summary" selected>Summary</option><option value="all">Every step</option></select></div>` : ''}
         ${sw('sources', 'Sources')}
         ${sw('visuals', 'Charts and visuals')}
         ${sw('files', 'Your attachments', 'Images and file names you attached')}
@@ -1863,7 +1907,8 @@ function openShare() {
 let previewSeq = 0;
 async function renderSharePreview() {
   const seq = ++previewSeq;
-  const html = await buildShareHTML(shareChatRef, shareOpts, shareDeps());
+  // Without scripts (Firefox) the preview can't look at the system's theme by itself.
+  const html = await buildShareHTML(shareChatRef, shareOpts, { ...shareDeps(), ...(CAN_RUN_VISUALS ? {} : { theme: isDark() ? 'dark' : 'light' }) });
   const f = $('#sharePreview');
   if (!f || seq !== previewSeq) return;
   if (!CAN_RUN_VISUALS) {
@@ -1898,8 +1943,10 @@ function saveAs(name, content, type) {
 // ---- Export and import (Settings → Data; one chat from Share) ----
 const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
 async function exportAll() {
-  const list = Object.values(chats).filter((c) => c.messages?.length);
-  const facts = $('#exportFacts').checked ? (await getMemories(settings)).map(({ text, site }) => ({ text, ...(site ? { site } : {}) })) : null;
+  const list = Object.values(chats).filter((c) => c.messages?.length)
+    .map((c) => ({ ...c, messages: c.messages.map((m) => ({ ...m, ...(m.files ? { files: m.files.map((f) => ({ ...f })) } : {}) })) }));
+  for (const c of list) await loadPictures(c);
+  const facts = $('#exportFacts').checked ? (await getMemories()).map(({ text, site }) => ({ text, ...(site ? { site } : {}) })) : null;
   if (!list.length && !facts?.length) return toast('There are no chats to export yet.');
   saveAs(`Rold chats ${new Date().toLocaleDateString('en-CA')}.json`, exportFile(list, { facts }), 'application/json');
   toast(`Exported ${count(list.length, 'chat')}${facts?.length ? ` and ${count(facts.length, 'fact')}` : ''}. The file has all that's in them, screenshots too: keep it somewhere private.`);
@@ -1986,7 +2033,7 @@ function refreshTabDots() {
 // The account and choices in use: "Use <provider>" stays greyed out until something changes.
 const useSnap = (key) => {
   const c = settings.providers[key];
-  return JSON.stringify([key, c.model || '', c.folder || '']);
+  return JSON.stringify([key, c.model || '']);
 };
 let usedSnap = '';
 
@@ -2112,12 +2159,14 @@ async function loadModels(key, { quiet = false } = {}) {
     const now = settings.providers[settings.provider];
     if (!hasCredentials(now) && !now.model) settings.provider = key;
     settings.bridge = true;
+    bridgeMissing = false;
     settings.bridgeHost = cfg.host;
     ok = true;
   } catch (err) {
     if (seq !== loadSeq[key]) return false;
     // Any answer but "not set up" / "out of date" means the bridge is there (the CLI may not be).
     settings.bridge = !BRIDGE_MISSING.test(err.message);
+    if (err.missing) bridgeMissing = true;
     await noteBridge(err.host);
     if (quiet) quietErr[key] = err.message;
     else setStatus('bad', err.message);
@@ -2145,17 +2194,33 @@ let updateChecked = false; // Rold's own version was looked at: the bridge waits
 let updateStep = ''; // what an update of Rold is doing now
 const updateId = () => update?.latest || update?.state || '';
 let bridgeBusy = '';
-const connectedCli = () => Object.keys(PROVIDERS).find((k) => settings.providers[k].connected);
-const bridgeWaiting = () => updateChecked && !updateWaiting() && !!connectedCli() && bridgeOutdated(settings.bridgeHost);
+let bridgeMissing = false; // this copy of Rold asked for the bridge and the browser found none it can use
+const bridgeWaiting = () => updateChecked && !updateWaiting() && bridgeOutdated(settings.bridgeHost);
 
-// The bridge's row in Settings → Updates. Empty until a bridge has answered.
+// Asks the bridge which one it is. Settings → Updates shows what comes of it.
+async function askBridge() {
+  try {
+    const host = await bridgeVersion();
+    bridgeMissing = false;
+    await noteBridge(host);
+    return host;
+  } catch (err) {
+    bridgeMissing = !!err.missing;
+    if (!bridgeMissing) bridgeStatus(err.message, 'bad');
+    return 0;
+  } finally { renderNotice(); }
+}
+
+// The bridge's row in Settings → Updates. Empty until Rold has looked for one. It can be updated before Rold:
+// any Rold works with a newer bridge.
 function bridgeRow() {
   const host = settings.bridgeHost;
-  if (!host || !connectedCli()) return '';
-  const name = `<span>Bridge ${esc(host)}</span>`;
-  if (!bridgeOutdated(host)) return `${name}<span class="up-fine">Up to date</span>`;
-  if (updateWaiting()) return `${name}<span class="up-fine">Update Rold first</span>`;
-  return `${name}<button type="button" class="btn small up-cta" data-bridgeup ${bridgeBusy ? 'disabled' : ''}>${bridgeBusy || (bridgeSelfUpdates(host) ? 'Update' : 'Copy command')}</button>`;
+  if (!host && !bridgeMissing) return '';
+  const name = `<span>Bridge${bridgeMissing ? '' : ` ${esc(host)}`}</span>`;
+  if (!bridgeMissing && !bridgeOutdated(host)) return `${name}<span class="up-fine">Up to date</span>`;
+  const does = bridgeMissing || !bridgeSelfUpdates(host) ? 'Copy command' : 'Update';
+  return `${name}<span class="up-fine">${bridgeMissing ? 'Not set up for this copy of Rold' : `${BRIDGE.host} is available`}</span>
+    <button type="button" class="btn small up-cta" data-bridgeup ${bridgeBusy ? 'disabled' : ''}>${bridgeBusy || does}</button>`;
 }
 const bridgeStatus = (text, kind) => updateStatus(text, kind, 'bridgestatus');
 
@@ -2176,16 +2241,16 @@ function renderNotice() {
 }
 
 async function bridgeClick() {
-  const key = connectedCli();
-  if (!key || bridgeBusy) return;
-  const cli = PROVIDERS[key].cli;
+  if (bridgeBusy) return;
+  const missing = bridgeMissing;
   const done = async (host) => {
-    settings.bridgeHost = host;
-    await saveSettings(settings);
-    bridgeStatus('Bridge updated.', 'good');
+    bridgeMissing = false;
+    await noteBridge(host);
+    bridgeStatus(missing ? 'Bridge ready.' : 'Bridge updated.', 'good');
     for (const k of Object.keys(PROVIDERS)) { delete refreshTried[k]; refreshModels(k, 0); }
+    autoConnect();
   };
-  if (!bridgeSelfUpdates(settings.bridgeHost)) {
+  if (missing || !bridgeSelfUpdates(settings.bridgeHost)) {
     try { await navigator.clipboard.writeText(bridgeCmd()); } catch { return bridgeStatus("Couldn't copy. Try again.", 'bad'); }
     bridgeStatus('Copied. Paste it in a terminal and press Enter.', 'good');
     // Notice when it ran, for a few minutes.
@@ -2193,7 +2258,7 @@ async function bridgeClick() {
     renderNotice();
     for (let i = 0; i < 30 && bridgeBusy; i++) {
       await new Promise((r) => setTimeout(r, 6000));
-      const host = await bridgeVersion(cli).catch(() => 0);
+      const host = await bridgeVersion().catch(() => 0);
       if (host && !bridgeOutdated(host)) { await done(host); break; }
     }
     bridgeBusy = '';
@@ -2202,7 +2267,7 @@ async function bridgeClick() {
   bridgeBusy = 'Updating';
   bridgeStatus('');
   renderNotice();
-  try { await done(await updateBridge(cli)); } catch (err) { bridgeStatus(`Couldn't update the bridge: ${err.message}`, 'bad'); }
+  try { await done(await updateBridge()); } catch (err) { bridgeStatus(`Couldn't update the bridge: ${err.message}`, 'bad'); }
   bridgeBusy = '';
   renderNotice();
 }
@@ -2225,7 +2290,7 @@ function redrawCliSetup(key) {
 const autoBusy = new Set();
 async function autoConnect(keys = Object.keys(PROVIDERS)) {
   const todo = keys.filter((k) => !settings.providers[k].connected && !autoBusy.has(k));
-  if (!todo.length || !(await nativeRuntime())) return;
+  if (!todo.length || !nativeRuntime()) return;
   await Promise.all(todo.map(async (k) => {
     autoBusy.add(k);
     redrawCliSetup(k); // "Connecting" once the bridge is known to be there
@@ -2282,7 +2347,7 @@ function fitInstr(t) {
 async function renderMemories() {
   const el = $('#memList');
   if (!el) return;
-  const list = (await getMemories(settings)).sort((a, b) => (b.updated || b.created) - (a.updated || a.created));
+  const list = (await getMemories()).sort((a, b) => (b.updated || b.created) - (a.updated || a.created));
   el.innerHTML = list
     .map((m) => `<div class="mem-item" data-mid="${esc(m.id)}">
       <textarea class="mem-text" rows="1" spellcheck="false">${esc(m.text)}</textarea>${m.site ? `
@@ -2293,7 +2358,7 @@ async function renderMemories() {
 }
 
 async function updateMemories(fn) {
-  await saveMemories(fn(await getMemories(settings)));
+  await saveMemories(fn(await getMemories()));
   renderMemories();
 }
 
@@ -2480,6 +2545,7 @@ function bindSettings() {
       toast(`Using ${modelName(cfg.model)} on ${PROVIDERS[key].label}`);
       return saveSettings(settings);
     }
+    if (e.target.closest('[data-folder]')) return chooseFolder();
     if (e.target.closest('[data-exaadd]')) {
       $('[data-exarow]', m).innerHTML = exaRow(true);
       return $('[data-exarow] input', m).focus();
@@ -2517,16 +2583,17 @@ function bindSettings() {
     updateMemories((l) => (text ? l.map((x) => (x.id === id ? { ...x, text, updated: Date.now() } : x)) : l.filter((x) => x.id !== id)));
   });
 
-  // The Exa key saves as it's written; leaving its box shows it as saved.
+  // The Exa key and the folder save as they're written; leaving their box shows them as saved.
   m.addEventListener('focusout', (e) => {
     if (e.target.dataset.g === 'exaKey' && document.hasFocus()) $('[data-exarow]', m).innerHTML = exaRow();
+    if (e.target.dataset.g === 'folder' && document.hasFocus()) $('[data-folderrow]', m).innerHTML = folderRow();
   });
 
   // Enter in "Add a fact" / "Block a site" adds it.
   m.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing) return;
     if (e.target.matches('textarea.mem-text')) { e.preventDefault(); return e.target.blur(); } // a fact is one line of text: Enter saves it
-    if (e.target.dataset.g === 'exaKey') return e.target.blur();
+    if (/^(exaKey|folder)$/.test(e.target.dataset.g)) return e.target.blur();
     if (e.target.id === 'memNew') {
       e.preventDefault();
       const text = e.target.value.trim();
@@ -2907,9 +2974,8 @@ function bind() {
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
-    if (changes.settings?.newValue && !runs.size && $('#settingsModal').hidden) {
-      getSettings().then((s) => { settings = s; applyTheme(); renderModelPill(); renderNotice(); });
-    }
+    // Changed in another Rold tab: taken in at once, also with Settings open or a task running.
+    if (changes.settings?.newValue) syncSettings(settings).then((news) => { if (!news) return; applyTheme(); renderModelPill(); renderNotice(); renderBlocked(); });
     const saved = Object.entries(changes).filter(([k]) => chatId(k));
     if (saved.length) {
       const next = { ...chats };
@@ -2919,7 +2985,6 @@ function bind() {
     if (changes.updateCheck?.newValue?.result && !updateStep) {
       // Another Rold tab checked for updates.
       setUpdate(changes.updateCheck.newValue.result);
-      showUpdateDot();
       updateButton();
     }
     if (changes.routines && !$('#settingsModal').hidden) renderRoutines();
@@ -2948,6 +3013,7 @@ function mergeChats(stored) {
     } else if ((fresh.updated || 0) > (chat.updated || 0)) {
       const grew = fresh.messages.length !== chat.messages.length;
       chat = fresh;
+      showPictures(fresh);
       syncRun();
       // Same messages: redraw only the last one, so the page doesn't jump while you read.
       if (grew) renderThread();
@@ -3011,7 +3077,7 @@ async function init() {
   for (const c of Object.values(chats)) for (const m of c.messages || []) if (m.guide?.active) m.guide.active = false;
   applyTheme();
   try {
-    if ((localStorage.getItem('rold.sidebar') ?? localStorage.getItem('rold-harness.sidebar')) === 'collapsed') $('.app').classList.add('sidebar-collapsed');
+    if (localStorage.getItem('rold.sidebar') === 'collapsed') $('.app').classList.add('sidebar-collapsed');
   } catch {}
   tickClock();
   setInterval(tickClock, 15000);

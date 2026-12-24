@@ -5,11 +5,15 @@
 // icons/news/<shot>-dark.webp and icons/news/<shot>-light.webp (1080 × 588), with the whole subject
 // in it, centered.
 export const NEWS = {
-  version: '1.5.1',
+  version: '1.6.0',
   items: [
-    { text: 'Rold now closes cookie notices and popups by itself, and goes on with your task', shot: 'popups' },
-    { text: 'Rold now clicks with a real mouse, so it can press buttons it used to miss', shot: 'mouse' },
-    { text: 'Follow-up answers now stick to exactly what you said', shot: 'setup' },
-    { text: 'Messages you send while Rold is working now actually change its thinking process', shot: 'steer' },
+    { text: 'Rold now stays completely out of the sites you block', shot: 'blocked' },
+    { text: 'Rold now recognizes more buttons that buy, send or delete, and asks you first', shot: 'ask' },
+    { text: 'Rold now always leaves card numbers and security codes for you to type', shot: 'card' },
+    { text: 'Rold now opens faster when you have many chats', shot: 'fast' },
+    { text: 'Routines set for the same time now run only once each', shot: 'routines' },
+    { text: 'You can now choose the folder for Files and terminal with a button', shot: 'folder' },
+    { text: 'Icons and text now line up in Settings and the rest of Rold', shot: 'aligned' },
+    { text: 'Check for updates now finds updates for the bridge too', shot: 'updates' },
   ],
 };

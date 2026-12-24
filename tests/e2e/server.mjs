@@ -69,13 +69,13 @@ export function startServer(port = 5901) {
     if (url.pathname === '/test.pdf' || url.pathname === '/download') return send(INVOICE, TYPES['.pdf']);
     if (url.pathname === '/scan.pdf') return scan ? send(scan, TYPES['.pdf']) : (res.writeHead(404), res.end());
     const file = path.join(FIXTURES, path.normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, ''));
-    if (!file.startsWith(FIXTURES)) { res.writeHead(403); return res.end(); }
+    if (!file.startsWith(FIXTURES + path.sep)) { res.writeHead(403); return res.end(); }
     fs.readFile(file, (err, data) => {
       if (err) { res.writeHead(404); return res.end('not found'); }
       send(data, TYPES[path.extname(file)] || 'application/octet-stream');
     });
   });
-  return new Promise((resolve) => server.listen(port, () => resolve({
+  return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve({ // only this computer
     port,
     setScan: (jpeg, w, h) => { scan = imagePdf(jpeg, w, h); },
     close: () => new Promise((r) => server.close(r)),

@@ -39,10 +39,11 @@ const DEFAULTS = {
   provider: 'opencodecli',
   providers: {
     // mode: 'default' (browser only) | 'files' (adds Claude Code's files and terminal tools)
-    claudecli: { connected: false, model: '', models: [], mode: 'default', folder: '' },
-    opencodecli: { connected: false, model: '', models: [], mode: 'default', folder: '' },
-    codexcli: { connected: false, model: '', models: [], mode: 'default', folder: '' },
+    claudecli: { connected: false, model: '', models: [], mode: 'default' },
+    opencodecli: { connected: false, model: '', models: [], mode: 'default' },
+    codexcli: { connected: false, model: '', models: [], mode: 'default' },
   },
+  folder: '', // where Files and terminal works; empty = Documents\Rold
   effortByModel: {},
   bridge: false, // Rold's CLI bridge answered once: the setup command is no longer shown
   bridgeHost: 0, // which bridge answered last (its HOST_VERSION)
@@ -80,6 +81,13 @@ export async function getSettings() {
     cleaned = true;
   }
   if (retireAccounts(s)) cleaned = true;
+  // Until 1.5.1 each CLI had its own folder: the one in use stays.
+  for (const c of [s.providers[s.provider], ...Object.values(s.providers)]) {
+    if (!c || !('folder' in c)) continue;
+    s.folder ||= c.folder || '';
+    delete c.folder;
+    cleaned = true;
+  }
   if (!PROVIDERS[s.provider]) s.provider = 'opencodecli';
   if (cleaned) {
     try { await chrome.storage.local.set({ settings: s }); } catch {}
@@ -88,11 +96,50 @@ export async function getSettings() {
   if (!settings?.permission) s.permission = settings?.browserControl === false ? 'read' : settings?.confirmActions === false ? 'full' : 'guard';
   delete s.browserControl;
   delete s.confirmActions;
+  known.set(s, structuredClone(s));
   return s;
 }
 
-export async function saveSettings(settings) {
-  await chrome.storage.local.set({ settings });
+// Several Rold tabs keep the settings in memory at once. Each saves only what it changed since it last
+// read them: saving them whole put back old values (a blocked site added in another tab was lost).
+const known = new WeakMap(); // settings object -> what it was when read or last saved
+const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// Makes in `target` the changes that go from `from` to `to`; says if there were any.
+function patch(target, from, to) {
+  let changed = false;
+  for (const k of new Set([...Object.keys(from), ...Object.keys(to)])) {
+    if (same(from[k], to[k])) continue;
+    changed = true;
+    if (!(k in to)) delete target[k];
+    else if (isObj(from[k]) && isObj(to[k]) && isObj(target[k])) patch(target[k], from[k], to[k]);
+    else target[k] = structuredClone(to[k]);
+  }
+  return changed;
+}
+// One at a time, across every Rold page.
+const inTurn = (fn) => (globalThis.navigator?.locks ? navigator.locks.request('rold-settings', fn) : fn());
+
+export function saveSettings(settings) {
+  const before = known.get(settings);
+  const now = structuredClone(settings);
+  known.set(settings, now);
+  return inTurn(async () => {
+    let next = now;
+    if (before) { next = await getSettings(); patch(next, before, now); }
+    await chrome.storage.local.set({ settings: next });
+  });
+}
+
+// Brings what other Rold pages saved into a settings object in use, leaving its unsaved changes.
+// Says if there was anything new.
+export function syncSettings(settings) {
+  return inTurn(async () => {
+    const stored = await getSettings();
+    const changed = patch(settings, known.get(settings) || settings, stored);
+    known.set(settings, stored);
+    return changed;
+  });
 }
 
 export function hasCredentials(cfg) {
@@ -112,9 +159,9 @@ const CHAT = 'chat:';
 export const chatKey = (id) => CHAT + id;
 export const chatId = (key) => (key.startsWith(CHAT) ? key.slice(CHAT.length) : '');
 
-function chatsLock(fn) {
-  return globalThis.navigator?.locks ? navigator.locks.request('rold-chats', fn) : fn();
-}
+// One at a time across Rold's pages and its background: read, change, save.
+export const withLock = (name, fn) => (globalThis.navigator?.locks ? navigator.locks.request(name, fn) : fn());
+const chatsLock = (fn) => withLock('rold-chats', fn);
 
 const onlyChats = (all) => Object.fromEntries(Object.entries(all || {}).filter(([k, c]) => chatId(k) && c).map(([k, c]) => [chatId(k), c]));
 
@@ -130,35 +177,122 @@ async function splitChats() {
   });
 }
 
-export async function getChats() {
-  let all = await chrome.storage.local.get(null);
-  if (all.chats) {
-    await splitChats();
-    all = await chrome.storage.local.get(null);
+// Pictures (screenshots, attached images) are most of what the chats weigh, so each is saved apart and its chat
+// holds its key: reading every chat, or saving one as it goes, doesn't touch them. loadPictures brings back
+// those of a chat about to be shown.
+const PICTURE = 'pic:';
+const isPicture = (s) => typeof s === 'string' && s.startsWith('data:image/');
+const isPictureKey = (s) => typeof s === 'string' && s.startsWith(PICTURE);
+const keyOfPicture = new Map(); // picture -> its key, and the other way round, for the ones this page has seen
+const pictureOfKey = new Map();
+const savedPictures = new Map(); // chat id -> the keys its last save here had
+
+// The chat with `change` applied to each of its pictures (undefined drops it).
+function mapPictures(chat, change) {
+  return { ...chat, messages: (chat.messages || []).map((m) => {
+    const images = m.images?.map(change).filter(Boolean);
+    const files = m.files?.map((f) => (f.src ? { ...f, src: change(f.src) } : f));
+    return m.images || m.files ? { ...m, ...(images ? { images } : {}), ...(files ? { files } : {}) } : m;
+  }) };
+}
+function pictureKeys(chat) {
+  const keys = [];
+  mapPictures(chat || {}, (s) => { if (isPictureKey(s)) keys.push(s); return s; });
+  return keys;
+}
+// What to store for a chat: itself with keys for pictures, and the pictures not stored yet.
+function toStore(chat) {
+  const items = {};
+  const light = mapPictures(chat, (s) => {
+    if (!isPicture(s)) return s;
+    let key = keyOfPicture.get(s);
+    if (!key?.startsWith(`${PICTURE}${chat.id}:`)) {
+      key = `${PICTURE}${chat.id}:${crypto.randomUUID().slice(0, 13)}`;
+      keyOfPicture.set(s, key);
+      pictureOfKey.set(key, s);
+      items[key] = s;
+    }
+    return key;
+  });
+  return { ...items, [chatKey(chat.id)]: light };
+}
+
+// Fills in the pictures of a chat, in place. True when there was any to fill in.
+export async function loadPictures(chat) {
+  const keys = pictureKeys(chat);
+  if (!keys.length) return false;
+  const missing = keys.filter((k) => !pictureOfKey.has(k));
+  for (const [k, s] of Object.entries(missing.length ? await chrome.storage.local.get(missing) : {})) {
+    pictureOfKey.set(k, s);
+    keyOfPicture.set(s, k);
   }
-  return onlyChats(all);
+  // In the messages themselves: a task may be writing in one of them. A picture that is gone stays as its key, which nothing shows.
+  const fill = (s) => pictureOfKey.get(s) || s;
+  for (const m of chat.messages) {
+    if (m.images) m.images = m.images.map(fill);
+    for (const f of m.files || []) if (f.src) f.src = fill(f.src);
+  }
+  return true;
 }
 
-export function saveChat(chat) {
-  return chrome.storage.local.set({ [chatKey(chat.id)]: chat });
+// The stored keys. Asking for them alone is much quicker than reading everything; older browsers can't.
+async function storedKeys() {
+  const area = chrome.storage.local;
+  return typeof area.getKeys === 'function' ? area.getKeys() : Object.keys(await area.get(null));
 }
 
-export function saveChats(list) {
-  return chrome.storage.local.set(Object.fromEntries(list.map((c) => [chatKey(c.id), c])));
+export async function getChats() {
+  let keys = await storedKeys();
+  if (keys.includes('chats')) {
+    await splitChats();
+    keys = await storedKeys();
+  }
+  const chats = onlyChats(await chrome.storage.local.get(keys.filter(chatId)));
+  if (!keys.includes('picturesApart')) await splitPictures(chats);
+  return chats;
+}
+
+// Until 1.5.1 the pictures were inside each chat: they are moved out once, a few chats at a time.
+async function splitPictures(chats) {
+  await chatsLock(async () => {
+    if ((await chrome.storage.local.get('picturesApart')).picturesApart) return;
+    for (const c of Object.values(chats)) {
+      let has = false;
+      mapPictures(c, (s) => { has ||= isPicture(s); return s; });
+      if (has && c.messages.at(-1)?.status !== 'running') await saveChat(c); // a running one moves with its next save
+    }
+    await chrome.storage.local.set({ picturesApart: true });
+  });
+}
+
+export async function getChat(id) {
+  return (await chrome.storage.local.get(chatKey(id)))[chatKey(id)] || null;
+}
+
+export async function saveChat(chat) {
+  const items = toStore(chat);
+  await chrome.storage.local.set(items);
+  // An answer keeps only its last pictures: the ones it dropped go.
+  const now = pictureKeys(items[chatKey(chat.id)]);
+  const gone = (savedPictures.get(chat.id) || []).filter((k) => !now.includes(k));
+  savedPictures.set(chat.id, now);
+  if (gone.length) await chrome.storage.local.remove(gone);
+}
+
+export async function saveChats(list) {
+  for (const c of list) await saveChat(c);
 }
 
 export async function deleteChat(id) {
-  await chrome.storage.local.remove(chatKey(id));
+  await chrome.storage.local.remove([chatKey(id), ...pictureKeys(await getChat(id))]);
   // A chat's routines go with it.
-  const routines = await getRoutines();
-  const left = Object.fromEntries(Object.entries(routines).filter(([, r]) => r.chatId !== id));
-  if (Object.keys(left).length !== Object.keys(routines).length) await chrome.storage.local.set({ routines: left });
+  await dropRoutines((r) => r.chatId === id);
 }
 
 export async function clearChats() {
-  await chrome.storage.local.remove([...Object.keys(await getChats()).map(chatKey), 'chats']);
-  const routines = await getRoutines();
-  await chrome.storage.local.set({ routines: Object.fromEntries(Object.entries(routines).filter(([, r]) => !r.chatId)) });
+  await chrome.storage.local.remove((await storedKeys()).filter((k) => chatId(k) || isPictureKey(k) || k === 'chats'));
+  await dropRoutines((r) => !!r.chatId);
+  await clearReads(); // the pages read in them
 }
 
 // ---- memory (stays on this device) ----
@@ -184,16 +318,30 @@ export async function getRoutines() {
   return routines || {};
 }
 
-export async function saveRoutine(r) {
-  const all = await getRoutines();
-  all[r.id] = r;
-  await chrome.storage.local.set({ routines: all });
+// All the routines are saved together, so a change reads them again first and nobody else changes them
+// meanwhile: two that ran at the same minute used to undo each other's. `change` gets the routines and
+// edits them in place; false means nothing changed.
+export function changeRoutines(change) {
+  return withLock('rold-routines', async () => {
+    const all = await getRoutines();
+    const out = await change(all);
+    if (out !== false) await chrome.storage.local.set({ routines: all });
+    return out;
+  });
 }
+const dropRoutines = (which) => changeRoutines((all) => {
+  const gone = Object.keys(all).filter((id) => which(all[id]));
+  if (!gone.length) return false;
+  for (const id of gone) delete all[id];
+});
+export const saveRoutine = (r) => changeRoutines((all) => { all[r.id] = r; });
+export const deleteRoutine = (id) => changeRoutines((all) => { delete all[id]; });
 
-export async function deleteRoutine(id) {
-  const all = await getRoutines();
-  delete all[id];
-  await chrome.storage.local.set({ routines: all });
+// Which routines are running now (id -> when it started). Only inside changeRoutines.
+export async function setRoutineRun(id, started) {
+  const { routineRuns = {} } = await chrome.storage.session.get('routineRuns');
+  if (started) routineRuns[id] = started; else delete routineRuns[id];
+  await chrome.storage.session.set({ routineRuns });
 }
 
 // ---- past reads: pages the agent read, so it can find them again later (memory on only) ----
@@ -205,9 +353,7 @@ export async function getReads() {
 }
 
 // Parallel page reads share the same log, including reads from different extension tabs.
-const withReadsLock = (write) => globalThis.navigator?.locks
-  ? navigator.locks.request('rold-past-reads', write)
-  : write();
+const withReadsLock = (write) => withLock('rold-past-reads', write);
 
 export async function addRead({ url, title, text }) {
   if (!url || !/^https?:/.test(url)) return;

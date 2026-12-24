@@ -4,6 +4,8 @@
 // address: the address bar stays empty and app.js puts the cursor in the message box.
 // What is typed on the way is kept for app.js (roldTyped). It waits for `roldLeaving`, so a page about to go away does nothing.
 // Settings can turn it off (focusChat): the tab then stays as the browser opened it, cursor in the address bar.
+// It also gives the page its colors before anything shows (app.js applies the theme chosen in Settings).
+document.documentElement.dataset.theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 {
   const KEY = 'rold.focus'; // the new tab address to go back to
   // Letters typed before the message box is there.

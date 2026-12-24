@@ -16,35 +16,20 @@ export const HAS_FAVICONS = !!manifest.permissions?.includes('favicon');
 // Computer use needs the debugger API, which only Chromium browsers have.
 export const HAS_DEBUGGER = !!chrome.debugger;
 
-// "Microsoft Edge 131.0.2903.70", "Firefox 140.0", "Brave 131"…
-export async function browserName() {
-  if (IS_FIREFOX) {
-    try {
-      const i = await browser.runtime.getBrowserInfo();
-      return `${i.name} ${i.version}`;
-    } catch {}
-  }
-  const ua = navigator.userAgent;
-  const brands = navigator.userAgentData?.brands?.map((b) => b.brand) || [];
-  const named = brands.find((b) => !/chromium|not.?a.?brand/i.test(b));
-  const edge = ua.match(/Edg(?:A|iOS)?\/([\d.]+)/);
-  const opera = ua.match(/OPR\/([\d.]+)/);
-  const chromeVer = ua.match(/(?:Chrome|CriOS)\/([\d.]+)/);
-  const firefox = ua.match(/Firefox\/([\d.]+)/);
-  if (edge) return `Microsoft Edge ${edge[1]}`;
-  if (opera) return `Opera ${opera[1]}`;
-  if (named && chromeVer) return `${named} ${chromeVer[1]}`;
-  if (chromeVer) return `Chromium-based browser ${chromeVer[1]}`;
-  if (firefox) return `Firefox ${firefox[1]}`;
-  return navigator.appVersion;
-}
-
-// A short name for prompts and messages, known right away.
-export const BROWSER = IS_FIREFOX
-  ? 'Firefox'
-  : /Edg(A|iOS)?\//.test(navigator.userAgent) ? 'Microsoft Edge'
-  : /OPR\//.test(navigator.userAgent) ? 'Opera'
-  : navigator.userAgentData?.brands?.map((b) => b.brand).find((b) => !/chromium|not.?a.?brand/i.test(b)) || 'Chromium-based browser';
+// The browser's name, for prompts and messages, and its version when the browser says it.
+const ua = navigator.userAgent;
+const version = (re) => re.exec(ua)?.[1] || '';
+const [name, number] = (() => {
+  if (IS_FIREFOX) return ['Firefox', version(/Firefox\/([\d.]+)/)];
+  const edge = version(/Edg(?:A|iOS)?\/([\d.]+)/);
+  if (edge) return ['Microsoft Edge', edge];
+  const opera = version(/OPR\/([\d.]+)/);
+  if (opera) return ['Opera', opera];
+  const own = navigator.userAgentData?.brands?.map((b) => b.brand).find((b) => !/chromium|not.?a.?brand/i.test(b));
+  return [own || 'Chromium-based browser', version(/(?:Chrome|CriOS)\/([\d.]+)/)];
+})();
+export const BROWSER = name;
+export const BROWSER_BUILD = `${name} ${number}`.trim(); // "Microsoft Edge 131.0.2903.70", "Firefox 140.0"
 
 // Address prefixes of pages that belong to the browser itself, which extensions can't script.
 export const INTERNAL_URL = /^(chrome|edge|brave|opera|vivaldi|arc|about|devtools|view-source|resource|chrome-search|chrome-untrusted):/i;

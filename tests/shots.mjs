@@ -5,17 +5,14 @@
 //   node shots.mjs                      all of them (a few minutes)
 //   node shots.mjs settings,routines    only some: agent, computer-use, settings, share, routines
 //
-// It needs a signed-in CLI and the bridge set up for this folder's Rold, like e2e/run.mjs. Rold is told
+// It needs a signed-in CLI, like e2e/run.mjs. Rold is told
 // it's in New York, so prices are in dollars and nothing shows where the pictures were taken. Look at
-// every picture before committing it. The browser profile stays in the temporary folder it prints.
+// every picture before committing it.
 // Env: BROWSER, PROVIDER (claudecli), MODEL, TZ_EMU.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import { REPO, launchRold, sleep, tempProfile } from './browser.mjs';
 
-const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const README = path.join(REPO, '.github/assets');
 const STORE = path.join(REPO, 'store/images');
 const PROVIDER = process.env.PROVIDER || 'claudecli';
@@ -23,9 +20,6 @@ const MODEL = process.env.MODEL || 'claude-sonnet-5-6';
 const ZONE = process.env.TZ_EMU || 'America/New_York';
 const only = (process.argv[2] || '').split(',').filter(Boolean);
 const want = (name) => !only.length || only.includes(name);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const exe = process.env.BROWSER || [process.env['PROGRAMFILES(X86)'], process.env.PROGRAMFILES]
-  .map((p) => `${p}/Microsoft/Edge/Application/msedge.exe`).find((p) => fs.existsSync(p));
 
 const TASKS = {
   agent: 'Compare the MacBook Air M5, ThinkPad X1 Carbon and Dell XPS 13 for programming, in one short table: price first, then the main specs.',
@@ -35,17 +29,10 @@ const TASKS = {
 };
 const needed = ['gift', 'trip', ...(want('agent') || want('share') ? ['agent'] : []), ...(want('computer-use') ? ['computer-use'] : [])];
 
-const PROFILE = fs.mkdtempSync(path.join(os.tmpdir(), 'rold-shots-'));
-console.log(`Profile: ${PROFILE}`);
-const browser = await puppeteer.launch({
-  executablePath: exe, headless: 'new', userDataDir: PROFILE, defaultViewport: null,
-  ignoreDefaultArgs: ['--disable-extensions'],
-  args: [`--disable-extensions-except=${REPO}`, `--load-extension=${REPO}`, '--no-first-run', '--edge-skip-compat-layer-relaunch', '--lang=en-US', '--window-size=1440,900',
-    '--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0'],
-});
+const PROFILE = tempProfile('shots');
+const { browser, base } = await launchRold({ profile: PROFILE, headful: false, size: '1440,900', args: ['--lang=en-US'] });
 try {
-  const target = await browser.waitForTarget((t) => t.type() === 'service_worker' && /background\.js$/.test(t.url()), { timeout: 20000 });
-  const url = `chrome-extension://${new URL(target.url()).host}/newtab.html`;
+  const url = `${base}/newtab.html`;
   const open = async (to = url) => {
     const page = await browser.newPage();
     await page.emulateTimezone(ZONE);
@@ -59,7 +46,7 @@ try {
   const home = await open();
   console.log(`Rold: ${await home.evaluate(() => chrome.runtime.id)}`);
   for (let i = 0; !(await get(home, 'settings'))?.providers?.[PROVIDER]?.connected; i++) {
-    if (i > 40) throw new Error(`${PROVIDER} did not connect: run node native/install.mjs with the id above.`);
+    if (i > 40) throw new Error(`${PROVIDER} did not connect.`);
     await sleep(500);
   }
   // The other CLIs on this computer, each with its check in the Settings picture.
@@ -95,6 +82,17 @@ try {
       if (Date.now() - start > 5 * 60000) throw new Error(`${key} took too long`);
     }
     await sleep(2500); // the title
+    await page.close();
+  }));
+
+  // The icon of each source comes from the browser, which has it once the page was opened in it.
+  const list = await open();
+  const compared = chats.agent && await get(list, `chat:${chats.agent}`);
+  const urls = (compared?.messages || []).flatMap((m) => m.sources || []).map((s) => s.url);
+  await Promise.all([...new Set(urls)].slice(0, 16).map(async (u) => {
+    const page = await browser.newPage();
+    await page.goto(u, { timeout: 15000 }).catch(() => {});
+    await sleep(3000);
     await page.close();
   }));
 
@@ -153,11 +151,9 @@ try {
       document.querySelector('#openRoutines').click();
     });
     await sleep(800);
-    const count = (await page.$$('[data-rrun]')).length;
-    for (let i = 0; i < count; i++) {
-      await page.evaluate((n) => document.querySelectorAll('[data-rrun]')[n].click(), i);
-      await sleep(1500);
-    }
+    // In tabs opened from here, so they use this folder's bridge too.
+    for (const id of ['r1', 'r2']) await open(`${base}/routine.html?id=${id}`);
+    await page.bringToFront();
     for (let i = 0; i < 120; i++) {
       const all = Object.values(await get(page, 'routines') || {});
       if (all.every((r) => r.runs?.[0] && r.runs[0].status !== 'running')) { console.log(`routines: ${all.map((r) => r.runs[0].status)}`); break; }

@@ -11,7 +11,7 @@ export const SKILLS = [
     title: 'Gmail',
     description: 'Search, read, triage and draft email in Gmail.',
     hosts: /^mail\.google\.com$/,
-    keywords: /\b(gmail|e-?mails?|inbox|correos?|mails?)\b/i,
+    keywords: /\b(gmail|inbox|bandeja de entrada|(?:my|new|unread|recent|latest|mis?|nuevos?|[uú]ltimos?) (?:e-?mails?|mails?|correos?)|(?:send|write|draft|read|check|find|search|answer|reply to|forward|mand[aá]\w*|envi[aá]\w*|escrib[ií]\w*|le[eé]\w*|busc[aá]\w*|respond[eé]\w*|revis[aá]\w*) (?:\w+ ){0,2}(?:e-?mails?|mails?|correos?))(?![\w-])/i,
     body: `- Go straight to filtered views by URL instead of clicking: https://mail.google.com/mail/u/0/#search/<query> with the query URL-encoded. Other views: #inbox, #starred, #sent, #drafts, #label/<Label>. A second signed-in account is /u/1/.
 - Useful search operators: from:, to:, subject:, is:unread, is:starred, has:attachment, filename:pdf, newer_than:3d, older_than:1y, after:2026/01/31, before:, in:inbox, in:anywhere, category:primary, label:, larger:5M. Combine them: is:unread category:primary newer_than:2d.
 - read_tab on a list view gives sender, subject, preview and date for every row. Work from that; open single threads only when the preview is not enough.
@@ -25,7 +25,7 @@ export const SKILLS = [
     title: 'Google Calendar',
     description: 'Read the agenda and create events in Google Calendar.',
     hosts: /^calendar\.google\.com$/,
-    keywords: /\b(calendar|calendario|meeting|meetings|event|events|agenda|schedule a|reuni[oó]n)\b/i,
+    keywords: /\b(google calendar|(?:my|the|mi|el|on|to) (?:calendar|calendario|agenda)|calendar events?|(?:my|next|mis?|pr[oó]xim[ao]s?) (?:meetings?|reuni[oó]n(?:es)?|events?|eventos?)|(?:schedule|book|set up|agend[aá]\w*|program[aá]\w*) (?:an?|una?|the|la) (?:call|meeting|event|reuni[oó]n|llamada|evento))\b/i,
     body: `- Read the schedule as text from the agenda view: https://calendar.google.com/calendar/u/0/r/agenda (or /r/day/YYYY/M/D, /r/week/YYYY/M/D, /r/month/YYYY/M/D for a given date). read_tab lists times, titles and locations.
 - Create an event with a prefilled form: https://calendar.google.com/calendar/render?action=TEMPLATE&text=<title>&dates=<start>/<end>&details=<notes>&location=<place>&add=<guest email>. Dates look like 20261124T150000/20261124T160000 (local time) or 20261124/20261125 for an all-day event. Add &ctz=Europe/Madrid to pin a time zone.
 - The prefilled page still needs Save. Saving an event with guests sends invitations, so treat Save as consequential.
@@ -64,7 +64,7 @@ export const SKILLS = [
     title: 'GitHub',
     description: 'Navigate repos, issues, pull requests and code on GitHub.',
     hosts: /(^|\.)github\.com$|^raw\.githubusercontent\.com$/,
-    keywords: /\b(github|pull request|\bPR\b|repo|repository|issues?)\b/i,
+    keywords: /\b(github|pull requests?|(?:my|this|the|a|el|mi|un|este) repo(?:sitor(?:y|io))?|(?:open|close|file|create) (?:an? |the )?issues?)\b/i,
     body: `- Use canonical URLs instead of clicking around: /<owner>/<repo>/issues?q=is:open label:bug, /<owner>/<repo>/pulls?q=is:open review-requested:@me, https://github.com/pulls (your PRs), https://github.com/issues (assigned to you), https://github.com/notifications.
 - Search: https://github.com/search?q=<query>&type=repositories|code|issues|pullrequests|commits. Qualifiers: repo:o/r, org:, language:, author:, is:merged, created:>2026-01-01.
 - Raw file text: https://raw.githubusercontent.com/<owner>/<repo>/<branch>/<path> (read_url works for public repos; private ones need a tab).
@@ -101,7 +101,7 @@ export const SKILLS = [
     title: 'YouTube',
     description: 'Find videos and read transcripts on YouTube.',
     hosts: /(^|\.)youtube\.com$|^youtu\.be$/,
-    keywords: /\b(youtube|video|videos|transcript)\b/i,
+    keywords: /\b(you ?tube|video transcripts?|transcripts? of (?:the|this|that|a) video)\b|youtu\.be/i,
     body: `- Search: https://www.youtube.com/results?search_query=<q>. A channel's uploads: https://www.youtube.com/@<handle>/videos. Subscriptions: /feed/subscriptions, history: /feed/history, Watch later: /playlist?list=WL.
 - Video title and channel without loading the page: https://www.youtube.com/oembed?url=<video URL>&format=json (read_url).
 - Transcript: on the video page, expand the description ("...more"), click "Show transcript", then read_tab. The panel lists every line with its timestamp. If there is no such button, the video has no transcript.
@@ -160,7 +160,7 @@ export const SKILLS = [
     title: 'Linear',
     description: 'Find and update issues in Linear.',
     hosts: /(^|\.)linear\.app$/,
-    keywords: /\blinear\b/i,
+    keywords: /\blinear\.app\b|\blinear (?:issues?|tickets?|board|cycles?|projects?|workspace)\b|\b(?:in|on|from|to|en|de) linear(?=\s*(?:[,.;:?!)]|$))/i,
     body: `- Issues: linear.app/<workspace>/issue/<ABC-123>. Your issues: linear.app/<workspace>/my-issues/assigned. Inbox: linear.app/<workspace>/inbox.
 - ctrl+k opens the command menu for almost any action (change status, assign, label). On an issue, "c" creates a new issue.
 - Status changes, comments and new issues are consequential.`,
@@ -263,7 +263,7 @@ export const SKILLS = [
     title: 'Google Maps and travel',
     description: 'Places, directions, flights and hotels through Google.',
     hosts: /^(www\.)?google\.[a-z.]+$|^maps\.google\.[a-z.]+$/,
-    keywords: /\b(maps?|directions|route|near me|restaurants?|flights?|hotels?|vuelos?|c[oó]mo llegar)\b/i,
+    keywords: /\b(google maps?|directions (?:to|from)|routes? (?:to|from|between)|near me|restaurants?|flights?|hotels?|vuelos?|c[oó]mo llegar)\b/i,
     body: `- Places: https://www.google.com/maps/search/<query> (e.g. "coffee near Plaza Mayor Madrid"). read_tab lists names, ratings, review counts, prices and hours from the side panel.
 - Directions: https://www.google.com/maps/dir/?api=1&origin=<a>&destination=<b>&travelmode=driving|walking|transit|bicycling. To leave at a set time, pick it in the page after it loads.
 - Flights: https://www.google.com/travel/flights?q=<plain words, e.g. flights from MAD to JFK on 2026-12-20 returning 2027-01-05>. Hotels: https://www.google.com/travel/hotels?q=<city and dates>.

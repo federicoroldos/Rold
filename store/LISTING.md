@@ -22,12 +22,14 @@ Pushing a version tag also builds them and attaches them to the GitHub release.
 
 ## Every release
 
-1. Update `js/news.js`: the version, and up to four short lines with only what is new in that very version, however small the release: 1.5.1 has nothing from 1.5.0. The old lines and their pictures go. Each line says what the person gets and has a new screenshot of the real Rold in `icons/news/` (dark and light, 1080 × 588, the whole subject centered). The lines are approved before anything is published. Rold opens it once after the update. The build stops if it's about another version.
-2. Write `store/release-notes/<version>.md`: the GitHub release uses it.
-3. If anything on screen changed, take the screenshots again: `node tests/shots.mjs` makes the ones in `.github/assets/` and `store/images/`.
-4. Read `README.md`, `PRIVACY.md`, `TERMS.md`, `native/README.md` and this file, and fix what the version changed.
-5. Leave `js/update.js` alone unless the updater itself needs a fix: Microsoft Defender can take a new version of it for a threat and stop the update (it did with 1.4.0 and 1.4.1). New pictures go under `icons/`, which it already cleans up.
-6. Put the version in `manifest.json`, commit as `Release <version>: …` and push the tag `v<version>`.
+1. Run the checks that need no model (`node lint.mjs`, `node unit/loop.mjs` and `node e2e/ui.mjs`, in `tests/`), and one or two tasks of `node e2e/run.mjs` with a real one.
+2. Update `js/news.js`: the version, and short lines (one per slide, as many as the version needs) with only what is new in that very version, however small the release: 1.5.1 has nothing from 1.5.0. The old lines and their pictures go. Each line says what the person gets and has a new screenshot of the real Rold in `icons/news/` (dark and light, 1080 × 588, the whole subject centered). The lines are approved before anything is published. Rold opens it once after the update. The build stops if it's about another version.
+3. Write `store/release-notes/<version>.md`: the GitHub release uses it, with `store/install.md` after it.
+4. If anything on screen changed, take the screenshots again: `node tests/shots.mjs` makes the ones in `.github/assets/` and `store/images/`.
+5. Read `README.md`, `PRIVACY.md`, `TERMS.md`, `native/README.md` and this file, and fix what the version changed.
+6. Leave `js/update.js` alone unless the updater itself needs a fix: Microsoft Defender can take a new version of it for a threat and stop the update (it did with 1.4.0 and 1.4.1). New pictures go under `icons/`, which it already cleans up.
+7. If anything in `native/` changed, raise `HOST_VERSION` in `native/host.mjs` and `BRIDGE` in `js/agent.js`, with this release's version: the release then carries the new bridge, and Rold tells people to update theirs.
+8. Put the version in `manifest.json`, commit as `Release <version>: …` and push the tag `v<version>`.
 
 The Firefox zip has its own manifest, written by the build: background scripts instead of a service worker, and no `favicon` or `debugger` permissions (Firefox has no such APIs). That means no computer use in Firefox, and charts there are drawn without scripts.
 

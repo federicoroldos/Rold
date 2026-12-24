@@ -11,8 +11,8 @@
 // Real stores often block headless browsers (Mercado Libre does), so run the web-* tests with
 // HEADFUL=1 for a fair result.
 //
-// The CLI must be signed in, and the bridge set up for this folder's Rold: its id is printed when it
-// can't be reached (node native/install.mjs <id>; rold@federicoroldos for Firefox).
+// The CLI must be signed in. Rold uses the bridge of this folder (see browser.mjs); in Firefox, the installed
+// one, which has to be set up for it: node native/install.mjs rold@federicoroldos
 //
 // Other settings: PROVIDER (claudecli, opencodecli, codexcli), EFFORT (medium, or default = Auto, low/high/max),
 // BROWSER (path to Chrome, Edge or another Chromium browser; or "firefox", with FIREFOX set to
@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { launchRold, sleep, tempProfile, useBridgeHere } from '../browser.mjs';
 import { startServer } from './server.mjs';
 import { ROWS } from './fixtures/grid-data.js';
 
@@ -38,21 +39,6 @@ const PORT = Number(process.env.PORT) || 5901;
 const ONLY = (process.argv[2] || '').split(',').filter(Boolean);
 const WEB = process.env.WEB === '1'; // also run the tests on real websites (they need the internet)
 const TIMEOUT = 6 * 60 * 1000;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function findBrowser() {
-  if (process.env.BROWSER) return process.env.BROWSER;
-  const pf = [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA].filter(Boolean);
-  const candidates = [
-    ...pf.flatMap((p) => [`${p}/Google/Chrome/Application/chrome.exe`, `${p}/Microsoft/Edge/Application/msedge.exe`, `${p}/BraveSoftware/Brave-Browser/Application/brave.exe`]),
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-    '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge',
-  ];
-  const hit = candidates.find((p) => fs.existsSync(p));
-  if (!hit) { console.error('No Chromium browser found: set BROWSER to its path.'); process.exit(2); }
-  return hit;
-}
 
 const SITE = `http://127.0.0.1:${PORT}`;
 const NO_ACTIONS = (names) => !names.some((n) => /^(click|type_text|batch|computer|press_key|fill_form|select_option)/.test(n));
@@ -149,23 +135,7 @@ async function doStep(page, name) {
 const RUNTIME = ['manifest.json', 'background.js', 'newtab.html', 'routine.html', 'LICENSE', 'css', 'js', 'icons', 'lib'];
 
 async function launchChromium(profile) {
-  const browser = await puppeteer.launch({
-    executablePath: findBrowser(),
-    headless: process.env.HEADFUL ? false : 'new',
-    userDataDir: profile,
-    // Puppeteer turns off background-tab throttling by default; a real browser doesn't, and Rold
-    // reads pages in background tabs, so keep it on (it hid Mercado Libre reads coming back empty).
-    ignoreDefaultArgs: ['--disable-extensions', '--enable-automation', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding'],
-    args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, '--no-first-run', '--edge-skip-compat-layer-relaunch', '--window-size=1280,900',
-      // Many sites turn away a browser that calls itself HeadlessChrome.
-      ...(process.env.HEADFUL ? [] : ['--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36'])],
-    defaultViewport: null,
-  });
-  const swTarget = await browser.waitForTarget((t) => t.type() === 'service_worker' && /background\.js$/.test(t.url()), { timeout: 20000 });
-  const sw = await swTarget.worker();
-  // On a busy computer the worker is there before its chrome API is.
-  for (let i = 0; i < 40 && !(await sw.evaluate(() => !!globalThis.chrome?.storage)); i++) await sleep(250);
-  const base = `chrome-extension://${new URL(swTarget.url()).host}`;
+  const { browser, sw, base } = await launchRold({ profile });
   return {
     name: (await browser.version()).split('/')[0],
     browser, base,
@@ -180,7 +150,9 @@ async function launchChromium(profile) {
       // A query of its own, so it isn't mistaken for another Rold tab that's already open.
       const url = `${base}/${file}?window`;
       await sw.evaluate((u) => chrome.windows.create({ url: u, width: 1100, height: 860, focused: false }), url);
-      return (await browser.waitForTarget((t) => t.url() === url)).page();
+      const page = await (await browser.waitForTarget((t) => t.url() === url)).page();
+      if (!process.env.INSTALLED_BRIDGE) { await useBridgeHere(page); await page.reload(); }
+      return page;
     },
   };
 }
@@ -259,7 +231,7 @@ async function runModel(model, env, server) {
   // The model's settings, as connecting it in Settings would save them.
   const cfg = await setup.evaluate(async (provider, model) => {
     const a = await import('./js/agent.js');
-    const c = { connected: true, model, models: [], mode: 'default', folder: '' };
+    const c = { connected: true, model, models: [], mode: 'default' };
     try { c.models = await a.listModels(provider, c); } catch (e) { return { failed: `${e.message} (this Rold's id: ${chrome.runtime.id})` }; }
     return c;
   }, PROVIDER, model);
@@ -366,7 +338,7 @@ async function runModel(model, env, server) {
 
 const FIREFOX = /firefox/i.test(process.env.BROWSER || '');
 const server = await startServer(PORT);
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'rold-e2e-'));
+const profile = tempProfile('e2e');
 let env = null;
 const summary = [];
 try {
@@ -385,7 +357,6 @@ try {
   await env?.browser.close().catch(() => {});
   env?.cleanup?.();
   await server.close();
-  fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 }
 console.log(`\n${summary.join('\n')}`);
 process.exitCode = summary.some((s) => !/no failures/.test(s)) ? 1 : 0;

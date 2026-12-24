@@ -2,6 +2,8 @@
 // tabs, PDFs embedded in a page and PDF links, since the browser's own PDF viewer can't be read
 // by extensions.
 
+import { flat } from './text.js';
+
 const MAX_PAGES = 500;
 const MAX_BYTES = 60 * 1024 * 1024;
 const cache = new Map(); // url -> parsed PDF, the last few only
@@ -44,6 +46,12 @@ function pageText(items) {
 
 // Parses a PDF from bytes, or fetches it (with the user's session, so PDFs behind a login work).
 // Returns { url, title, numPages, pages: [text…], read, scanned }.
+// A name with a % of its own ("100% cotton.pdf") can't be decoded: it is shown as it is.
+function fileName(url) {
+  const name = String(url || '').split(/[?#]/)[0].split('/').pop();
+  try { return decodeURIComponent(name); } catch { return name; }
+}
+
 export async function loadPdf(url, { data, signal } = {}) {
   if (url && cache.has(url)) return cache.get(url);
   if (!data) {
@@ -74,7 +82,7 @@ export async function loadPdf(url, { data, signal } = {}) {
     const chars = pages.reduce((n, p) => n + p.replace(/\s/g, '').length, 0);
     const pdf = {
       url,
-      title: String(meta?.info?.Title || '').trim() || decodeURIComponent((url || '').split(/[?#]/)[0].split('/').pop() || 'PDF'),
+      title: String(meta?.info?.Title || '').trim() || fileName(url) || 'PDF',
       numPages: doc.numPages,
       pages,
       read,
@@ -133,7 +141,7 @@ export function pdfReading(pdf, maxLen, pages, canFind = true) {
 
 // Passages that mention a phrase (or all of its words), with their page numbers.
 export function pdfFind(pdf, query) {
-  const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ');
+  const norm = flat;
   const q = norm(String(query).trim()).trim();
   const words = q.split(' ').filter((w) => w.length > 1);
   const scan = (fits) => {

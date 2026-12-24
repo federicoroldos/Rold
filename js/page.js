@@ -71,7 +71,7 @@ export function snapshotPage(opts) {
     const cur = getComputedStyle(el).cursor;
     if (clicky && cur === 'pointer' && !el.querySelector(inner)) return 'clickable';
     if (el.getAttribute('draggable') === 'true') return 'draggable';
-    // Computer use can ask the browser which elements listen for clicks (see markListeners in tools.js).
+    // Computer use can ask the browser which elements listen for clicks (see markListeners in computer.js).
     if (el.hasAttribute('data-rold-click') && !el.querySelector(inner + ',[data-rold-click]')) {
       const r = el.getBoundingClientRect();
       if (r.width * r.height < innerWidth * innerHeight / 4) return 'clickable';
@@ -374,10 +374,11 @@ export function snapshotPage(opts) {
   // and its close button is easy to miss in a long list: name it up front.
   let blocker = '';
   let blockerOpened = false;
+  // What is on top at a point, through web components.
+  const topAt = (x, y) => { let t = document.elementFromPoint(x, y); while (sr(t)) { const n = sr(t).elementFromPoint(x, y); if (!n || n === t) break; t = n; } return t; };
   if (!o.selector) {
-    const at = (x, y) => { let t = document.elementFromPoint(x, y); while (sr(t)) { const n = sr(t).elementFromPoint(x, y); if (!n || n === t) break; t = n; } return t; };
-    const back = at(innerWidth * 0.03, innerHeight / 2);
-    if (back && back === at(innerWidth * 0.97, innerHeight / 2) && back !== document.body && back !== document.documentElement && (!(back.innerText || '').trim() || /^(rgba|hsla|color)\(.*[,/] ?0?\.\d+\)$/.test(getComputedStyle(back).backgroundColor))) {
+    const back = topAt(innerWidth * 0.03, innerHeight / 2);
+    if (back && back === topAt(innerWidth * 0.97, innerHeight / 2) && back !== document.body && back !== document.documentElement && (!(back.innerText || '').trim() || /^(rgba|hsla|color)\(.*[,/] ?0?\.\d+\)$/.test(getComputedStyle(back).backgroundColor))) {
       const br = back.getBoundingClientRect();
       if (br.width >= innerWidth * 0.9 && br.height >= innerHeight * 0.9 && /^(fixed|absolute|sticky)$/.test(getComputedStyle(back).position)) {
         let root = back;
@@ -419,11 +420,10 @@ export function snapshotPage(opts) {
       [/tour|welcome|what's new|next step|bienvenid|novedades/i, 'a welcome message or tour'],
     ];
     const up = (n) => n.parentElement || n.getRootNode().host || null;
-    const top = (x, y) => { let t = document.elementFromPoint(x, y); while (sr(t)) { const n = sr(t).elementFromPoint(x, y); if (!n || n === t) break; t = n; } return t; };
     const found = new Map();
     const N = 9;
     for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
-      const hit = top(innerWidth * (i + 0.5) / N, innerHeight * (j + 0.5) / N);
+      const hit = topAt(innerWidth * (i + 0.5) / N, innerHeight * (j + 0.5) / N);
       let layer = null;
       for (let n = hit; n && n !== document.body && n !== document.documentElement; n = up(n)) {
         const c = getComputedStyle(n);
@@ -590,6 +590,18 @@ export function describeEl(id) {
   const raw = el.getAttribute('aria-label') || named ||
     (field ? lab || el.getAttribute('placeholder') || el.getAttribute('name') || el.getAttribute('title') : el.innerText || el.value) ||
     el.getAttribute('placeholder') || el.getAttribute('name') || el.getAttribute('title') || '';
+  // Passwords, one-time codes and card details: what the browser knows of the field, its name in the
+  // page's code, or what it is called on screen.
+  const secretField = (f) => {
+    const t = (f.type || '').toLowerCase();
+    if (!/^(INPUT|SELECT|TEXTAREA)$/.test(f.tagName) || /^(checkbox|radio|submit|button|reset|image|file|hidden|search)$/.test(t)) return false;
+    if (t === 'password' || /cc-|one-time-code|(current|new)-password/.test(f.autocomplete || '')) return true;
+    if (/card.?num|cvc|cvv|iban|(^|[^a-z])(otp|csc)([^a-z]|$)/i.test(`${f.name || ''} ${f.id || ''}`)) return true;
+    if (f.tagName === 'SELECT') return false;
+    const names = [f.getAttribute('aria-label'), f.getAttribute('placeholder'), ...[...(f.labels || [])].map((l) => l.textContent)];
+    return names.some((n) => /\b(card number|(credit|debit) card|cvv2?|cvc2?|csc|iban|otp|(security|verification|one.time) (code|password)|(numero|nro\.?|n[º°.]) (de )?(la |tu |su )?tarjeta|tarjeta de (credito|debito)|codigo de (seguridad|verificacion))\b|^\s*(password|contrasena)\b/
+      .test(String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').toLowerCase()));
+  };
   const form = el.form || el.closest('form');
   const searchLabel = /^(search|find|buscar|encontrar|explore|explorar)\b(?!.*(address|direcci))/i;
   const button = el.tagName === 'BUTTON' || el.getAttribute('role') === 'button' ||
@@ -614,7 +626,7 @@ export function describeEl(id) {
       const t = (f.type || '').toLowerCase();
       if (/^(hidden|submit|button|reset|image|file)$/.test(t) || f.disabled) continue;
       if ((t === 'checkbox' || t === 'radio') && !f.checked) continue;
-      const secret = t === 'password' || /cc-|one-time-code/.test(f.autocomplete || '') || /card.?num|cvc|cvv|iban/i.test(f.name || '');
+      const secret = secretField(f);
       let v = f.tagName === 'SELECT' ? f.selectedOptions?.[0]?.text || '' : t === 'checkbox' || t === 'radio' ? (f.labels?.[0]?.textContent || f.value || 'on') : f.value;
       v = String(v || '').replace(/\s+/g, ' ').trim();
       if (!v) continue;
@@ -625,7 +637,7 @@ export function describeEl(id) {
     }
     filled = parts.join(' · ').slice(0, 400);
   }
-  // Is it in something that floats over the page, or in a cookie notice? (See dismisses in tools.js.)
+  // Is it in something that floats over the page, or in a cookie notice? (See dismisses in actions.js.)
   let floats = window !== window.top, consent = false;
   for (let n = el, i = 0; n && n !== document.documentElement && i < 14; n = n.parentElement || n.getRootNode().host, i++) {
     if (n.matches('dialog,[role=dialog],[role=alertdialog],[aria-modal=true]') || getComputedStyle(n).position === 'fixed') floats = true;
@@ -638,11 +650,14 @@ export function describeEl(id) {
     consent,
     tag: el.tagName.toLowerCase(),
     type: el.type || '',
+    role: (el.getAttribute('role') || '').toLowerCase(),
     label: String(raw).trim().replace(/\s+/g, ' ').slice(0, 80),
-    password: el.type === 'password' || /cc-|one-time-code/.test(el.autocomplete || '') || /card.?num|cvc|cvv|iban/i.test(el.name || ''),
+    password: secretField(el),
     submit: (el.tagName === 'BUTTON' && !!form && el.type === 'submit') || (el.tagName === 'INPUT' && /^(submit|image)$/.test(el.type)),
     multiline: el.tagName === 'TEXTAREA' || el.isContentEditable,
     search,
+    file: el.tagName === 'INPUT' && el.type === 'file',
+    ...(el.tagName === 'SELECT' ? { options: [...el.options].map((o) => o.text.trim()).filter(Boolean).slice(0, 40) } : {}),
   };
 }
 
@@ -913,7 +928,6 @@ export function panelInputs(mark) {
 
 // What a control shows right now: the value of an input or the text of a button-like field.
 export function readField(id, dateContainer = false) {
-  const sr = (e) => { if (!e || e.shadowRoot) return e ? e.shadowRoot : null; try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(e) || e.openOrClosedShadowRoot?.() || null; } catch { return null; } };
   const ref = window.__rold?.els.get(String(id));
   let el = ref && ref.deref();
   if (!el || !el.isConnected) el = document.querySelector(`[data-rold-id="${id}"]`);
@@ -939,6 +953,7 @@ export function readField(id, dateContainer = false) {
 // must sit in something that looks like a popup (listbox, menu, dropdown, a floating layer), so static
 // page text with the same words is never clicked.
 export async function pickOption(id, text, waitMs, place = false) {
+  const sr = (e) => { if (!e || e.shadowRoot) return e ? e.shadowRoot : null; try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(e) || e.openOrClosedShadowRoot?.() || null; } catch { return null; } };
   const ref = window.__rold?.els.get(String(id));
   let anchor = ref && ref.deref();
   if (!anchor || !anchor.isConnected) anchor = document.querySelector(`[data-rold-id="${id}"]`);
@@ -1054,10 +1069,21 @@ export async function setCount(word, n, anchorId) {
     }
     return null;
   };
-  const lab = (b) => strip([b.getAttribute('aria-label'), b.getAttribute('title'), b.innerText, b.className, b.querySelector('svg')?.getAttribute('class')].filter(Boolean).join(' '));
+  const lab = (b) => strip([b.getAttribute('aria-label'), b.getAttribute('title'), b.innerText].filter(Boolean).join(' '));
+  // Its class names as separate words ("btn-plus", "iconMinus"): what they mean only when nothing it says does.
+  const cls = (b) => strip([b.getAttribute('class'), b.querySelector('svg')?.getAttribute('class')].filter(Boolean).join(' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^A-Za-z0-9]+/g, ' '));
+  const MORE = /\b(?:plus|more|mas|add|agreg\w*|anadir|aument\w*|incre\w*|sumar|up)\b|\+/;
+  const LESS = /\b(?:minus|less|menos|remove|quit\w*|dismin\w*|decre\w*|restar|subtract|down)\b|^[-\u2212\u2013]$/;
+  const wayOf = (t) => { const more = MORE.test(t), less = LESS.test(t); return more === less ? 0 : more ? 1 : -1; };
+  const way = (b) => wayOf(lab(b)) || wayOf(cls(b));
   const countOf = (box) => {
     const input = box.querySelector('input');
     if (input && /^\d+$/.test(input.value)) return +input.value;
+    // A number that stands on its own, outside the buttons: their "-" and "+" may be glued to it in the text.
+    const alone = [];
+    const texts = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    while (texts.nextNode()) if (/^\s*\d{1,2}\s*$/.test(texts.currentNode.data) && !texts.currentNode.parentElement.closest('button,[role=button]') && shown(texts.currentNode.parentElement)) alone.push(texts.currentNode.data);
+    if (alone.length) return +alone[alone.length - 1];
     const nums = (box.innerText || '').match(/(?:^|\s)(\d{1,2})(?=\s|$)/g);
     return nums ? +nums[nums.length - 1] : 0;
   };
@@ -1086,19 +1112,22 @@ export async function setCount(word, n, anchorId) {
     }
   }
   if (!row) return { ok: false, error: `no counter named “${word}” on screen` };
+  let swap = false; // the buttons turned out to be the other way round
   for (let i = 0; i < 14; i++) {
     if (!row.box.isConnected) row = rowOf() || row; // keep the row found: a later search by name could pick another one
     const cur = countOf(row.box);
     if (cur === n) return { ok: true, count: cur };
-    const up = cur < n;
+    const up = (cur < n) !== swap;
     const sorted = [...row.btns].sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-    const byName = row.btns.find((b) => (up ? /plus|more|mas|add|agreg|aument|incre|sumar|\+/ : /minus|less|menos|remove|quit|dismin|decre|restar|[-−–]/).test(lab(b)));
+    const byName = row.btns.find((b) => way(b) === (up ? 1 : -1));
     const b = byName || (up ? sorted[sorted.length - 1] : sorted[0]);
-    if (b.disabled || b.getAttribute('aria-disabled') === 'true') return { ok: false, error: `“${word}” cannot go ${up ? 'above' : 'below'} ${cur}` };
+    if (b.disabled || b.getAttribute('aria-disabled') === 'true') return { ok: false, error: `“${word}” cannot go ${cur < n ? 'above' : 'below'} ${cur}` };
     b.click();
     await sleep(160);
+    const now = countOf(row.box);
+    if (!swap && now !== cur && (now > cur) !== (cur < n)) swap = true;
   }
-  return { ok: false, error: `could not set “${word}” to ${n}: the counter reads ${countOf(row.box)} after pressing (${row.btns.length} buttons: ${row.btns.map((b) => lab(b).slice(0, 30)).join(' / ')})` };
+  return { ok: false, error: `could not set “${word}” to ${n}: the counter reads ${countOf(row.box)} after pressing (${row.btns.length} buttons: ${row.btns.map((b) => (lab(b) || cls(b)).slice(0, 30)).join(' / ')})` };
 }
 
 export function clickEl(id) {
@@ -1193,8 +1222,8 @@ export function frameBox(index, url) {
   return { x: r.left + (f.clientLeft + parseFloat(c.paddingLeft)) * kx, y: r.top + (f.clientTop + parseFloat(c.paddingTop)) * ky, kx, ky };
 }
 
-// What is under a point of this frame (for Guard approvals), through web components. On a child
-// frame: which one, and the point in its own coordinates.
+// The control under a point of this frame, through web components: its id, for describeEl to say what it
+// is. On a child frame: which one, and the point in its own coordinates.
 export function pointInfo(x, y) {
   const sr = (e) => { if (!e || e.shadowRoot) return e ? e.shadowRoot : null; try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(e) || e.openOrClosedShadowRoot?.() || null; } catch { return null; } };
   let el = document.elementFromPoint(x, y);
@@ -1211,29 +1240,11 @@ export function pointInfo(x, y) {
   let hit = null;
   for (let n = el; n && !hit; n = n.getRootNode().host) hit = n.closest(CONTROL);
   hit ||= el;
-  const type = (hit.getAttribute('type') || '').toLowerCase();
-  const ac = (hit.getAttribute('autocomplete') || '').toLowerCase();
-  const label = (hit.getAttribute('aria-label') || hit.getAttribute('title') || hit.innerText || hit.value || hit.getAttribute('placeholder') || hit.getAttribute('alt') || '')
-    .replace(/\s+/g, ' ').trim().slice(0, 80);
-  const isForm = hit.form || hit.closest('form');
-  // Is it in something that floats over the page, or in a cookie notice? (See dismisses in tools.js.)
-  let floats = window !== window.top, consent = false;
-  for (let n = hit, i = 0; n && n !== document.documentElement && i < 14; n = n.parentElement || n.getRootNode().host, i++) {
-    if (n.matches('dialog,[role=dialog],[role=alertdialog],[aria-modal=true]') || getComputedStyle(n).position === 'fixed') floats = true;
-    const t = consent ? '' : n.textContent;
-    if (t && t.length < 6000 && /\bcookies?\b/i.test(t)) consent = true;
-  }
-  return {
-    tag: hit.tagName.toLowerCase(),
-    label,
-    floats,
-    consent,
-    submit: type === 'submit' || (hit.tagName === 'BUTTON' && !type && !!isForm),
-    search: type === 'search' || hit.getAttribute('role') === 'searchbox' || /search|buscar/i.test(hit.getAttribute('name') || '') || !!hit.closest('[role="search"], form[action*="search"]'),
-    secret: type === 'password' || /cc-|one-time-code|current-password|new-password/.test(ac),
-    file: hit.tagName === 'INPUT' && type === 'file',
-    ...(hit.tagName === 'SELECT' ? { options: [...hit.options].map((o) => o.text.trim()).filter(Boolean).slice(0, 40) } : {}),
-  };
+  const S = (window.__rold ||= { ids: new WeakMap(), els: new Map(), next: 1, prev: null });
+  let id = S.ids.get(hit);
+  if (!id) { id = String(S.next++); S.ids.set(hit, id); }
+  S.els.set(id, new WeakRef(hit));
+  return { id };
 }
 
 // The field that has the focus in this frame, or the child frame that has it.
@@ -1402,7 +1413,6 @@ export async function pickDateEl(id, y, m, d) {
   };
   const yearOf = (text) => { const k = String(text).match(/\b(20\d\d)\b/); return k ? +k[1] : 0; };
   const iso = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-  const wantNames = names[m];
   const dayRe = new RegExp(`(?:^|\\D)0?${d}(?!\\d)`);
   const off = (n) => n.disabled || n.getAttribute('aria-disabled') === 'true' || /(?:^|[\s_-])(disabled|unavailable|outside|past)(?:$|[\s_-])/i.test(String(n.className || ''));
   const labelOf = (n) => n.getAttribute('aria-label') || n.getAttribute('data-date') || n.getAttribute('data-day') || n.getAttribute('title') || n.getAttribute('datetime') || '';

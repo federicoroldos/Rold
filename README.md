@@ -125,7 +125,7 @@ Usage counts toward each CLI's own plan limits, balance or API bill. OpenCode's 
 
 Under the chat box you switch CLI, model and thinking effort. Opening the model list asks every CLI for its models again, so it always has the ones your accounts can use. Another switch there picks:
 - **Default**: the browser and web search only. The CLI runs from an empty folder, and its own file and command tools are off or refused.
-- **Files and terminal**: adds the CLI's tools for files and commands in one folder (Documents\Rold, or the one you set). Every command or file change asks you first, and Read only refuses them all.
+- **Files and terminal**: adds the CLI's tools for files and commands in one folder (Documents\Rold, or the one you choose in **Settings → Agent**). Every command or file change asks you first, and Read only refuses them all.
 
 > [!NOTE]
 > Before 1.4.0, Rold could also sign in with ChatGPT or take an OpenCode Go key. Those moved to Codex CLI and OpenCode CLI: updating deletes the old sign-in and key from Rold, and you connect the CLI instead.
@@ -198,7 +198,15 @@ js/app.js             UI: chats, composer, settings, approvals
 js/focus.js, focus.html put the cursor in the message box of a new tab, with the address bar empty (can be turned off)
 js/chime.js           the sound when an answer is finished
 js/agent.js           the agent loop, and the coding agent CLIs through the bridge
-js/tools.js           search, read, browser-control and computer-use tools
+js/tools.js           the list of tools the agent has, and which ones each task gets
+js/tabs.js            opening, finding and waiting for tabs, running code in a page, blocked sites
+js/actions.js         clicking, typing and filling in forms, and what needs the user's approval
+js/reading.js         reading pages and PDFs, sign-in walls and security checks, reading ahead
+js/stores.js          reading the listings of stores
+js/search.js          web search: Exa, DuckDuckGo and Bing
+js/computer.js        computer use: screenshots, the real mouse and keyboard
+js/schema.js          short ways to write a tool's parameters
+js/text.js, money.js  comparing words, and recognizing prices
 js/runner.js          runs a routine and saves its chat
 js/routines.js        schedule math
 js/storage.js         settings, chats, memories, routines
@@ -217,20 +225,27 @@ js/timer.js           a worker that keeps short waits on time while Rold's tab i
 lib/pdfjs/            Mozilla's pdf.js, unmodified (Apache 2.0)
 native/               the bridge to the coding agent CLIs (host.mjs) and its setup (install.mjs), attached as rold-bridge.tgz to the releases that change it
 store/build.ps1       builds the Chromium and Firefox zips
+tests/lint.mjs        finds names that don't exist and unused code, also in what runs inside web pages
 tests/unit/           offline tests of the agent loop, with a scripted bridge
-tests/e2e/            end-to-end tests: the real extension, a real model, local test pages
+tests/e2e/ui.mjs      the real extension in a real browser, without a model
+tests/e2e/run.mjs     end-to-end tests: the real extension, a real model, local test pages
+tests/browser.mjs     starts a browser with this folder's Rold and its bridge, for the scripts above
 tests/shots.mjs       takes the screenshots of this page and the stores, from the real Rold
 ```
 
 No build step to try changes: edit a file and reload the extension. The Firefox zip gets its own manifest, which `store/build.ps1` writes from `manifest.json`.
 
-`node tests/unit/loop.mjs` runs the offline tests. The end-to-end tests load Rold in a browser, ask a real model questions about local test pages (an ERP screen, a PDF, a scanned invoice, a chart, a long list, a guide) and check the answers and the tools it used. They run on a coding agent CLI, Claude Code by default, with its own sign-in and the bridge set up for this folder's Rold:
+Three checks use no model, and take about a minute in all:
 
 ```
 cd tests
 npm install
-node e2e/run.mjs
+node lint.mjs
+node unit/loop.mjs
+node e2e/ui.mjs
 ```
+
+The end-to-end tests load Rold in a browser, ask a real model questions about local test pages (an ERP screen, a PDF, a scanned invoice, a chart, a long list, a guide) and check the answers and the tools it used. They run on a coding agent CLI, Claude Code by default, with its own sign-in: `node e2e/run.mjs`.
 
 `PROVIDER=opencodecli` (or `codexcli`) picks another CLI, `MODELS=a,b` compares models, `BROWSER=firefox` runs them in Firefox, `WEB=1` adds everyday tasks on real websites, and a test list (`node e2e/run.mjs guide-follow,grid-all-rows`) runs only those. See the top of `tests/e2e/run.mjs` for the rest.
 

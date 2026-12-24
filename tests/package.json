@@ -10,5 +10,9 @@
   },
   "dependencies": {
     "puppeteer-core": "^24.0.0"
+  },
+  "devDependencies": {
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1"
   }
 }

@@ -42,7 +42,7 @@ export function inline(src) {
 }
 
 const RE = {
-  fence: /^\s*(```+|~~~+)\s*([\w+#.-]*)\s*$/,
+  fence: /^\s*(```+(?=[^`]*$)|~~~+)\s*([\w+#.-]*).*$/, // what follows the language (a title, line numbers) isn't shown
   heading: /^(#{1,6})\s+(.*?)\s*#*\s*$/,
   hr: /^\s*([-*_])(\s*\1){2,}\s*$/,
   quote: /^\s*>\s?/,
@@ -51,14 +51,16 @@ const RE = {
 };
 
 // Table cells that rate something (severity, priority, risk), in English and Spanish.
-const LEVELS = Object.fromEntries([
+const LEVELS = new Map([
   ['high', ['critical', 'high', 'crítica', 'critica', 'crítico', 'critico', 'alta', 'alto']],
   ['medium', ['medium', 'moderate', 'media', 'medio', 'moderada', 'moderado']],
   ['low', ['low', 'minor', 'baja', 'bajo', 'menor']],
 ].flatMap(([lvl, words]) => words.map((w) => [w, lvl])));
 
+// A | inside `code` or written \| belongs to its cell.
 const splitRow = (line) =>
-  line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+  line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').replace(/(`+)(?!`)(.*?[^`])\1(?!`)/g, (code) => code.replace(/\\?\|/g, '\\|'))
+    .split(/(?<!\\)\|/).map((c) => c.replace(/\\\|/g, '|').trim());
 
 function isBlockStart(lines, i) {
   const l = lines[i];
@@ -175,10 +177,11 @@ export function renderMarkdown(md) {
     if (fence) {
       const buf = [];
       i++;
-      while (i < lines.length && !lines[i].trim().startsWith(fence[1])) buf.push(lines[i++]);
+      const end = new RegExp(`^\\s*${fence[1][0]}{${fence[1].length},}\\s*$`);
+      while (i < lines.length && !end.test(lines[i])) buf.push(lines[i++]);
       i++;
       const kind = (fence[2] || '').toLowerCase();
-      if (DRAFTS[kind]) { html += draftCard(kind, buf.join('\n')); continue; }
+      if (Object.hasOwn(DRAFTS, kind)) { html += draftCard(kind, buf.join('\n')); continue; }
       if (kind === 'visual') {
         html += `<div class="visual-host"><textarea class="visual-src" hidden>${esc(buf.join('\n'))}</textarea><div class="visual-loading">Drawing…</div></div>`;
         continue;
@@ -209,7 +212,7 @@ export function renderMarkdown(md) {
       while (i < lines.length && lines[i].includes('|') && lines[i].trim()) rows.push(splitRow(lines[i++]));
       // A cell that is only a level (High, Medium, Low…) gets a colored dot before it.
       const dot = (c) => {
-        const lvl = LEVELS[c.replace(/[*_`]/g, '').trim().toLowerCase()];
+        const lvl = LEVELS.get(c.replace(/[*_`]/g, '').trim().toLowerCase());
         return lvl ? `<span class="lvl lvl-${lvl}"></span>` : '';
       };
       // Sentences in the cells (not just values): smaller text, so the columns fit the answer.

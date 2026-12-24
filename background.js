@@ -1,7 +1,7 @@
 // Rold background (a service worker in Chromium browsers, an event page in Firefox):
 // the toolbar button and routines.
 
-import { getRoutines, getChats } from './js/storage.js';
+import { getChat, changeRoutines, setRoutineRun } from './js/storage.js';
 import { nextRunTime, addRun } from './js/routines.js';
 
 // The toolbar button opens Rold in a new tab.
@@ -18,8 +18,10 @@ chrome.runtime.onStartup.addListener(syncAlarms);
 const ALARM = 'routine:';
 const STALE_RUN_MS = 20 * 60000;
 
-async function syncAlarms() {
-  const routines = await getRoutines();
+function syncAlarms() {
+  return changeRoutines(sync);
+}
+async function sync(routines) {
   const alarms = (await chrome.alarms.getAll()).filter((a) => a.name.startsWith(ALARM));
   const now = Date.now();
   let changed = false;
@@ -38,7 +40,7 @@ async function syncAlarms() {
       await chrome.alarms.create(ALARM + r.id, { when: Math.max(r.nextRun, now + 1000) });
     }
   }
-  if (changed) await chrome.storage.local.set({ routines });
+  return changed;
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -48,53 +50,61 @@ chrome.storage.onChanged.addListener((changes, area) => {
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (!alarm.name.startsWith(ALARM)) return;
   const id = alarm.name.slice(ALARM.length);
-  const routines = await getRoutines();
-  const r = routines[id];
-  if (!r?.active) return;
-  r.nextRun = nextRunTime(r.schedule, Date.now());
-  await launch(r);
-  if (r.schedule?.type === 'once') r.active = false; // one-time check-ins run once
-  await chrome.storage.local.set({ routines });
+  const start = await changeRoutines(async (routines) => {
+    const r = routines[id];
+    // Its next time is already ahead: this time was taken by an earlier alarm.
+    if (!r?.active || r.nextRun > Date.now() + 2000) return false;
+    r.nextRun = nextRunTime(r.schedule, Date.now());
+    if (r.schedule?.type === 'once') r.active = false; // one-time check-ins run once
+    return (await claim(r)) ? 'start' : 'skipped';
+  });
+  if (start === 'start') await open(id);
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg?.type !== 'runRoutine') return;
   (async () => {
-    const routines = await getRoutines();
-    const r = routines[msg.id];
-    if (!r) return reply({ ok: false, error: 'Routine not found.' });
-    const started = await launch(r);
-    await chrome.storage.local.set({ routines });
-    reply({ ok: started, error: started ? '' : r.runs?.[0]?.note });
+    let error = 'Routine not found.';
+    const start = await changeRoutines(async (routines) => {
+      const r = routines[msg.id];
+      if (!r) return false;
+      const ok = await claim(r);
+      error = ok ? '' : r.runs?.[0]?.note;
+      return ok ? 'start' : 'skipped';
+    });
+    if (start === 'start') await open(msg.id);
+    reply({ ok: !error, error });
   })();
   return true; // async reply
 });
 
-// Opens the runner tab for a routine. Returns false when the run was skipped.
-async function launch(r) {
+// Marks a routine as running. Returns false, with the reason in its list of runs, when it has to be skipped.
+async function claim(r) {
   const { routineRuns = {} } = await chrome.storage.session.get('routineRuns');
   if (routineRuns[r.id] && Date.now() - routineRuns[r.id] < STALE_RUN_MS) {
     addRun(r, { status: 'skipped', note: 'The previous run was still going.' });
     return false;
   }
   if (r.kind === 'heartbeat') {
-    const chats = await getChats();
-    if (!chats[r.chatId]) {
+    if (!(await getChat(r.chatId))) {
       r.active = false;
       addRun(r, { status: 'paused', note: 'The chat this routine continues is unavailable.' });
       return false;
     }
   }
-  routineRuns[r.id] = Date.now();
-  await chrome.storage.session.set({ routineRuns });
-  const url = chrome.runtime.getURL(`routine.html?id=${encodeURIComponent(r.id)}`);
+  await setRoutineRun(r.id, Date.now());
+  return true;
+}
+
+// Opens the runner tab for a routine (js/runner.js).
+async function open(id) {
+  const url = chrome.runtime.getURL(`routine.html?id=${encodeURIComponent(id)}`);
   try {
     await chrome.tabs.create({ url, active: false });
   } catch {
     // No browser window open. Some browsers refuse an unfocused or minimized window.
     await chrome.windows.create({ url, focused: false, state: 'minimized' }).catch(() => chrome.windows.create({ url }));
   }
-  return true;
 }
 
 // Clicking a routine notification opens its chat.

@@ -6,6 +6,7 @@
 
 import { renderMarkdown, esc } from './markdown.js';
 import { modelName } from './agent.js';
+import { isCited, citedSources } from './chats.js';
 
 export const SHARE_DEFAULTS = { steps: 'summary', sources: true, visuals: true, files: false, screenshots: false };
 
@@ -28,7 +29,7 @@ export function shareInventory(chat) {
   const a = msgs.filter((m) => m.role === 'assistant');
   return {
     steps: a.some((m) => m.steps?.length),
-    sources: a.some((m) => m.sources?.some((s) => isWebUrl(s.url))),
+    sources: a.some((m) => citedSources(m).length),
     visuals: a.some((m) => { VISUAL_BLOCK.lastIndex = 0; return VISUAL_BLOCK.test(m.text || ''); }),
     files: msgs.some((m) => m.role === 'user' && m.files?.length),
     screenshots: a.some((m) => (m.images || []).some(isImageSrc)),
@@ -85,23 +86,13 @@ function todosHTML(m, o, I) {
 // The sources of an answer: the pages it links to. Without links, the pages the agent read, and without
 // those, what its searches found. The rest (other models, the same page in Japanese) is not a source of it.
 export function orderSources(list, text = '') {
-  const t = String(text || '');
-  // The whole address: ".../14900" is not cited by a link to ".../14900hx".
-  const cited = (u) => {
-    for (let i = t.indexOf(u); i >= 0; i = t.indexOf(u, i + 1)) if (/^\/?(?:[.,;:]?(?:[\s)\]>"']|$)|[^\w\-%/?#=&.,;:~+])/.test(t.slice(i + u.length, i + u.length + 4))) return true;
-    return false;
-  };
-  const rank = (s) => {
-    const u = String(s.url || '').replace(/\/$/, '');
-    if (u && cited(u)) return 0;
-    return s.read ? 1 : 2;
-  };
+  const rank = (s) => (isCited(s, text) ? 0 : s.read ? 1 : 2);
   const all = (list || []).map((s, i) => ({ s, i, r: rank(s) })).sort((a, b) => a.r - b.r || a.i - b.i);
   return all.filter((x) => x.r === all[0].r).map((x) => x.s);
 }
 
 function sourcesHTML(m, o) {
-  const list = o.sources ? orderSources(m.sources, m.text).filter((s) => isWebUrl(s.url)) : [];
+  const list = o.sources ? citedSources(m) : [];
   if (!list.length) return '';
   return `<div class="sources"><div class="sources-title">Sources</div>${list
     .map((s) => `<a class="source" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="${esc(s.url)}"><span class="source-host">${esc(hostOf(s.url))}</span><span>${esc(s.title && s.title !== s.url ? s.title : s.url)}</span></a>`)
@@ -124,6 +115,14 @@ function assistantHTML(m, o, I, summary) {
   </div></div>`;
 }
 
+// Runs first in a shared page without a theme of its own: it follows the reader's.
+function followSystem() {
+  const dark = matchMedia('(prefers-color-scheme: dark)');
+  const set = () => { document.documentElement.dataset.theme = dark.matches ? 'dark' : 'light'; };
+  set();
+  dark.addEventListener('change', set);
+}
+
 // Runs inside the shared page: draws the visuals in sandboxed frames and makes the Copy buttons work.
 // Visuals take the page's colors, so they're drawn again if the reader's light/dark setting changes
 // (it only matters when the page has no theme of its own).
@@ -133,8 +132,7 @@ function pageScript() {
   const themeCSS = () => {
     const css = getComputedStyle(document.documentElement);
     const v = (n) => css.getPropertyValue(n).trim();
-    const set = document.documentElement.dataset.theme;
-    const dark = set ? set === 'dark' : scheme.matches;
+    const dark = document.documentElement.dataset.theme === 'dark';
     const font = getComputedStyle(document.body).fontFamily;
     return { dark, base: `:root{--text:${v('--text')};--muted:${v('--text-2')};--accent:${v('--accent')};--accent-soft:${v('--accent-soft')};--line:${v('--line')};--bg:${v('--raised')};color-scheme:${dark ? 'dark' : 'light'}}
 html,body{margin:0;padding:0;background:transparent;color:var(--text);font:14px/1.5 ${font}}
@@ -222,6 +220,7 @@ body { overflow: auto; background: var(--canvas); }
 .shot { cursor: default; }
 .share-foot { max-width: 728px; margin: 0 auto; padding: 14px 24px 26px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--text-3); }
 .share-foot a { color: var(--text-2); }
+@media (max-width: 860px) { .share-head, .share-foot { padding-left: 16px; padding-right: 16px; } }
 @media (max-width: 820px) { .share-page { margin: 0; border-radius: 0; box-shadow: none; } }
 @media print { body { background: none; } .share-page { margin: 0; box-shadow: none; } .copy-code, .draft-actions { display: none; } }`;
 
@@ -287,6 +286,7 @@ export async function buildShareHTML(chat, opts, { icons: I, stepSummary, effort
 <meta name="generator" content="Rold">
 <title>${esc(title)} · Rold</title>
 ${isImageSrc(icon) ? `<link rel="icon" href="${icon}">` : ''}
+${theme === 'light' || theme === 'dark' ? '' : `<script>(${followSystem})()</script>`}
 <style>${css.replace(/<\/style/gi, '<\\/style')}${PAGE_CSS}</style>
 </head>
 <body>

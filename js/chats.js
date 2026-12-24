@@ -2,7 +2,7 @@
 // between browsers as a file. They are the chats Rold saves itself, so every model and provider sees
 // the same ones, whichever wrote them.
 
-export const plain = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+import { plain } from './text.js';
 // Words that say nothing of the subject: "which laptop did you recommend me" is about "laptop".
 const FILLER = new Set(('a al algo and are as at chat chats con conversacion cual cuales cuando dame de del did dijiste el ella en era es esa ese eso esta este esto for from fue '
   + 'habia habiamos habias hablamos have how i in is it la las le lo los me mi my of on para pasaste por que recomendaste recomendado recommend recommended said se si sobre su te tell '
@@ -91,6 +91,18 @@ ${recent.slice(0, 12).map((c) => `- ${cleanTitle(c).slice(0, 80)} | ${day(c.upda
 
 const FORMAT = 'rold-chats';
 
+// The whole address: ".../14900" is not cited by a link to ".../14900hx".
+export function isCited(source, text) {
+  const t = String(text || '');
+  const u = String(source.url || '').replace(/\/$/, '');
+  if (!u) return false;
+  for (let i = t.indexOf(u); i >= 0; i = t.indexOf(u, i + 1)) if (/^\/?(?:[.,;:]?(?:[\s)\]>"']|$)|[^\w\-%/?#=&.,;:~+])/.test(t.slice(i + u.length, i + u.length + 4))) return true;
+  return false;
+}
+// What a shared chat lists: only the pages the answer itself links to. The others it read can be the
+// user's own (an email, an order), and whoever gets the file would see their titles and addresses.
+export const citedSources = (m) => (m.sources || []).filter((s) => web(s.url) && isCited(s, m.text));
+
 // `share`: one chat to hand over follows the Share window's choices, and leaves out the record of what
 // Rold opened and typed. Without it, a backup: everything as it is.
 export function exportFile(list, { facts = null, share = null } = {}) {
@@ -98,7 +110,7 @@ export function exportFile(list, { facts = null, share = null } = {}) {
     if (!share) return c;
     return { ...c, routineId: undefined, messages: c.messages.map(({ log, images, files, steps, sources, guide, ...m }) => ({
       ...m,
-      ...(share.sources && sources ? { sources } : {}),
+      ...(share.sources && sources ? { sources: citedSources({ ...m, sources }) } : {}),
       ...(share.steps === 'all' && steps ? { steps } : {}),
       ...(share.screenshots && images ? { images } : {}),
       ...(share.files && files ? { files } : {}),
