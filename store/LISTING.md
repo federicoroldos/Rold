@@ -22,7 +22,7 @@ Pushing a version tag also builds them and attaches them to the GitHub release.
 
 ## Every release
 
-1. Update `js/news.js`: the version, and the lines of the big release in use. A small release (1.5.1, 1.5.2…) keeps the lines of its series and adds its own if it has something worth showing; a big one (1.6.0) starts again from nothing. Short lines that say what the person gets, each with a new screenshot of the real Rold in `icons/news/` (dark and light, 1080 × 588, the whole subject centered). Rold opens it once after the update. The build stops if it's about another version.
+1. Update `js/news.js`: the version, and up to four short lines with only what is new in that very version, however small the release: 1.5.1 has nothing from 1.5.0. The old lines and their pictures go. Each line says what the person gets and has a new screenshot of the real Rold in `icons/news/` (dark and light, 1080 × 588, the whole subject centered). The lines are approved before anything is published. Rold opens it once after the update. The build stops if it's about another version.
 2. Write `store/release-notes/<version>.md`: the GitHub release uses it.
 3. If anything on screen changed, take the screenshots again: `node tests/shots.mjs` makes the ones in `.github/assets/` and `store/images/`.
 4. Read `README.md`, `PRIVACY.md`, `TERMS.md`, `native/README.md` and this file, and fix what the version changed.
@@ -113,11 +113,11 @@ Rold turns every new tab into an AI assistant that can also use your browser for
 Ask a question and it searches the web, reads the best sources and answers with links. Ask for a task and it does the steps itself: it opens tabs, clicks, fills in forms and presses keys, and you watch every step as it happens.
 
 • Works with Claude, GPT, Gemini, DeepSeek, Kimi, GLM and more, through the coding agent CLIs on your computer: OpenCode CLI (free models, balance or OpenCode Go), Codex CLI or Claude Code. Setting one up takes a command in a terminal, once.
-• Computer use: it sees tabs through screenshots and uses a real mouse and keyboard, so it can handle canvas apps, maps, editors and drag and drop.
+• Computer use: it sees tabs through screenshots and uses a real mouse and keyboard, so it can handle canvas apps, maps, editors and drag and drop. It closes cookie notices and popups that get in the way.
 • You choose the permission level: Read only, Ask before acting (it asks before sending, buying, deleting or publishing), or Full access. It never types passwords or card numbers.
 • Talk to it while it works: steer it mid-task, queue follow-ups, or pause and take over.
 • Tasks keep running when you switch tabs or chats, and you get a notification when one needs your approval.
-• Instructions and facts: tell it once how to answer and work, and it follows that in every chat. It learns facts about you as it goes, and you can see, edit and delete every one.
+• Facts and instructions: tell it once how to answer and work, and it follows that in every chat. It learns facts about you as it goes, and you can see, edit and delete every one.
 • Earlier chats: ask about something from another chat and it finds it, whichever model answered it. Export your chats to a file and import them in another browser.
 • Routines: scheduled tasks, like a morning news summary or a price check, that run in the background and notify you. Manage them from Routines in the sidebar.
 • Share a chat as a single web page that anyone can open in a browser, even without Rold. You see a preview first, and screenshots and attachments stay out unless you add them.
@@ -143,7 +143,7 @@ Ask a question and it searches the web, reads the best sources and answers with 
 • You choose the permission level: Read only, Ask before acting (it asks before sending, buying, deleting or publishing), or Full access. It never types passwords or card numbers.
 • Talk to it while it works: steer it mid-task, queue follow-ups, or pause and take over.
 • Tasks keep running when you switch tabs or chats, and you get a notification when one needs your approval.
-• Instructions and facts: tell it once how to answer and work, and it follows that in every chat. It learns facts about you as it goes, and you can see, edit and delete every one.
+• Facts and instructions: tell it once how to answer and work, and it follows that in every chat. It learns facts about you as it goes, and you can see, edit and delete every one.
 • Earlier chats: ask about something from another chat and it finds it, whichever model answered it. Export your chats to a file and import them in another browser.
 • Routines: scheduled tasks, like a morning news summary or a price check, that run in the background and notify you. Manage them from Routines in the sidebar.
 • Share a chat as a single web page that anyone can open in a browser, even without Rold. You see a preview first, and screenshots and attachments stay out unless you add them.
@@ -190,7 +190,7 @@ How to test:
 4. Computer use: ask "Open https://excalidraw.com and draw a rectangle." The browser shows its debugging bar while the agent works. The bar goes away when the task ends.
 5. Open any article in another tab, go back to Rold and ask "Summarize the page I was just on".
 
-The debugger permission is used only during a task the user starts (screenshots and mouse/keyboard input), and it can be turned off in Settings → Agent → Computer use. The nativeMessaging permission is used only for Rold's bridge to the CLIs. The other tabs (Codex and Claude Code) work the same way and need an account with each. No remote code, analytics or developer-side servers.
+The debugger permission is used only during a task the user starts (screenshots and mouse/keyboard input), and it can be turned off in Settings → Agent → Allow computer use. The nativeMessaging permission is used only for Rold's bridge to the CLIs. The other tabs (Codex and Claude Code) work the same way and need an account with each. No remote code, analytics or developer-side servers.
 ```
 
 ### Firefox

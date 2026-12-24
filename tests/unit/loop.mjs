@@ -18,7 +18,7 @@ const deep = () => new Proxy(function () {}, {
   apply: () => deep(),
 });
 globalThis.chrome = deep();
-const { runAgent, OFFER_FIGURE, RESEARCH, NO_OPEN, productPage, wantsPresearch, execTool, searchKey, modelCodes, buildHistory, warmAgent, listModels, CLAUDE_MODELS, namesSite, modelName, savedSite, blankCheck, runCalls } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
+const { runAgent, OFFER_FIGURE, RESEARCH, NO_OPEN, productPage, wantsPresearch, execTool, searchKey, modelCodes, buildHistory, warmAgent, listModels, CLAUDE_MODELS, namesSite, modelName, savedSite, blankCheck, runCalls, languageOf, cleanTitle } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
 
 let passed = 0;
 // SHARD=1/4 runs every fourth test, so parts can run side by side.
@@ -60,7 +60,7 @@ await test('offer questions include singular and plural plans', async () => {
 // ---- Coding agent CLIs (Claude Code, OpenCode, Codex through Rold's native host): a scripted
 // host replies with the bridge's messages (text, call, permission, turn_end...).
 const CLI_PROVIDER = { claude: ['claudecli', 'claude-sonnet-5-5', 'low'], opencode: ['opencodecli', 'opencode/deepseek-v4.1-flash-free', ''], codex: ['codexcli', 'gpt-6-luna', 'low'] };
-async function cliChat(host, { cli = 'claude', mode = 'default', permission = 'guard', confirm = async () => false, userText = 'quién ganó el mundial 2022', headless = true, warm = false, effort: want, vision, images, memories, chats, memory, history = [] } = {}) {
+async function cliChat(host, { cli = 'claude', mode = 'default', permission = 'guard', confirm = async () => false, userText = 'quién ganó el mundial 2022', headless = true, warm = false, steer = [], effort: want, vision, images, memories, chats, memory, history = [] } = {}) {
   const posted = [];
   const asked = [];
   const drafts = [];
@@ -81,7 +81,7 @@ async function cliChat(host, { cli = 'claude', mode = 'default', permission = 'g
   try {
     const [key, model, usual] = CLI_PROVIDER[cli];
     const effort = want ?? usual;
-    const ui = { step: () => 1, updateStep() {}, source() {}, text() {}, log() {}, preview: (t) => drafts.push(t), confirm: async (t) => { asked.push(t); return confirm(t); } };
+    const ui = { step: () => 1, updateStep() {}, source() {}, text() {}, log() {}, preview: (t) => drafts.push(t), confirm: async (t) => { asked.push(t); return confirm(t); }, takeSteer: () => steer.splice(0) };
     const settings = {
       provider: key, permission, memory: { enabled: false, reads: false, ...memory }, computerUse: false,
       providers: { [key]: { connected: true, model, models: [model], efforts: { [model]: effort ? [effort] : [] }, mode, ...(vision === undefined ? {} : { vision: { [model]: vision } }) } },
@@ -121,6 +121,23 @@ for (const [cli, prefix] of [['claude', 'mcp__rold__'], ['opencode', 'rold_'], [
     assert.equal(result.id, 't1');
     assert.match(result.content[0].text, /^\[Rold tool result/);
     assert.equal(posted.at(-1).type, 'stop', 'the agent stopped when the task ended');
+  });
+}
+
+for (const cli of ['claude', 'codex', 'opencode']) {
+  await test(`${cli}: a message written while it works reaches the agent once`, async () => {
+    const { posted } = await cliChat((m, emit) => {
+      if (m.type === 'user' && !m.text.includes('en inglés')) emit({ type: 'call', id: 't1', name: 'no_such_tool', args: {} });
+      if (m.type === 'result') said(LINKED).forEach(emit);
+    }, { cli, steer: ['en inglés'] });
+    const at = posted.findIndex((m) => m.type === 'result');
+    const inResult = posted[at].content[0].text.includes('[User follow-up]: en inglés');
+    const users = posted.filter((m) => m.type === 'user');
+    // As a message of the user's, before the result; OpenCode would answer it apart.
+    if (cli === 'opencode') { assert.ok(inResult); assert.equal(users.length, 1); return; }
+    assert.ok(!inResult, 'not inside the tool result, where Claude takes it for text from the page');
+    assert.deepEqual(posted[at - 1], { type: 'user', text: '[User follow-up]: en inglés' });
+    assert.equal(users.length, 2);
   });
 }
 
@@ -1009,6 +1026,43 @@ await test('wait never sleeps through the time left to answer', async () => {
   const started = Date.now();
   await wait.run({ seconds: 20 }, { deadline: Date.now() + 14000 });
   assert.ok(Date.now() - started < 3500);
+});
+await test('a chat title goes in the language of the message, whatever a product name looks like', async () => {
+  const before = globalThis.chrome;
+  const nav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const detects = (code, sure) => { globalThis.chrome = { i18n: { detectLanguage: async () => ({ isReliable: sure, languages: [{ language: code, percentage: 100 }] }) } }; };
+  try {
+    Object.defineProperty(globalThis, 'navigator', { value: { languages: ['en-US', 'es-UY'] }, configurable: true });
+    detects('ig', true); // what Edge answered for this very message
+    assert.equal(await languageOf('what pc do i need to run \ndeepseek-ai/DeepSeek-V4.1-Flash-1214'), 'English');
+    detects('gd', false);
+    assert.equal(await languageOf('que pc necesito para correr deepseek-ai/DeepSeek-V4.1-Flash-1214'), 'Spanish');
+    assert.equal(await languageOf('14900h vs 13900hk'), '');
+    detects('fr', true);
+    assert.equal(await languageOf('Quel est le meilleur ordinateur portable pour les étudiants en 2026 ?'), 'French');
+    detects('pt', false);
+    assert.equal(await languageOf('qual o melhor notebook para mim'), '');
+    detects('es', false);
+    assert.equal(await languageOf('precio notebook 32gb ram montevideo'), 'Spanish');
+    detects('sr', false);
+    assert.equal(await languageOf('rtx 5090 price'), 'English');
+    assert.equal(await languageOf('dolar hoy'), 'Spanish');
+    assert.equal(cleanTitle('English title for the menu request:\n\nLe Monde menu sections'), 'Le Monde menu sections');
+    assert.equal(cleanTitle('Radiance vs Strata'), 'Radiance vs Strata');
+  } finally { globalThis.chrome = before; Object.defineProperty(globalThis, 'navigator', nav); }
+});
+
+await test('Guard lets a popup be closed and cookies be turned down, and still asks for the rest', async () => {
+  const { crucialClick } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);
+  const pop = { submit: true, floats: true };
+  for (const label of ['No, thanks', 'No gracias', 'Close', 'Cerrar', '×', 'Not now', 'Skip ad', 'Más tarde']) assert.ok(!crucialClick({ ...pop, label }), label);
+  for (const label of ['Reject all', 'Solo necesarias', 'Confirm my choices', 'Guardar preferencias']) assert.ok(!crucialClick({ submit: true, consent: true, label }), label);
+  // The same words elsewhere, or a form that would send something, are the user's to approve.
+  assert.ok(crucialClick({ submit: true, label: 'Close' }));
+  assert.ok(crucialClick({ ...pop, label: 'Close', filled: 'Reason: duplicate' }));
+  assert.ok(crucialClick({ submit: true, label: 'Reject all' }));
+  assert.ok(crucialClick({ ...pop, label: 'Confirm my choices' }));
+  for (const label of ['Subscribe', 'Delete account', 'Close account and delete', 'Sign up']) assert.ok(crucialClick({ ...pop, consent: true, label }), label);
 });
 
 fs.rmSync(tmp, { recursive: true, force: true });

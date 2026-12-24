@@ -1,16 +1,15 @@
 // What's new: the window that opens once after an update, and from Settings → Updates.
 // Write it again for every version: store/build.ps1 stops if `version` isn't the one being built.
-// It gathers what's new in the big release in use: every 1.5.x keeps the lines of 1.5.0 on and adds
-// its own, and 1.6.0 starts again from nothing.
+// It shows only what is new in this very version: 1.5.1 has nothing from 1.5.0, and so on.
 // The arrows go through the items. Each has a screenshot of the real Rold, in both themes:
 // icons/news/<shot>-dark.webp and icons/news/<shot>-light.webp (1080 × 588), with the whole subject
 // in it, centered.
 export const NEWS = {
-  version: '1.5.0',
+  version: '1.5.1',
   items: [
-    { text: 'Rold can now look in your earlier chats, with any model', shot: 'chats' },
-    { text: 'You can now export your chats and import them into another Rold', shot: 'data' },
-    { text: 'You now choose whether new tabs open with the cursor in Rold', shot: 'cursor' },
-    { text: 'Rold can now find pages in your history without the exact words', shot: 'history' },
+    { text: 'Rold now closes cookie notices and popups by itself, and goes on with your task', shot: 'popups' },
+    { text: 'Rold now clicks with a real mouse, so it can press buttons it used to miss', shot: 'mouse' },
+    { text: 'Follow-up answers now stick to exactly what you said', shot: 'setup' },
+    { text: 'Messages you send while Rold is working now actually change its thinking process', shot: 'steer' },
   ],
 };

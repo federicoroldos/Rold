@@ -405,7 +405,10 @@ function stepSummary(steps) {
   const parts = [];
   const plural = (k, one, many) => (n(k) === 1 ? one : many.replace('#', n(k)));
   if (n('search')) parts.push(plural('search', 'Searched once', 'Searched # times'));
-  if (n('read')) parts.push(plural('read', 'read 1 page', 'read # pages'));
+  // One step can read several pages together; one that failed read none.
+  const pages = steps.filter((s) => s.kind === 'read')
+    .reduce((sum, s) => sum + (s.status === 'error' ? 0 : Number(/^Read (\d+) of \d+ pages/.exec(s.detail || '')?.[1] ?? 1)), 0);
+  if (pages) parts.push(pages === 1 ? 'read 1 page' : `read ${pages} pages`);
   const acts = n('tab') + n('click') + n('type') + n('wait') + n('screen') + n('code');
   if (acts) parts.push(`${acts} browser action${acts > 1 ? 's' : ''}`);
   const helpers = steps.filter((s) => s.kind === 'delegate').length;
@@ -1473,6 +1476,15 @@ function providerPane(key) {
   </div>`;
 }
 
+// Exa's row: a button to add the key or, once there is one, to remove it. The key itself never shows.
+function exaRow(editing) {
+  return `<span>Exa API key (optional)</span>${editing
+    ? '<input class="row-input" data-g="exaKey" type="password" placeholder="Paste your key" aria-label="Exa API key" spellcheck="false" autocomplete="off">'
+    : settings.exaKey?.trim()
+      ? '<button type="button" class="btn small" data-exadel>Remove</button>'
+      : '<button type="button" class="btn small" data-exaadd>Add key</button>'}`;
+}
+
 function openSettings(tab = settings.provider) {
   const m = $('#settingsModal');
   usedSnap = useSnap(settings.provider);
@@ -1489,30 +1501,29 @@ function openSettings(tab = settings.provider) {
 
       <h3>${ICONS.shield}Agent</h3>
       <section class="set-card">
-      <label class="field row"><span>Permissions</span>
-        <select data-g="permission">${Object.entries(PERMISSIONS).map(([v, l]) => `<option value="${v}" ${settings.permission === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <label class="field row"><span>Messages sent while it works</span>
-        <select data-g="followUp"><option value="steer" ${settings.followUp !== 'queue' ? 'selected' : ''}>Steer</option><option value="queue" ${settings.followUp === 'queue' ? 'selected' : ''}>Queue</option></select></label>
-      <label class="field row"><span>Sound when it finishes</span>
+      <label class="field row"><span>Play a chime when Rold finishes answering</span>
         <input type="checkbox" class="switch" data-g="sound" ${settings.sound ? 'checked' : ''}></label>
-      ${HAS_DEBUGGER ? `<label class="field row"><span>Computer use</span>
+      ${HAS_DEBUGGER ? `<label class="field row"><span>Allow computer use</span>
         <input type="checkbox" class="switch" data-g="computerUse" ${settings.computerUse ? 'checked' : ''}></label>` : ''}
-      <label class="field row"><span>Exa API key (optional)</span>
-        <input class="row-input" data-g="exaKey" type="password" value="${esc(settings.exaKey || '')}" placeholder="Paste key" spellcheck="false" autocomplete="off"></label>
       <label class="field row"><span>Search on bookmarks</span>
         <input type="checkbox" class="switch" data-x="bookmarks" ${settings.extras?.bookmarks && chrome.bookmarks ? 'checked' : ''}></label>
       <label class="field row"><span>Find and reopen closed tabs</span>
         <input type="checkbox" class="switch" data-x="sessions" ${settings.extras?.sessions && chrome.sessions ? 'checked' : ''}></label>
+      <label class="field row"><span>Permissions</span>
+        <select data-g="permission">${Object.entries(PERMISSIONS).map(([v, l]) => `<option value="${v}" ${settings.permission === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="field row"><span>Behaviour of messages sent while Rold is working</span>
+        <select data-g="followUp"><option value="steer" ${settings.followUp !== 'queue' ? 'selected' : ''}>Steer</option><option value="queue" ${settings.followUp === 'queue' ? 'selected' : ''}>Queue</option></select></label>
+      <div class="field row" data-exarow>${exaRow()}</div>
       </section>
 
-      <h3>${ICONS.memory}Instructions and Facts</h3>
+      <h3>${ICONS.memory}Facts and Instructions</h3>
       <section class="set-card">
-      <label class="instr-wrap"><span>Instructions</span><textarea class="instr" data-g="instructions" rows="1" maxlength="4000" placeholder="How Rold should answer and work, in every chat.">${esc(settings.instructions || '')}</textarea></label>
       <label class="field row"><span>Let Rold learn facts on its own</span>
         <input type="checkbox" class="switch" data-m="enabled" ${settings.memory.enabled ? 'checked' : ''}></label>
       <div class="field excl-sites"><span>Facts</span>
         <div class="excl-box"><div class="mem-list" id="memList"></div>
         <input id="memNew" placeholder="Add a fact" autocomplete="off"></div></div>
+      <label class="instr-wrap"><span>Instructions</span><textarea class="instr" data-g="instructions" rows="1" maxlength="4000" placeholder="How Rold should answer and work, in every chat.">${esc(settings.instructions || '')}</textarea></label>
       </section>
 
       <h3>${ICONS.shield}Privacy</h3>
@@ -2469,6 +2480,16 @@ function bindSettings() {
       toast(`Using ${modelName(cfg.model)} on ${PROVIDERS[key].label}`);
       return saveSettings(settings);
     }
+    if (e.target.closest('[data-exaadd]')) {
+      $('[data-exarow]', m).innerHTML = exaRow(true);
+      return $('[data-exarow] input', m).focus();
+    }
+    if (e.target.closest('[data-exadel]')) {
+      if (!confirm('Remove your Exa API key?')) return;
+      settings.exaKey = '';
+      $('[data-exarow]', m).innerHTML = exaRow();
+      return saveSettings(settings);
+    }
     if (e.target.closest('[data-update]')) return updateClick();
     if (e.target.closest('[data-check]')) return checkClick();
     if (e.target.closest('[data-news]')) return openNews();
@@ -2496,10 +2517,16 @@ function bindSettings() {
     updateMemories((l) => (text ? l.map((x) => (x.id === id ? { ...x, text, updated: Date.now() } : x)) : l.filter((x) => x.id !== id)));
   });
 
+  // The Exa key saves as it's written; leaving its box shows it as saved.
+  m.addEventListener('focusout', (e) => {
+    if (e.target.dataset.g === 'exaKey' && document.hasFocus()) $('[data-exarow]', m).innerHTML = exaRow();
+  });
+
   // Enter in "Add a fact" / "Block a site" adds it.
   m.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing) return;
     if (e.target.matches('textarea.mem-text')) { e.preventDefault(); return e.target.blur(); } // a fact is one line of text: Enter saves it
+    if (e.target.dataset.g === 'exaKey') return e.target.blur();
     if (e.target.id === 'memNew') {
       e.preventDefault();
       const text = e.target.value.trim();
@@ -2568,6 +2595,7 @@ function bindSettings() {
     } else if (g) {
       settings[g] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
       if (g === 'theme') applyTheme();
+      if (g === 'exaKey' && e.inputType === 'insertFromPaste') e.target.blur(); // pasted whole: done
     } else return;
     saveSettings(settings);
     renderModelPill();

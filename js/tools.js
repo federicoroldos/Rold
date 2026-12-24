@@ -4,7 +4,7 @@
 import { getMemories, saveMemories, saveRoutine, getRoutines, deleteRoutine, getReads, addRead, getChats } from './storage.js';
 import { searchText, chatText, plain, has, queryWords as subjectWords } from './chats.js';
 import { normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
-import { snapshotPage, describeEl, clickEl, findByLabel, findField, readField, findNextMonth, pickOption, setCount, dateLabelFor, panelInputs, typeEl, pickDateEl, pressKeyEl, scrollEl, runInPage, drawMarks, armDialogs, takeDialogs, pointToEl, clearPoint, collectList, settleDom } from './page.js';
+import { snapshotPage, describeEl, clickEl, findByLabel, findField, readField, findNextMonth, pickOption, setCount, dateLabelFor, panelInputs, typeEl, pickDateEl, pressKeyEl, scrollEl, runInPage, drawMarks, armDialogs, takeDialogs, pointToEl, clearPoint, collectList, settleDom, aimEl, framePath, frameBox, pointInfo, focusInfo } from './page.js';
 import { SKILLS, getSkill, skillText } from './skills.js';
 import { BROWSER, INTERNAL_URL, browserName } from './compat.js';
 import { loadPdf, pdfReading, pdfFind, isPdfUrl, pdfPageImages, pdfSparsePages } from './pdf.js';
@@ -107,7 +107,7 @@ const DIALOG = {
   dialog: { type: 'string', enum: ['accept', 'dismiss'], description: 'Answer to an alert/confirm/prompt this action opens: dismiss (default; OK after a click the user approved) or accept (counts as consequential).' },
   dialog_text: { type: 'string', description: 'Text to type into a prompt dialog (optional).' },
 };
-const dialogPlan = (a, approvedCrucial) => ({ accept: a.dialog === 'accept' || (a.dialog !== 'dismiss' && approvedCrucial), text: a.dialog_text ?? null });
+const dialogPlan = (a, approvedCrucial) => ({ accept: a.dialog === 'accept' || (a.dialog !== 'dismiss' && approvedCrucial), text: a.dialog_text ?? null, hold: true });
 const tabIds = async () => new Set((await chrome.tabs.query({})).map((t) => t.id));
 
 async function armPage(tabId, frameId, plan) {
@@ -150,7 +150,12 @@ const HARMLESS = /^\s*(add to (cart|bag|basket|trolley|wishlist|wish list|favori
 // A button that just runs a search (dates, places, filters) only looks things up, whatever the form around it.
 const SEARCHY = /^\s*(search|find|buscar|busca|consultar|cotizar|actualizar (?:búsqueda|busqueda|resultados)|update (?:search|results)|ver (resultados|horarios|disponibilidad|precios|ofertas|pasajes|vuelos|opciones)|show (results|flights|prices|fares|availability)|check availability|look up|rechercher|suchen|pesquisar|procurar)(?![a-z])/i;
 const searchy = (d) => SEARCHY.test(d.label || '') && !CRUCIAL.test(d.label || '');
-const crucialClick = (d) => !HARMLESS.test(d.label || '') && !searchy(d) && (CRUCIAL.test(d.label) || (d.submit && !d.search));
+// Getting rid of a popup, or turning cookies down, decides nothing for the user, though the button is
+// often a form's submit button ("No thanks") or says "Confirm my choices".
+const DISMISS = /^\s*(close( (this )?(dialog|popup|modal|window|banner|message|ad|menu))?|dismiss|skip( ad)?|no,? thanks|no,? thank you|not now|maybe later|remind me later|continue without (accepting|signing (up|in))|cerrar( (ventana|di[aá]logo|aviso|mensaje|anuncio))?|omitir( anuncio)?|no,? gracias|ahora no|m[aá]s tarde|quiz[aá]s m[aá]s tarde|continuar sin aceptar|fechar|agora n[aã]o|n[aã]o,? obrigad[oa]|[×✕✖xX])\s*[.!]?\s*$/i;
+const REFUSE = /^\s*(reject|decline|refuse|deny|disagree|rechazar|rehusar|denegar|recusar|rejeitar)\b|\b(necessary|essential|required) (cookies )?only\b|\bonly (strictly )?(necessary|essential|required)\b|\b(s[oó]lo|solamente|[uú]nicamente) (las )?(cookies )?(necesarias|esenciales|t[eé]cnicas)\b|^\s*(save|confirm|guardar|confirmar)( my| mis)? (choices?|preferences|selection|settings|selecci[oó]n|elecci[oó]n|preferencias|configuraci[oó]n)\s*$/i;
+const dismisses = (d) => (!!d.floats && !d.filled && DISMISS.test(d.label || '')) || (!!d.consent && REFUSE.test(d.label || ''));
+export const crucialClick = (d) => !dismisses(d) && !HARMLESS.test(d.label || '') && !searchy(d) && (CRUCIAL.test(d.label) || (d.submit && !d.search));
 
 // Enter clicks buttons too, including a button whose label sounds like both a search and a save.
 const crucialEnter = (d) => (!d.search && (d.multiline || d.submit || d.tag === 'input')) ||
@@ -832,7 +837,13 @@ async function injectAt(tabId, frameId, func, args = []) {
   }
 }
 
-async function clickAtId(tabId, frameId, id) {
+// With computer use the click is a real one, with the mouse: many pages ignore clicks made by scripts.
+// Not when something covers the element, nor when the browser won't let Rold control the tab.
+async function clickAtId(tabId, frameId, id, ctx) {
+  if (ctx?.computer) {
+    const real = await realClick(tabId, frameId, id, ctx);
+    if (real) return real;
+  }
   const result = await injectAt(tabId, frameId, clickEl, [id]);
   if (!result?.pageWorldClick) return result;
   const [r] = await withTimeout(chrome.scripting.executeScript({
@@ -855,6 +866,7 @@ async function clickAtId(tabId, frameId, id) {
 }
 
 const AD_FRAME = /doubleclick|googlesyndication|adservice|amazon-adsystem|adnxs|criteo|taboola|outbrain|recaptcha|hcaptcha|challenges\.cloudflare/i;
+const CHECK_FRAME = /recaptcha|hcaptcha|challenges\.cloudflare/i;
 const MAX_VIEW = 16000;
 const indentOf = (d) => '  '.repeat(Math.min(d, 8));
 // What a page that changed a lot shows: the items in view, with no area header left holding nothing.
@@ -882,7 +894,7 @@ async function pageView(tabId, opts = {}) {
   // whole-page baseline now, so the next click reports only what it changed.
   if (opts.selector && !opts.diff) await chrome.scripting.executeScript({ target: { tabId }, func: snapshotPage, args: [{}] }).catch(() => {});
   const frames = results
-    .filter((r) => r.frameId !== 0 && r.result?.items?.length && !AD_FRAME.test(r.result.url || '') && !isBlockedUrl(r.result.url))
+    .filter((r) => r.frameId !== 0 && r.result?.items?.length && !(top.layers?.some((l) => l.frame) ? CHECK_FRAME : AD_FRAME).test(r.result.url || '') && !isBlockedUrl(r.result.url))
     .slice(0, 6);
 
   const head = [];
@@ -890,6 +902,11 @@ async function pageView(tabId, opts = {}) {
   if (top.blocker) head.push(top.blockerOpened
     ? `A menu or panel that was opened covers the page: use its items, or close it (${top.blocker}) to reach the page behind.`
     : `A popup covers the whole page and blocks every click behind it: close it first (${top.blocker}).`);
+  // What floats over the page (cookie notices, offers, chats), named as a person would, with its buttons.
+  for (const l of top.layers || []) {
+    if (opts.diff && !l.fresh && !l.covers) continue;
+    head.push(`On top of the page${l.covers ? ', blocking it' : ''}: ${l.kind}${l.text ? ` (“${l.text}”)` : ''}.${l.buttons.length ? ` Buttons: ${l.buttons.map((b) => `[${b.id}] ${b.name}`).join(', ')}.` : ''}${l.frame ? ' Its buttons are in the frame section.' : !l.buttons.length ? ' No buttons found: look at it in a screenshot, or try Escape.' : l.covers && !l.out ? ' None of them clearly closes it: if you need to get rid of it, look at it in a screenshot, or try Escape.' : ''}`);
+  }
   if (top.dialog) head.push(`A dialog is open ("${top.dialog}"). If it blocks the task, deal with it first (close, accept or fill it).`);
   let body;
   let changed = 0;
@@ -897,7 +914,10 @@ async function pageView(tabId, opts = {}) {
     const { added, removed } = top.changes;
     changed = added.length + removed;
     const frameAdds = frames.filter((f) => f.result.changes?.added?.length);
-    if (!added.length && !removed && !frameAdds.length) {
+    const words = [...(top.changes.words || []), ...frames.flatMap((f) => f.result.changes?.words || [])].slice(0, 5);
+    if (!added.length && !removed && !frameAdds.length && words.length) {
+      body = `The controls are the same; new text on the page: ${words.map((w) => `“${w}”`).join(' · ')}`;
+    } else if (!added.length && !removed && !frameAdds.length) {
       body = 'No visible change on the page. If you expected one, the action may not have worked: check with get_page_elements or a screenshot.';
     } else if (added.length > 80) {
       // A dialog the action just opened is what matters: its lines alone, the page behind it by count.
@@ -913,10 +933,10 @@ async function pageView(tabId, opts = {}) {
   } else {
     // Dialog controls may live in a frame; show them before a long page can truncate them.
     const frameText = frames.map((f) => `--- frame f${f.frameId} (${String(f.result.url).slice(0, 100)}) ---\n${fmtItems(f.result.items, `f${f.frameId}:`)}`).join('\n');
-    body = (top.dialog && frameText ? frameText + '\n' : '') + (fmtItems(top.items, '') || '(nothing interactive on this page)');
+    body = ((top.dialog || top.layers?.some((l) => l.frame)) && frameText ? frameText + '\n' : '') + (fmtItems(top.items, '') || '(nothing interactive on this page)');
     if (top.omitted) body += `\n[${top.omitted} offscreen elements not listed. Scroll, or pass a selector to focus on one part.]`;
     if (top.cut) body += `\n[${top.cut} more elements not listed. Pass a selector to focus on one part.]`;
-    if (!top.dialog && frameText) body += '\n' + frameText;
+    if (!top.dialog && !top.layers?.some((l) => l.frame) && frameText) body += '\n' + frameText;
   }
   if (top.scroll?.max > 0) head.push(`Scroll position ${top.scroll.y}/${top.scroll.max}px.`);
   let text = `${head.length ? head.join(' ') + '\n' : ''}${body}`;
@@ -2775,6 +2795,7 @@ export async function releaseComputer(run) {
     users.delete(run);
     if (users.size) continue;
     attached.delete(tabId);
+    closeups.delete(tabId);
     await chrome.debugger.detach({ tabId }).catch(() => {});
   }
   stopped.clear();
@@ -2831,7 +2852,30 @@ async function resizeShot(b64, iw, ih, type = 'image/png') {
   return btoa(bin);
 }
 
+// The latest picture of a tab, when it is a close-up: x/y are then that picture's pixels.
+const closeups = new Map(); // tabId → { x, y (CSS pixels of its corner), scale, iw, ih, url }
+
+async function closeupResult(tab, region) {
+  const [x0, y0, x1, y1] = region.map(Number);
+  const a = await toPage(tab.id, Math.min(x0, x1), Math.min(y0, y1));
+  const b = await toPage(tab.id, Math.max(x0, x1), Math.max(y0, y1));
+  const w = b.x - a.x, h = b.y - a.y;
+  if (!(w >= 4 && h >= 4)) throw new Error('That region is too small. Give [x0, y0, x1, y1] in the latest picture of the tab.');
+  const m = await cdp(tab.id, 'Page.getLayoutMetrics');
+  const v = m.cssVisualViewport || m.visualViewport;
+  const scale = Math.min(SHOT_MAX_W / w, SHOT_MAX_H / h, 8);
+  const iw = Math.round(w * scale), ih = Math.round(h * scale);
+  const shot = await withTimeout(cdp(tab.id, 'Page.captureScreenshot', { format: 'png', clip: { x: v.pageX + a.x, y: v.pageY + a.y, width: w, height: h, scale } }), 8000, 'The close-up took too long. Try again.');
+  const data = await resizeShot(shot.data, iw, ih);
+  closeups.set(tab.id, { x: a.x, y: a.y, scale, iw, ih, url: tab.url });
+  return {
+    content: `Close-up of part of tab id=${tab.id} | ${tab.title} | ${tab.url}\nSize ${iw}×${ih}. Give x/y in this image's pixels until the next picture of this tab: click_at lands on what you see here.`,
+    image: { mediaType: 'image/jpeg', data, width: iw, height: ih },
+  };
+}
+
 async function screenshotResult(tab, note = '') {
+  closeups.delete(tab.id);
   const vp = await viewport(tab.id);
   const data = await resizeShot(await captureTab(tab), vp.iw, vp.ih);
   const t = await chrome.tabs.get(tab.id);
@@ -2853,6 +2897,14 @@ async function shrinkImage(b64, type, maxW = SHOT_MAX_W, maxH = SHOT_MAX_H) {
 
 // Without Computer use (Firefox, or turned off in Settings): the browser's own capture, which
 // only sees the tab in front of its window. Read only: no coordinates to click at.
+// Draws (or removes) the numbered boxes, in the page and in its frames. Returns the ids it drew.
+async function markAll(tabId, view, on) {
+  const frames = [0, ...new Set([...String(view?.text || '').matchAll(/\[f(\d+):\d+\]/g)].map((m) => Number(m[1])))];
+  const ids = await Promise.all(frames.map((f) => injectAt(tabId, f, drawMarks, [on, f ? `f${f}:` : '']).then((l) => (l || []).map((i) => (f ? `f${f}:${i}` : i)), () => [])));
+  return ids.flat();
+}
+const onlyMarked = (text, marked) => { const ids = new Set(marked); return text.split('\n').filter((l) => { const m = /^\s*\[((?:f\d+:)?\d+)\]/.exec(l); return !m || ids.has(m[1]); }).join('\n'); };
+
 async function visibleShot(tab, labels) {
   if (!isWebUrl(tab.url)) throw new Error(`Tab id=${tab.id} is not a web page, so it can't be captured.`);
   await guardTab(tab.id);
@@ -2861,7 +2913,7 @@ async function visibleShot(tab, labels) {
   if (labels) {
     try {
       view = await pageView(tab.id, {});
-      marked = (await injectAt(tab.id, 0, drawMarks, [true])) || [];
+      marked = await markAll(tab.id, view, true);
     } catch {}
   }
   let shot;
@@ -2870,13 +2922,12 @@ async function visibleShot(tab, labels) {
   } catch (e) {
     throw new Error(`The browser didn't allow capturing this tab (${e.message}).`);
   } finally {
-    if (labels) injectAt(tab.id, 0, drawMarks, [false]).catch(() => {});
+    if (labels) markAll(tab.id, view, false).catch(() => {});
   }
   const img = await shrinkImage(shot.slice(shot.indexOf(',') + 1), 'image/png');
   let content = `Screenshot of tab id=${tab.id} | ${tab.title} | ${tab.url}\nSize ${img.width}×${img.height}. Visible area only; scroll_page (or ask the user to scroll) for more.`;
   if (view && !view.error) {
-    const ids = new Set(marked);
-    const visible = view.text.split('\n').filter((l) => { const m = /^\s*\[(\d+)\]/.exec(l); return !m || ids.has(m[1]); }).join('\n');
+    const visible = onlyMarked(view.text, marked);
     content += `\n${marked.length} visible controls are boxed and numbered with their element ids.\n${visible}`;
   }
   return { content, image: img };
@@ -2884,12 +2935,14 @@ async function visibleShot(tab, labels) {
 
 // Converts screenshot pixels to CSS pixels of the page.
 async function toPage(tabId, x, y) {
-  const vp = await viewport(tabId);
+  let near = closeups.get(tabId);
+  if (near && near.url !== (await chrome.tabs.get(tabId)).url) { closeups.delete(tabId); near = null; }
+  const vp = near || await viewport(tabId);
   const px = Number(x), py = Number(y);
   if (!Number.isFinite(px) || !Number.isFinite(py) || px < 0 || py < 0 || px > vp.iw || py > vp.ih) {
     throw new Error(`Coordinates (${x}, ${y}) are outside the ${vp.iw}×${vp.ih} screenshot.`);
   }
-  return { x: px / vp.scale, y: py / vp.scale };
+  return { x: (near ? near.x : 0) + px / vp.scale, y: (near ? near.y : 0) + py / vp.scale };
 }
 
 // Viewport center of an element from get_page_elements (isolated world, where the ids live).
@@ -2905,45 +2958,91 @@ function centerOfId(id, start) {
   return { x: r.left + r.width / 2, y };
 }
 
-// What is under a point (for Guard approvals), self-contained for Runtime.evaluate.
-function pointInfo(x, y) {
-  let el = document.elementFromPoint(x, y);
-  if (!el) return null;
-  const hit = el.closest('a,button,input,select,textarea,summary,label,[role="button"],[role="link"],[role="menuitem"],[role="tab"],[role="checkbox"],[role="switch"],[role="option"],[contenteditable=""],[contenteditable="true"]') || el;
-  const type = (hit.getAttribute('type') || '').toLowerCase();
-  const ac = (hit.getAttribute('autocomplete') || '').toLowerCase();
-  const label = (hit.getAttribute('aria-label') || hit.getAttribute('title') || hit.innerText || hit.value || hit.getAttribute('placeholder') || hit.getAttribute('alt') || '')
-    .replace(/\s+/g, ' ').trim().slice(0, 80);
-  const isForm = hit.form || hit.closest('form');
-  return {
-    tag: hit.tagName.toLowerCase(),
-    label,
-    submit: type === 'submit' || (hit.tagName === 'BUTTON' && !type && !!isForm),
-    search: type === 'search' || hit.getAttribute('role') === 'searchbox' || /search|buscar/i.test(hit.getAttribute('name') || '') || !!hit.closest('[role="search"], form[action*="search"]'),
-    secret: type === 'password' || /cc-|one-time-code|current-password|new-password/.test(ac),
-  };
+// Frames: Rold's scripts run in each one, whatever site it comes from. pointAt and focusAt go down
+// into them, so a button or a password field inside one is seen for what it is.
+async function framesOf(tabId) {
+  const list = await withTimeout(chrome.scripting.executeScript({ target: { tabId, allFrames: true }, injectImmediately: true, func: framePath }), 5000, 'frames').catch(() => []);
+  return list.filter((f) => f.result).map((f) => ({ frameId: f.frameId, ...f.result }));
+}
+async function descend(tabId, func, args) {
+  let at = { frameId: 0, path: '' };
+  let frames = null;
+  for (let depth = 0; depth < 8; depth++) {
+    const info = await injectAt(tabId, at.frameId, func, args).catch(() => null);
+    if (info?.frame === undefined) return info && { ...info, frameId: at.frameId };
+    frames ||= await framesOf(tabId);
+    const path = `${at.path ? at.path + '.' : ''}${info.frame}`;
+    const next = (info.frame >= 0 && frames.find((f) => f.path === path)) || frames.find((f) => f.frameId && f.url === info.url);
+    if (!next) return { tag: 'frame', label: '', frameId: -1 };
+    if (isBlockedUrl(next.url)) throw new Error(blockedText(next.url));
+    at = next;
+    if (args.length) args = [info.x, info.y];
+  }
+  return null;
+}
+const pointAt = (tabId, x, y) => descend(tabId, pointInfo, [x, y]);
+const focusAt = (tabId) => descend(tabId, focusInfo, []);
+
+// A point of a frame, in the coordinates of the whole page.
+async function fromFrame(tabId, frameId, p) {
+  if (!frameId) return p;
+  const frames = await framesOf(tabId);
+  const me = frames.find((f) => f.frameId === frameId);
+  if (!me) return null;
+  const steps = me.path.split('.').map(Number);
+  for (let i = steps.length - 1, url = me.url; i >= 0; i--) {
+    const parent = frames.find((f) => f.path === steps.slice(0, i).join('.'));
+    const b = parent && await injectAt(tabId, parent.frameId, frameBox, [steps[i], url]).catch(() => null);
+    if (!b) return null;
+    p = { x: b.x + p.x * b.kx, y: b.y + p.y * b.ky };
+    url = parent.url;
+  }
+  return p;
 }
 
-function focusInfo() {
-  let el = document.activeElement;
-  while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
-  if (!el || el === document.body) return null;
-  const type = (el.getAttribute('type') || '').toLowerCase();
-  const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
-  return {
-    tag: el.tagName.toLowerCase(),
-    label: (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || '').slice(0, 80),
-    multiline: el.tagName === 'TEXTAREA' || el.isContentEditable,
-    search: type === 'search' || el.getAttribute('role') === 'searchbox' || /search|buscar|^q$/i.test(el.getAttribute('name') || ''),
-    secret: type === 'password' || /cc-|one-time-code|current-password|new-password/.test(ac),
-  };
-}
-
-async function evalInTab(tabId, fn, ...args) {
+// Clicks an element with the real mouse. null: this one has to be clicked from script.
+async function realClick(tabId, frameId, id, ctx) {
+  let p = null;
   try {
-    const r = await cdp(tabId, 'Runtime.evaluate', { expression: `(${fn})(${args.map((a) => JSON.stringify(a)).join(',')})`, returnByValue: true });
-    return r?.result?.value ?? null;
+    const tab = await chrome.tabs.get(tabId);
+    if (stopped.has(tabId) || !isWebUrl(tab.url)) return null;
+    let a = await injectAt(tabId, frameId, aimEl, [id]);
+    if (!a?.ok) return a || null;
+    if (a.x === undefined) return null;
+    await attachTab(tab, ctx);
+    // Attaching shows the browser's bar and scrolling can glide: aim until it stays put.
+    for (let i = 0, last = null; i < 8; i++) {
+      a = await injectAt(tabId, frameId, aimEl, [id]);
+      if (!a?.ok) return a || null;
+      if (a.x === undefined) return null;
+      p = await fromFrame(tabId, frameId, a);
+      if (!p) return null;
+      if (last && Math.abs(last.x - p.x) < 1 && Math.abs(last.y - p.y) < 1) break;
+      last = p;
+      await sleep(50);
+    }
+    // From the top the point must reach that same frame (nothing over the frame itself).
+    if (frameId && (await pointAt(tabId, p.x, p.y))?.frameId !== frameId) return null;
   } catch { return null; }
+  // From here on it isn't tried again from script: the page may have taken the click already.
+  await press(tabId, p.x, p.y);
+  return { ok: true, covered: '', real: true };
+}
+
+// Marks the elements that listen for clicks (data-rold-click), which only the browser knows: boxes
+// and icons built without a role or a hand cursor. Needs the debugger on the tab.
+async function markListeners(tabId) {
+  const work = async () => {
+    const { result } = await cdp(tabId, 'Runtime.evaluate', { expression: 'document', objectGroup: 'rold-marks' });
+    const { listeners } = await cdp(tabId, 'DOMDebugger.getEventListeners', { objectId: result.objectId, depth: -1, pierce: true });
+    const ids = [...new Set(listeners.filter((l) => /^(click|mousedown|mouseup|pointerdown|pointerup)$/.test(l.type)).map((l) => l.backendNodeId))].slice(0, 300);
+    await Promise.all(ids.map(async (backendNodeId) => {
+      const { object } = await cdp(tabId, 'DOM.resolveNode', { backendNodeId, objectGroup: 'rold-marks' });
+      await cdp(tabId, 'Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: "function () { if (this.nodeType === 1 && !/^(HTML|BODY)$/.test(this.tagName)) this.setAttribute('data-rold-click', ''); }" });
+    }).map((p) => p.catch(() => {})));
+    await cdp(tabId, 'Runtime.releaseObjectGroup', { objectGroup: 'rold-marks' });
+  };
+  await withTimeout(work(), 3000, 'marks').catch(() => {});
 }
 
 const KEYS = {
@@ -2987,6 +3086,36 @@ async function mouse(tabId, type, x, y, extra = {}) {
   await cdp(tabId, 'Input.dispatchMouseEvent', { type, x, y, ...extra });
 }
 
+// Press the mouse at a point: once, twice or three times, or hold it down for a while.
+async function press(tabId, x, y, { button = 'left', times = 1, modifiers = 0, hold = 0 } = {}) {
+  // An upload button would open the computer's file picker, which Rold can't use.
+  const picker = (enabled) => cdp(tabId, 'Page.setInterceptFileChooserDialog', { enabled }).catch(() => {});
+  await picker(true);
+  await mouse(tabId, 'mouseMoved', x, y, { modifiers });
+  await sleep(30);
+  for (let n = 1; n <= times; n++) {
+    // A page that opens a dialog of the browser's holds the answer back until it is closed.
+    await withTimeout(mouse(tabId, 'mousePressed', x, y, { button, buttons: button === 'right' ? 2 : 1, clickCount: n, modifiers }), 5000, 'slow').catch((e) => { if (e.message !== 'slow') throw e; });
+    if (hold) await sleep(hold);
+    await withTimeout(mouse(tabId, 'mouseReleased', x, y, { button, buttons: 0, clickCount: n, modifiers }), 5000, 'slow').catch((e) => { if (e.message !== 'slow') throw e; });
+  }
+  setTimeout(() => picker(false), 1500);
+}
+
+// Types into whatever has the focus. A field takes the text at once; a canvas app, a game or a
+// terminal only hears keys, one by one.
+async function typeInto(tabId, text, focus) {
+  if (focus?.editable || focus?.frameId === -1 || text.length > 500) return cdp(tabId, 'Input.insertText', { text });
+  for (const ch of text) {
+    if (ch === '\n') { await pressCombo(tabId, 'Enter'); continue; }
+    const up = ch.toUpperCase();
+    const code = /^[a-z]$/i.test(ch) ? 'Key' + up : /^\d$/.test(ch) ? 'Digit' + ch : ch === ' ' ? 'Space' : '';
+    const base = { key: ch, code, windowsVirtualKeyCode: code ? up.charCodeAt(0) : 0, modifiers: ch !== ch.toLowerCase() ? 8 : 0 };
+    await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', ...base, text: ch, unmodifiedText: ch });
+    await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+  }
+}
+
 // Shared prologue for computer-use actions.
 async function controlTab(tab_id, ctx) {
   const tab = await targetTab(tab_id);
@@ -3000,6 +3129,10 @@ async function afterAction(tab, ms, ctx, note) {
   if (ctx?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   return screenshotResult(await chrome.tabs.get(tab.id), note);
 }
+
+// What a screenshot can't show once it opens: the browser draws it outside the page.
+const nativeOnly = (d) => (d?.file ? "That opens the browser's file picker, which only the user can use. Ask them to choose the file."
+  : d?.options ? `That is a dropdown whose list doesn't show in screenshots. Set it with type_text on its id (get_page_elements), or fill_form${d.label ? ` with field “${d.label}”` : ''}. Options: ${d.options.join(' | ')}` : '');
 
 const COORD = (axis) => int(`${axis} in screenshot pixels.`);
 
@@ -4019,7 +4152,7 @@ export const TOOLS = [
       include_text: { type: 'boolean', description: 'Also include paragraphs and other text (default false).' },
     }),
     label: (a) => (a.selector ? `Scanning ${String(a.selector).slice(0, 40)}` : 'Scanning page controls'),
-    async run({ tab_id, selector, include_text }) {
+    async run({ tab_id, selector, include_text }, ctx) {
       const tab = await targetTab(tab_id);
       if (!isWebUrl(tab.url)) return { content: `Tab id=${tab.id} (${tab.url}) is not a web page, so it can't be scanned.`, isError: true };
       // A page still loading or drawing (an app's shell, a bot check that reloads into the page)
@@ -4030,6 +4163,10 @@ export const TOOLS = [
       if (!v.error && v.count < 3) {
         await settle(tab.id, 600, 5000);
         v = await pageView(tab.id, opts);
+      }
+      // Next to nothing to click, or a popup with no way out: ask the browser what listens for clicks.
+      if (!v.error && ctx?.computer && !stopped.has(tab.id) && (v.count < 3 || /no close button found|No buttons found|None of them clearly closes/.test(v.text))) {
+        await attachTab(tab, ctx).then(() => markListeners(tab.id)).then(() => pageView(tab.id, opts)).then((w) => { if (!w.error) v = w; }).catch(() => {});
       }
       if (v.error) return { content: v.error, isError: true };
       const type = await inject(tab.id, readPageType).catch(() => '');
@@ -4096,7 +4233,7 @@ export const TOOLS = [
       const before = await tabIds();
       await wake(tab, ctx);
       await armPage(tab.id, frameId, dialogPlan(args, crucial));
-      const r = await clickAtId(tab.id, frameId, local);
+      const r = await clickAtId(tab.id, frameId, local, ctx);
       if (!r?.ok) return { content: r?.error || 'Click failed.', isError: true };
       if (r.newTab) {
         const t = await openAgentTab(r.newTab, ctx);
@@ -4105,7 +4242,9 @@ export const TOOLS = [
       const after = await afterPageAction(tab.id, 900);
       const events = await pageEvents(tab.id, frameId, before, ctx);
       const warn = r.covered ? `\nWarning: ${r.covered} was on top of this element, so the page may not have received the click. Close that overlay first, or use click_at.` : '';
-      const result = { content: `Clicked ${d.tag} “${d.label}”.${warn}${events}\n${after.text}${calendarTip(after.text)}`, detail: d.label, url: after.tab.url };
+      // A real click did reach it: said, so it isn't pressed a second time just in case.
+      const seen = r.real ? after.text.replace('If you expected one, the action may not have worked: check with get_page_elements or a screenshot.', 'The click did reach it. If you expected a change, check with a screenshot; do not press it again.') : after.text;
+      const result = { content: `Clicked ${d.tag} “${d.label}”.${warn}${events}\n${seen}${calendarTip(after.text)}`, detail: d.label, url: after.tab.url };
       if (searchy(d) && !crucial) {
         try {
           const page = await searchPageText(tab.id, ctx);
@@ -4388,7 +4527,7 @@ export const TOOLS = [
             const before = acts ? await tabIds() : null;
             if (acts) await armPage(tab.id, el.frameId, dialogPlan({}, approved.has(i) || (ctx.permission === 'full' && crucialStep(s, d))));
             const r = s.action === 'click'
-              ? await clickAtId(tab.id, el.frameId, el.local)
+              ? await clickAtId(tab.id, el.frameId, el.local, ctx)
               : await typeOrPickDate(tab.id, el.frameId, el.local, s.text ?? '', s.submit, s.append);
             if (!r?.ok) throw new Error(r?.error || 'failed');
             if (r.newTab) {
@@ -4542,10 +4681,11 @@ export const TOOLS = [
     parameters: obj({
       tab_id: TAB_ID,
       labels: { type: 'boolean', description: 'Box and number the controls with their element ids (default false).' },
+      region: { type: 'array', items: { type: 'number' }, description: 'Close-up (with Computer use): [x0, y0, x1, y1] in the latest picture of this tab. Shows that part enlarged and sharp, for small text, icons and tightly packed things; x/y you give next are pixels of the close-up.' },
       show_user: { type: 'boolean', description: 'Also show this screenshot to the user in the chat.' },
     }),
-    label: (a) => (a.show_user ? 'Taking a screenshot for you' : a.labels ? 'Looking at the page layout' : 'Looking at the screen'),
-    async run({ tab_id, labels, show_user }, ctx) {
+    label: (a) => (a.region ? 'Looking closer' : a.show_user ? 'Taking a screenshot for you' : a.labels ? 'Looking at the page layout' : 'Looking at the screen'),
+    async run({ tab_id, labels, show_user, region }, ctx) {
       if (!ctx?.computer) {
         const tab = await targetTab(tab_id);
         // Only the tab in front of its window can be captured. For a tab in the background, its
@@ -4564,21 +4704,22 @@ export const TOOLS = [
       }
       const tab = await controlTab(tab_id, ctx);
       let r;
-      if (labels && !show_user) {
+      if (Array.isArray(region) && region.length === 4) r = await closeupResult(tab, region);
+      else if (labels && !show_user) {
         // Fresh ids for the whole view, boxes drawn for the visible ones, then removed right after the capture.
         let view = null, marked = [];
+        await markListeners(tab.id);
         try {
           view = await pageView(tab.id, {});
-          marked = (await injectAt(tab.id, 0, drawMarks, [true])) || [];
+          marked = await markAll(tab.id, view, true);
         } catch {}
         try {
           r = await screenshotResult(tab);
         } finally {
-          injectAt(tab.id, 0, drawMarks, [false]).catch(() => {});
+          markAll(tab.id, view, false).catch(() => {});
         }
         if (view && !view.error) {
-          const ids = new Set(marked);
-          const visible = view.text.split('\n').filter((l) => { const m = /^\s*\[(\d+)\]/.exec(l); return !m || ids.has(m[1]); }).join('\n');
+          const visible = onlyMarked(view.text, marked);
           r.content += `\n${marked.length} visible controls are boxed and numbered with their element ids. Act on them with click_element / type_text by id; use click_at only for things without a box.\n${visible}`;
         }
       } else r = await screenshotResult(tab);
@@ -4592,25 +4733,27 @@ export const TOOLS = [
     browserControl: true,
     needsComputer: true,
     description:
-      'Real mouse action at x/y from the latest screenshot of that tab: left_click (default), double_click, triple_click, right_click or hover. Works on anything visible, including canvas and custom widgets. Returns a new screenshot. Set consequential=true for clicks that send, post, pay, buy, delete or submit.',
+      'Real mouse action at x/y from the latest screenshot of that tab: left_click (default), double_click, triple_click, right_click, hover, or hold (keep it pressed for some seconds: record buttons, long-press menus; never for a check that you are human). Works on anything visible, including canvas and custom widgets. Returns a new screenshot. Set consequential=true for clicks that send, post, pay, buy, delete or submit.',
     parameters: obj(
       {
         tab_id: TAB_ID,
         x: COORD('X'),
         y: COORD('Y'),
-        action: { type: 'string', enum: ['left_click', 'double_click', 'triple_click', 'right_click', 'hover'] },
+        action: { type: 'string', enum: ['left_click', 'double_click', 'triple_click', 'right_click', 'hover', 'hold'] },
+        seconds: int('For hold: 1-10 (default 2).'),
         modifiers: str('Keys held during the click, e.g. "ctrl" or "shift" (optional).'),
         consequential: CONSEQUENTIAL,
         ...DIALOG,
       },
       ['x', 'y'],
     ),
-    label: (a) => `${{ double_click: 'Double-clicking', triple_click: 'Triple-clicking', right_click: 'Right-clicking', hover: 'Hovering' }[a.action] || 'Clicking'} at ${a.x}, ${a.y}`,
+    label: (a) => `${{ double_click: 'Double-clicking', triple_click: 'Triple-clicking', right_click: 'Right-clicking', hover: 'Hovering', hold: 'Pressing and holding' }[a.action] || 'Clicking'} at ${a.x}, ${a.y}`,
     async run(args, ctx) {
-      const { tab_id, x, y, action = 'left_click', modifiers, consequential } = args;
+      const { tab_id, x, y, action = 'left_click', modifiers, consequential, seconds } = args;
       const tab = await controlTab(tab_id, ctx);
       const p = await toPage(tab.id, x, y);
-      const d = await evalInTab(tab.id, pointInfo, p.x, p.y);
+      const d = await pointAt(tab.id, p.x, p.y);
+      if (action !== 'hover' && nativeOnly(d)) return { content: nativeOnly(d), isError: true };
       const what = d ? `${d.tag}${d.label ? ` “${d.label}”` : ''}` : `point ${x}, ${y}`;
       let crucial = false;
       if (action !== 'hover') {
@@ -4621,15 +4764,12 @@ export const TOOLS = [
       const before = await tabIds();
       await armPage(tab.id, 0, dialogPlan(args, crucial));
       const mods = modifiers ? String(modifiers).split('+').reduce((m, k) => m | (MODS[k.trim().toLowerCase()] || 0), 0) : 0;
-      await mouse(tab.id, 'mouseMoved', p.x, p.y, { modifiers: mods });
-      if (action !== 'hover') {
-        const button = action === 'right_click' ? 'right' : 'left';
-        const buttons = button === 'right' ? 2 : 1;
-        const times = { double_click: 2, triple_click: 3 }[action] || 1;
-        for (let n = 1; n <= times; n++) {
-          await mouse(tab.id, 'mousePressed', p.x, p.y, { button, buttons, clickCount: n, modifiers: mods });
-          await mouse(tab.id, 'mouseReleased', p.x, p.y, { button, buttons: 0, clickCount: n, modifiers: mods });
-        }
+      if (action === 'hover') await mouse(tab.id, 'mouseMoved', p.x, p.y, { modifiers: mods });
+      else {
+        await press(tab.id, p.x, p.y, {
+          button: action === 'right_click' ? 'right' : 'left', times: { double_click: 2, triple_click: 3 }[action] || 1, modifiers: mods,
+          hold: action === 'hold' ? Math.max(1, Math.min(10, seconds || 2)) * 1000 : 0,
+        });
       }
       const r = await afterAction(tab, action === 'hover' ? 400 : 900, ctx);
       const events = await pageEvents(tab.id, 0, before, ctx);
@@ -4658,7 +4798,7 @@ export const TOOLS = [
       const tab = await controlTab(tab_id, ctx);
       if (text) keepTab(ctx, tab);
       if (key) parseCombo(key); // validate before typing anything
-      const f = await evalInTab(tab.id, focusInfo);
+      const f = await focusAt(tab.id);
       if (f?.secret) return { content: 'Refused: the focused field looks like a password, one-time code or payment field. Ask the user to fill it in.', isError: true };
       const k = String(key || '').toLowerCase().replace(/\s/g, '');
       const sends = /(^|\+)(enter|return)$/.test(k) && (k !== 'enter' && k !== 'return' ? true : !!f && !f.search && (f.multiline || f.tag === 'input'));
@@ -4666,7 +4806,7 @@ export const TOOLS = [
       const desc = [text ? `Type “${text}”` : '', key ? `press ${key}` : ''].filter(Boolean).join(' and ');
       const ok = await approve(ctx, `${desc}${f?.label ? ` in “${f.label}”` : ''} on ${host(tab.url)}`, crucial);
       if (!ok) return { content: 'The user did not approve this. Do not retry it; ask them how to proceed.', isError: true };
-      if (text) await cdp(tab.id, 'Input.insertText', { text: String(text) });
+      if (text) await typeInto(tab.id, String(text), f);
       if (key) {
         const times = Math.max(1, Math.min(50, repeat || 1));
         for (let i = 0; i < times; i++) await pressCombo(tab.id, key);
@@ -4712,7 +4852,8 @@ export const TOOLS = [
       const tab = await controlTab(tab_id, ctx);
       const end = async (id, x, y, which) => {
         if (id != null && id !== '') {
-          const c = await injectAt(tab.id, 0, centerOfId, [String(id), which === 'start']);
+          const el = parseEl(id);
+          const c = await injectAt(tab.id, el.frameId, centerOfId, [el.local, which === 'start']).then((p) => p && fromFrame(tab.id, el.frameId, p));
           if (!c) throw new Error(`No element ${id} on the page. Call get_page_elements or screenshot labels=true again.`);
           return c;
         }
@@ -4788,22 +4929,16 @@ export const TOOLS = [
         try {
           if (['click', 'double_click', 'right_click', 'hover'].includes(s.action)) {
             const p = await toPage(tab.id, s.x, s.y);
-            const d = await evalInTab(tab.id, pointInfo, p.x, p.y);
+            const d = await pointAt(tab.id, p.x, p.y);
+            if (s.action !== 'hover' && nativeOnly(d)) throw new Error(nativeOnly(d));
             const what = d ? `${d.tag}${d.label ? ` “${d.label}”` : ''}` : `point ${s.x}, ${s.y}`;
             if (s.action !== 'hover' && !consequential && d && crucialClick(d) && !(await approve(ctx, `Click ${what} on ${host(tab.url)}`, true))) {
               log.push(`${n} click on ${what}: not approved by the user. Stopped.`);
               break;
             }
             const m = mods(s.modifiers);
-            await mouse(tab.id, 'mouseMoved', p.x, p.y, { modifiers: m });
-            if (s.action !== 'hover') {
-              const button = s.action === 'right_click' ? 'right' : 'left';
-              const times = s.action === 'double_click' ? 2 : 1;
-              for (let c = 1; c <= times; c++) {
-                await mouse(tab.id, 'mousePressed', p.x, p.y, { button, buttons: button === 'right' ? 2 : 1, clickCount: c, modifiers: m });
-                await mouse(tab.id, 'mouseReleased', p.x, p.y, { button, buttons: 0, clickCount: c, modifiers: m });
-              }
-            }
+            if (s.action === 'hover') await mouse(tab.id, 'mouseMoved', p.x, p.y, { modifiers: m });
+            else await press(tab.id, p.x, p.y, { button: s.action === 'right_click' ? 'right' : 'left', times: s.action === 'double_click' ? 2 : 1, modifiers: m });
             log.push(`${n} ${s.action.replace('_', '-')} at ${s.x}, ${s.y}${d?.label ? ` (${what})` : ''}`);
             await sleep(s.action === 'hover' ? 250 : 350);
           } else if (s.action === 'drag') {
@@ -4820,11 +4955,11 @@ export const TOOLS = [
             log.push(`${n} dragged ${s.x}, ${s.y} → ${s.to_x}, ${s.to_y}`);
             await sleep(300);
           } else if (s.action === 'type' || s.action === 'key') {
-            const f = await evalInTab(tab.id, focusInfo);
+            const f = await focusAt(tab.id);
             if (f?.secret) throw new Error('the focused field looks like a password, one-time code or payment field; ask the user to fill it in');
             if (s.action === 'type') {
               if (!s.text) throw new Error('needs text');
-              await cdp(tab.id, 'Input.insertText', { text: String(s.text) });
+              await typeInto(tab.id, String(s.text), f);
               log.push(`${n} typed “${String(s.text).slice(0, 60)}”${f?.label ? ` in “${f.label}”` : ''}`);
               await sleep(150);
             } else {

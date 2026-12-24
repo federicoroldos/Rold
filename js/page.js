@@ -9,6 +9,8 @@
 export function snapshotPage(opts) {
   const o = opts || {};
   const limit = o.limit || 300;
+  // Web components can keep their inside closed to the page's own scripts, but not to an extension's.
+  const sr = (e) => { if (!e || e.shadowRoot) return e ? e.shadowRoot : null; try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(e) || e.openOrClosedShadowRoot?.() || null; } catch { return null; } };
   const S = (window.__rold ||= { ids: new WeakMap(), els: new Map(), next: 1, prev: null });
   for (const [id, ref] of S.els) { const e = ref.deref(); if (!e || !e.isConnected) S.els.delete(id); }
 
@@ -69,6 +71,11 @@ export function snapshotPage(opts) {
     const cur = getComputedStyle(el).cursor;
     if (clicky && cur === 'pointer' && !el.querySelector(inner)) return 'clickable';
     if (el.getAttribute('draggable') === 'true') return 'draggable';
+    // Computer use can ask the browser which elements listen for clicks (see markListeners in tools.js).
+    if (el.hasAttribute('data-rold-click') && !el.querySelector(inner + ',[data-rold-click]')) {
+      const r = el.getBoundingClientRect();
+      if (r.width * r.height < innerWidth * innerHeight / 4) return 'clickable';
+    }
     // Controls built from plain divs (icon toolbars, swatches, cards): the element where a hand or grab
     // cursor starts. Listeners are invisible from here, so the cursor is the best hint there is.
     if ((cur === 'pointer' || cur === 'grab') && el.parentElement && getComputedStyle(el.parentElement).cursor !== cur && !el.querySelector(inner)) {
@@ -169,7 +176,8 @@ export function snapshotPage(opts) {
   let dialog = '';
   let dlgItems = null; // the open dialog's own lines, listed first
   const walkKids = (node, d, quiet) => {
-    if (node.shadowRoot) for (const c of node.shadowRoot.children) walk(c, d, quiet);
+    const inside = node.nodeType === 1 ? sr(node) : null;
+    if (inside) for (const c of inside.children) walk(c, d, quiet);
     for (const c of node.childNodes) {
       if (c.nodeType === 1) walk(c, d, quiet);
       else if (c.nodeType === 3 && o.text && !quiet) {
@@ -367,9 +375,9 @@ export function snapshotPage(opts) {
   let blocker = '';
   let blockerOpened = false;
   if (!o.selector) {
-    const at = (x, y) => { let t = document.elementFromPoint(x, y); while (t && t.shadowRoot) { const n = t.shadowRoot.elementFromPoint(x, y); if (!n || n === t) break; t = n; } return t; };
+    const at = (x, y) => { let t = document.elementFromPoint(x, y); while (sr(t)) { const n = sr(t).elementFromPoint(x, y); if (!n || n === t) break; t = n; } return t; };
     const back = at(innerWidth * 0.03, innerHeight / 2);
-    if (back && back === at(innerWidth * 0.97, innerHeight / 2) && back !== document.body && back !== document.documentElement && !(back.innerText || '').trim()) {
+    if (back && back === at(innerWidth * 0.97, innerHeight / 2) && back !== document.body && back !== document.documentElement && (!(back.innerText || '').trim() || /^(rgba|hsla|color)\(.*[,/] ?0?\.\d+\)$/.test(getComputedStyle(back).backgroundColor))) {
       const br = back.getBoundingClientRect();
       if (br.width >= innerWidth * 0.9 && br.height >= innerHeight * 0.9 && /^(fixed|absolute|sticky)$/.test(getComputedStyle(back).position)) {
         let root = back;
@@ -378,11 +386,112 @@ export function snapshotPage(opts) {
           const c = [...root.querySelectorAll('button,[role=button],a,[aria-label],[class*=close i],[data-testid*=close i]')].find((e) => /close|cerrar|dismiss|cancel|^[×✕✖xX]$/i.test(e.getAttribute('aria-label') || e.getAttribute('data-testid') || e.innerText || String(e.className)));
           if (c) { blocker = `[${idOf(c)}] ${labelOf(c) || 'close button'}`; break; }
         }
-        blocker = blocker || 'no close button found: try Escape';
+        // A bare X with no name: the smallest thing to click in the popup's top corner.
+        if (!blocker) {
+          const x = [...back.querySelectorAll('[data-rold-click],svg,i,span,img')].find((e) => { const q = e.getBoundingClientRect(); return q.width >= 8 && q.width <= 48 && q.height >= 8 && q.height <= 48 && !(e.innerText || '').trim() && q.left > innerWidth / 2 && q.top < innerHeight / 2 && (e.hasAttribute('data-rold-click') || getComputedStyle(e).cursor === 'pointer'); });
+          if (x) blocker = `[${idOf(x)}] an icon in its corner, probably close`;
+        }
+        blocker = blocker || 'no close button found: try Escape, or look for it in a screenshot';
         // A menu or panel opened on purpose (its button is expanded) covers the page the same way.
         blockerOpened = [...document.querySelectorAll('[aria-expanded="true"]')].some((e) => e.getClientRects().length && e.getAttribute('role') !== 'combobox');
       }
     }
+  }
+  // Anything floating over the page that a person would deal with first: what it is, what it says and
+  // its buttons. Points across the window are looked at from above, so only what is really on top counts.
+  const layers = [];
+  if (!o.selector && window === window.top) {
+    const text = (e) => clean(e.innerText || e.textContent, 600);
+    const KINDS = [
+      [/cookie|consent|gdpr|privacidad|privacy (choices|preferences|settings)|tus datos personales|your (personal )?data/i, 'a cookie or privacy notice'],
+      [/captcha|not a robot|no soy un robot|verify you are human|verific\w+ que (eres|sos) humano/i, 'a check that the visitor is human (only the user can do it)'],
+      [/\b(over|at least|under) (18|21)\b|\bage verification\b|mayor(es)? de (18|edad)|verific\w+ (tu|su) edad|how old are you|date of birth/i, 'an age check (it asks something about the user)'],
+      [/session (is about to|will) expire|still there\?|sesi[oó]n (est[aá] por|va a) (expirar|vencer)|segu[ií]s ah[ií]/i, 'a warning that the session is ending'],
+      [/ad ?block|bloqueador de (anuncios|publicidad)/i, 'a complaint about ad blocking'],
+      [/newsletter|subscri|suscri|sign up (for|and)|\d+ ?% (off|de descuento)|discount|descuento|exclusive offer|oferta exclusiva|your email|tu (e-?mail|correo)/i, 'a subscription or offer popup'],
+      [/(get|download|open|use|install|descarg\w+|abr\w+|instal\w+|us\w+) (in |en )?(the|our|la|nuestra) app|app store|google play/i, 'an invitation to use the app'],
+      [/notifi(cations?|caciones)/i, 'a request to send notifications'],
+      [/(log|sign) ?in|create (an )?account|iniciar? sesi[oó]n|inici[aá] sesi[oó]n|registr(ate|arse|o)|crea(r)? (una |tu )?cuenta/i, 'a sign-in prompt'],
+      [/survey|feedback|encuesta|how (likely|satisfied)|rate (your|us)|calific/i, 'a survey'],
+      [/location|ubicaci[oó]n|country|pa[ií]s|language|idioma|ship(ping)? to|region/i, 'a question about place or language'],
+      [/chat|need help|how can (we|i) help|necesit[aá]s ayuda|asistente/i, 'a chat window'],
+      [/advertis|publicidad|anuncio|sponsored/i, 'an ad'],
+      [/tour|welcome|what's new|next step|bienvenid|novedades/i, 'a welcome message or tour'],
+    ];
+    const up = (n) => n.parentElement || n.getRootNode().host || null;
+    const top = (x, y) => { let t = document.elementFromPoint(x, y); while (sr(t)) { const n = sr(t).elementFromPoint(x, y); if (!n || n === t) break; t = n; } return t; };
+    const found = new Map();
+    const N = 9;
+    for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+      const hit = top(innerWidth * (i + 0.5) / N, innerHeight * (j + 0.5) / N);
+      let layer = null;
+      for (let n = hit; n && n !== document.body && n !== document.documentElement; n = up(n)) {
+        const c = getComputedStyle(n);
+        if (c.position === 'fixed' || n.matches('dialog[open],[aria-modal=true]') || (c.position === 'absolute' && +c.zIndex >= 100) || (c.position === 'sticky' && /cookie|consent/i.test(n.id + n.className))) layer = n;
+      }
+      if (layer) found.set(layer, (found.get(layer) || 0) + 1);
+    }
+    // The backdrop and the box are often two layers side by side: the empty one only says it blocks.
+    let backdrop = false;
+    const boxes = [];
+    for (const [el, n] of found) {
+      const share = n / (N * N);
+      const kids = el.querySelector('iframe') || (el.tagName === 'IFRAME' ? el : null);
+      const t = text(el);
+      if (!t && !kids && !el.querySelector('button,a,svg,img,[role=button]') && !sr(el)) { if (share > 0.4) backdrop = true; continue; }
+      boxes.push({ el, share, frame: kids, t });
+    }
+    for (const { el, share, frame, t } of boxes) {
+      if (layers.length >= 3) break;
+      const box = el.getBoundingClientRect();
+      // The site's own bars, menus and app shells also stay fixed: those aren't in the way.
+      const own = el.matches('header,nav,aside,main,[role=banner],[role=navigation],[role=main],[role=toolbar],[role=menu],[role=listbox],[role=tooltip]') || !!el.querySelector('main,[role=main]');
+      const src = frame ? `${frame.title} ${frame.name} ${frame.id} ${frame.src}` : '';
+      const said = `${el.id} ${typeof el.className === 'string' ? el.className : ''} ${el.getAttribute('aria-label') || ''} ${t} ${src}`;
+      const kind = KINDS.find(([re]) => re.test(said));
+      const wide = frame && t.length < 40;
+      const consent = kind === KINDS[0];
+      if (own && !consent) continue;
+      if (consent && t.length > 550 && el.querySelector('main,article')) continue;
+      const btns = [];
+      const collect = (n) => {
+        for (const e of n.querySelectorAll('*')) {
+          if (sr(e)) collect(sr(e));
+          if (btns.length < 40 && (e.matches('button,[role=button],a[href],input[type=submit],input[type=button],[data-rold-click]') || S.ids.has(e) && getComputedStyle(e).cursor === 'pointer') && shown(e)) { const q = e.getBoundingClientRect(); if (q.width >= 6 && q.height >= 6) btns.push(e); }
+        }
+      };
+      if (sr(el)) collect(sr(el));
+      collect(el);
+      const CLOSE = /^(close|cerrar|fechar|dismiss|skip|omitir|no,? thanks|no,? gracias|not now|ahora no|(maybe )?later|m[aá]s tarde|luego|continue (in|on|to) (the |this )?(web|site|browser|mobile site)|(seguir|continuar) en (la web|el sitio|el navegador)|x)\b|^[×✕✖]$/i;
+      const REFUSE = /reject|decline|refuse|necessary|essential|rechazar|necesarias|esenciales|recusar|without accepting|sin aceptar/i;
+      const nameOf = (e) => {
+        const l = labelOf(e);
+        if (l && !(l.length === 1 && CLOSE.test(l))) return l.slice(0, 40);
+        const h = `${e.id} ${e.getAttribute('class') || ''} ${iconHint(e)}`;
+        const q = e.getBoundingClientRect();
+        if (l || /close|dismiss|cerrar/i.test(h)) return 'close (X)';
+        return q.width <= 60 && q.height <= 60 && q.top - box.top < box.height * 0.35 && (q.right > box.left + box.width * 0.6 || q.left < box.left + 60) ? 'an icon in its corner, probably close' : '';
+      };
+      const named = btns.map((e) => ({ e, name: nameOf(e) })).filter((b) => b.name);
+      const score = (b) => (REFUSE.test(b.name) ? 0 : /close/.test(b.name) || CLOSE.test(b.name) ? 1 : b.e.tagName === 'A' ? 3 : 2);
+      const out = named.some((b) => score(b) < 2);
+      const covers = share > 0.6 || (backdrop && share > 0.02) || (!!document.elementFromPoint(0, 0) && (el.getAttribute('aria-modal') === 'true' || (el.tagName === 'DIALOG' && el.matches(':modal'))));
+      // A side panel, a player or a floating button that says nothing of the above is part of the page.
+      const dim = covers && (backdrop || /^(rgba|hsla|color)\(.*[,/] ?0?\.\d+\)$/.test(getComputedStyle(el).backgroundColor) || el.matches('dialog'));
+      if (!kind && !dim && !(covers && (out || wide)) && !(out && share > 0.08)) continue;
+      if (!covers && !out && !consent && !wide && !(share > 0.08 && named.length)) continue;
+      if (share < 0.03 && !consent) continue;
+      const fresh = !(S.layers ||= new WeakSet()).has(el);
+      S.layers.add(el);
+      const seen = new Set();
+      layers.push({
+        kind: kind ? kind[1] : 'a popup', covers, fresh, frame: !!wide, out, text: t.slice(0, 140),
+        buttons: named.sort((a, b) => score(a) - score(b)).filter((b) => !seen.has(b.name) && seen.add(b.name)).slice(0, 6).map((b) => ({ id: idOf(b.e), name: b.name })),
+      });
+    }
+    // Said once: the full-window popup found above is one of these.
+    if (blocker && layers.some((l) => l.covers && l.buttons.length) && /^no close button/.test(blocker)) blocker = '';
+    if (blockerOpened) layers.length = 0;
   }
   // What a click just opened comes first, ahead of the page behind it.
   let dlgN = 0;
@@ -397,6 +506,9 @@ export function snapshotPage(opts) {
   const allKeys = items.map(keyOf);
   const here = location.origin + location.pathname;
   let changes = null;
+  // The words on the page too: a click often only changes a line of text ("Saved", a total), which is
+  // no control and would otherwise read as "nothing happened".
+  const lines = o.selector ? [] : (document.body?.innerText || '').slice(0, 60000).split('\n').map((l) => clean(l, 160)).filter(Boolean);
   if (o.diff && S.prev && S.prev.page === here) {
     const old = new Set(S.prev.keys);
     const now = new Set(allKeys);
@@ -405,11 +517,13 @@ export function snapshotPage(opts) {
     for (const k of old) if (!now.has(k)) removed++;
     // A dialog counts as just opened only if its lines are new: a sign-in flyout that was already there is not news.
     const dlgNew = dlgN > 0 && list.slice(0, dlgN).some((i, j) => !old.has(keys[j]));
-    changes = { added: added.map(({ d, id, t }) => ({ d: 0, id, t })), removed, dlgNew };
+    const said = new Set(S.prev.lines || lines);
+    const words = lines.filter((l) => !said.has(l));
+    changes = { words: words.slice(0, 4), added: added.map(({ d, id, t }) => ({ d: 0, id, t })), removed, dlgNew };
   }
   // A look at one part of the page (a selector) must not become the baseline the next action is compared with
   // (the caller takes a whole-page baseline separately).
-  if (!o.selector) S.prev = { page: here, keys: allKeys };
+  if (!o.selector) S.prev = { page: here, keys: allKeys, lines };
   return {
     title: document.title,
     url: location.href,
@@ -418,6 +532,7 @@ export function snapshotPage(opts) {
     dialog,
     blocker,
     blockerOpened,
+    layers,
     dlgN,
     missed,
     omitted,
@@ -458,8 +573,9 @@ export function settleDom(quiet, max) {
 // id == null describes the focused element.
 export function describeEl(id) {
   const find = (i) => { const r = window.__rold?.els.get(String(i)); const e = r && r.deref(); return e && e.isConnected ? e : document.querySelector(`[data-rold-id="${i}"]`); };
+  const sr = (e) => { if (!e || e.shadowRoot) return e ? e.shadowRoot : null; try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(e) || e.openOrClosedShadowRoot?.() || null; } catch { return null; } };
   let el;
-  if (id == null) { el = document.activeElement; while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement; }
+  if (id == null) { el = document.activeElement; while (sr(el)?.activeElement) el = sr(el).activeElement; }
   else el = find(id);
   if (!el || el === document.body) return null;
   let lab = '';
@@ -509,8 +625,17 @@ export function describeEl(id) {
     }
     filled = parts.join(' · ').slice(0, 400);
   }
+  // Is it in something that floats over the page, or in a cookie notice? (See dismisses in tools.js.)
+  let floats = window !== window.top, consent = false;
+  for (let n = el, i = 0; n && n !== document.documentElement && i < 14; n = n.parentElement || n.getRootNode().host, i++) {
+    if (n.matches('dialog,[role=dialog],[role=alertdialog],[aria-modal=true]') || getComputedStyle(n).position === 'fixed') floats = true;
+    const t = consent ? '' : n.textContent;
+    if (t && t.length < 6000 && /\bcookies?\b/i.test(t)) consent = true;
+  }
   return {
     filled,
+    floats,
+    consent,
     tag: el.tagName.toLowerCase(),
     type: el.type || '',
     label: String(raw).trim().replace(/\s+/g, ' ').slice(0, 80),
@@ -525,6 +650,7 @@ export function describeEl(id) {
 // appears after an earlier step (a suggestion in a list, a day in an opened calendar). Returns its id
 // like the snapshot does, so the usual click path takes over.
 export function findByLabel(label) {
+  const sr = (e) => { if (!e || e.shadowRoot) return e ? e.shadowRoot : null; try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(e) || e.openOrClosedShadowRoot?.() || null; } catch { return null; } };
   const S = (window.__rold ||= { ids: new WeakMap(), els: new Map(), next: 1, prev: null });
   const norm = (t) => String(t || '').replace(/[-]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
   const want = norm(label);
@@ -533,7 +659,7 @@ export function findByLabel(label) {
   const visit = (root) => {
     for (const el of root.querySelectorAll('*')) {
       all.push(el);
-      if (el.shadowRoot) visit(el.shadowRoot);
+      if (sr(el)) visit(sr(el));
     }
   };
   visit(document);
@@ -609,13 +735,14 @@ export function findNextMonth() {
 // snapshot does and says what kind of control it is, so one tool can fill a whole form without the
 // model listing the page first. Works in the page, so it is self-contained.
 export function findField(label, hint, formLabels = []) {
+  const sr = (e) => { if (!e || e.shadowRoot) return e ? e.shadowRoot : null; try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(e) || e.openOrClosedShadowRoot?.() || null; } catch { return null; } };
   const S = (window.__rold ||= { ids: new WeakMap(), els: new Map(), next: 1, prev: null });
   const strip = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
   const want = strip(label);
   if (!want) return { ok: false, error: 'no field name given' };
   const shown = (n) => { const r = n.getBoundingClientRect(); return r.width >= 1 && r.height >= 1 && (!n.checkVisibility || n.checkVisibility({ visibilityProperty: true })); };
   const all = [];
-  const visit = (root) => { for (const el of root.querySelectorAll('*')) { all.push(el); if (el.shadowRoot) visit(el.shadowRoot); } };
+  const visit = (root) => { for (const el of root.querySelectorAll('*')) { all.push(el); if (sr(el)) visit(sr(el)); } };
   visit(document);
   const FIELDY = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=image]):not([type=reset]),textarea,select,[contenteditable=""],[contenteditable=true],[role=combobox],[role=textbox],[role=searchbox],[role=spinbutton],[role=radio],[role=checkbox],[role=switch],[role=button],[role=tab],[aria-haspopup],[aria-expanded],button,summary';
   // Anything a person could fill or press: a form control, or a short clickable box (a custom dropdown or date field).
@@ -786,6 +913,7 @@ export function panelInputs(mark) {
 
 // What a control shows right now: the value of an input or the text of a button-like field.
 export function readField(id, dateContainer = false) {
+  const sr = (e) => { if (!e || e.shadowRoot) return e ? e.shadowRoot : null; try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(e) || e.openOrClosedShadowRoot?.() || null; } catch { return null; } };
   const ref = window.__rold?.els.get(String(id));
   let el = ref && ref.deref();
   if (!el || !el.isConnected) el = document.querySelector(`[data-rold-id="${id}"]`);
@@ -832,7 +960,7 @@ export async function pickOption(id, text, waitMs, place = false) {
     const found = [];
     const visit = (root) => {
       for (const el of root.querySelectorAll('li,[role=option],[role=menuitem],[role=treeitem],[role=gridcell],a,button,div,span,td,p,label,option')) {
-        if (el.shadowRoot) visit(el.shadowRoot);
+        if (sr(el)) visit(sr(el));
         if (el === anchor || el.contains(anchor) || anchor.contains(el) && el.tagName !== 'OPTION' && !el.closest(POP_ROLE)) continue;
         const r = el.getBoundingClientRect();
         if (r.width < 1 || r.height < 1 || (el.checkVisibility && !el.checkVisibility({ visibilityProperty: true }))) continue;
@@ -974,6 +1102,7 @@ export async function setCount(word, n, anchorId) {
 }
 
 export function clickEl(id) {
+  const sr = (e) => { if (!e || e.shadowRoot) return e ? e.shadowRoot : null; try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(e) || e.openOrClosedShadowRoot?.() || null; } catch { return null; } };
   const ref = window.__rold?.els.get(String(id));
   let el = ref && ref.deref();
   if (!el || !el.isConnected) el = document.querySelector(`[data-rold-id="${id}"]`);
@@ -986,7 +1115,7 @@ export function clickEl(id) {
   // Is something else on top of it (a cookie banner, an overlay, a dialog)?
   let covered = '';
   let top = document.elementFromPoint(x, y);
-  while (top && top.shadowRoot) { const inner = top.shadowRoot.elementFromPoint(x, y); if (!inner || inner === top) break; top = inner; }
+  while (sr(top)) { const inner = sr(top).elementFromPoint(x, y); if (!inner || inner === top) break; top = inner; }
   if (top && top !== el && !el.contains(top) && !top.contains(el) && !(el.labels && [...el.labels].some((l) => l.contains(top)))) {
     covered = `${top.tagName.toLowerCase()} "${String(top.getAttribute('aria-label') || top.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 60)}"`;
   }
@@ -1009,6 +1138,125 @@ export function clickEl(id) {
   const trigger = el.getAttribute('role') === 'combobox' ? [...el.children].find((c) => !c.matches('[role=listbox],[role=option]') && !c.querySelector('[role=listbox]') && c.getBoundingClientRect().height > 0) : null;
   (trigger || el).click();
   return { ok: true, covered };
+}
+
+// Where a real click on an element has to land, in this frame's own coordinates: a spot of it that
+// nothing covers and that isn't another control inside it. No spot: { ok: true } alone, and the
+// click is made from script as before.
+export function aimEl(id) {
+  const sr = (e) => { if (!e || e.shadowRoot) return e ? e.shadowRoot : null; try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(e) || e.openOrClosedShadowRoot?.() || null; } catch { return null; } };
+  const ref = window.__rold?.els.get(String(id));
+  let el = ref && ref.deref();
+  if (!el || !el.isConnected) el = document.querySelector(`[data-rold-id="${id}"]`);
+  if (!el) return { ok: false, error: 'Element not found (the page changed). Call get_page_elements again.' };
+  if (el.matches(':disabled')) return { ok: false, error: 'That element is disabled right now. Something may need doing first (fill required fields, close a dialog, pick an option).' };
+  if (el.matches('input[type=file]')) return { ok: false, error: "That opens the browser's file picker, which only the user can use. Ask them to choose the file." };
+  if (el.matches('select')) return { ok: true };
+  const a = el.closest('a[href]');
+  if (a && ((a.target && !/^_(self|parent|top)$/i.test(a.target)) || /^javascript:/i.test(a.getAttribute('href')))) return { ok: true };
+  const box = el.getBoundingClientRect();
+  if (box.top < 0 || box.left < 0 || box.bottom > innerHeight || box.right > innerWidth || window !== window.top) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  const own = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=switch],[role=tab],[role=menuitem],[role=option]';
+  const up = (n) => n.parentElement || n.getRootNode().host || null;
+  const hits = (x, y) => {
+    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return false;
+    let t = document.elementFromPoint(x, y);
+    while (sr(t)) { const n = sr(t).elementFromPoint(x, y); if (!n || n === t) break; t = n; }
+    if (t && el.labels && [...el.labels].some((l) => l.contains(t))) return true;
+    for (let n = t; n; n = up(n)) { if (n === el) return true; if (n.matches(own)) return false; }
+    return false;
+  };
+  const r = el.getBoundingClientRect();
+  const lines = [...el.getClientRects()].filter((q) => q.width > 2 && q.height > 2).slice(0, 3).map((q) => [q.left + q.width / 2, q.top + q.height / 2]);
+  const spots = [[0.5, 0.5], [0.5, 0.25], [0.5, 0.75], [0.25, 0.5], [0.75, 0.5], [0.1, 0.5], [0.9, 0.5]].map(([a, b]) => [r.left + r.width * a, r.top + r.height * b]);
+  const p = [...spots.slice(0, 1), ...lines, ...spots.slice(1)].find(([x, y]) => hits(x, y));
+  return p ? { ok: true, x: p[0], y: p[1] } : { ok: true };
+}
+
+// Which frame this is: its place in each parent's list of frames, from the top one ("" is the page).
+export function framePath() {
+  const p = [];
+  for (let w = window; w !== w.parent; w = w.parent) {
+    let at = -1;
+    for (let i = 0; i < w.parent.length && at < 0; i++) if (w.parent[i] === w) at = i;
+    p.unshift(at);
+  }
+  return { path: p.join('.'), url: location.href };
+}
+
+// Where a child frame's content starts in this frame, and how much it is scaled.
+export function frameBox(index, url) {
+  const f = [...document.querySelectorAll('iframe,frame')].find((e) => (index >= 0 ? e.contentWindow === window[index] : e.src === url));
+  if (!f) return null;
+  const r = f.getBoundingClientRect(), c = getComputedStyle(f);
+  const kx = f.offsetWidth ? r.width / f.offsetWidth : 1, ky = f.offsetHeight ? r.height / f.offsetHeight : 1;
+  return { x: r.left + (f.clientLeft + parseFloat(c.paddingLeft)) * kx, y: r.top + (f.clientTop + parseFloat(c.paddingTop)) * ky, kx, ky };
+}
+
+// What is under a point of this frame (for Guard approvals), through web components. On a child
+// frame: which one, and the point in its own coordinates.
+export function pointInfo(x, y) {
+  const sr = (e) => { if (!e || e.shadowRoot) return e ? e.shadowRoot : null; try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(e) || e.openOrClosedShadowRoot?.() || null; } catch { return null; } };
+  let el = document.elementFromPoint(x, y);
+  while (sr(el)) { const n = sr(el).elementFromPoint(x, y); if (!n || n === el) break; el = n; }
+  if (!el) return null;
+  if (/^I?FRAME$/.test(el.tagName)) {
+    const r = el.getBoundingClientRect(), c = getComputedStyle(el);
+    const kx = el.offsetWidth ? r.width / el.offsetWidth : 1, ky = el.offsetHeight ? r.height / el.offsetHeight : 1;
+    let index = -1;
+    for (let i = 0; i < window.length && index < 0; i++) if (window[i] === el.contentWindow) index = i;
+    return { frame: index, url: el.src, x: (x - r.left) / kx - el.clientLeft - parseFloat(c.paddingLeft), y: (y - r.top) / ky - el.clientTop - parseFloat(c.paddingTop) };
+  }
+  const CONTROL = 'a,button,input,select,textarea,summary,label,[role="button"],[role="link"],[role="menuitem"],[role="tab"],[role="checkbox"],[role="switch"],[role="option"],[contenteditable=""],[contenteditable="true"]';
+  let hit = null;
+  for (let n = el; n && !hit; n = n.getRootNode().host) hit = n.closest(CONTROL);
+  hit ||= el;
+  const type = (hit.getAttribute('type') || '').toLowerCase();
+  const ac = (hit.getAttribute('autocomplete') || '').toLowerCase();
+  const label = (hit.getAttribute('aria-label') || hit.getAttribute('title') || hit.innerText || hit.value || hit.getAttribute('placeholder') || hit.getAttribute('alt') || '')
+    .replace(/\s+/g, ' ').trim().slice(0, 80);
+  const isForm = hit.form || hit.closest('form');
+  // Is it in something that floats over the page, or in a cookie notice? (See dismisses in tools.js.)
+  let floats = window !== window.top, consent = false;
+  for (let n = hit, i = 0; n && n !== document.documentElement && i < 14; n = n.parentElement || n.getRootNode().host, i++) {
+    if (n.matches('dialog,[role=dialog],[role=alertdialog],[aria-modal=true]') || getComputedStyle(n).position === 'fixed') floats = true;
+    const t = consent ? '' : n.textContent;
+    if (t && t.length < 6000 && /\bcookies?\b/i.test(t)) consent = true;
+  }
+  return {
+    tag: hit.tagName.toLowerCase(),
+    label,
+    floats,
+    consent,
+    submit: type === 'submit' || (hit.tagName === 'BUTTON' && !type && !!isForm),
+    search: type === 'search' || hit.getAttribute('role') === 'searchbox' || /search|buscar/i.test(hit.getAttribute('name') || '') || !!hit.closest('[role="search"], form[action*="search"]'),
+    secret: type === 'password' || /cc-|one-time-code|current-password|new-password/.test(ac),
+    file: hit.tagName === 'INPUT' && type === 'file',
+    ...(hit.tagName === 'SELECT' ? { options: [...hit.options].map((o) => o.text.trim()).filter(Boolean).slice(0, 40) } : {}),
+  };
+}
+
+// The field that has the focus in this frame, or the child frame that has it.
+export function focusInfo() {
+  const sr = (e) => { if (!e || e.shadowRoot) return e ? e.shadowRoot : null; try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(e) || e.openOrClosedShadowRoot?.() || null; } catch { return null; } };
+  let el = document.activeElement;
+  while (sr(el)?.activeElement) el = sr(el).activeElement;
+  if (!el || el === document.body) return document.designMode === 'on' || document.body?.isContentEditable ? { tag: 'body', label: '', multiline: true, editable: true } : null;
+  if (/^I?FRAME$/.test(el.tagName)) {
+    let index = -1;
+    for (let i = 0; i < window.length && index < 0; i++) if (window[i] === el.contentWindow) index = i;
+    return { frame: index, url: el.src };
+  }
+  const type = (el.getAttribute('type') || '').toLowerCase();
+  const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+  return {
+    tag: el.tagName.toLowerCase(),
+    label: (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || '').slice(0, 80),
+    multiline: el.tagName === 'TEXTAREA' || el.isContentEditable,
+    editable: /^(INPUT|TEXTAREA)$/.test(el.tagName) || el.isContentEditable,
+    search: type === 'search' || el.getAttribute('role') === 'searchbox' || /search|buscar|^q$/i.test(el.getAttribute('name') || ''),
+    secret: type === 'password' || /cc-|one-time-code|current-password|new-password/.test(ac),
+  };
 }
 
 // Runs in the page's own world (MAIN). For a few seconds after one of Rold's actions, alert, confirm
@@ -1039,6 +1287,8 @@ export function armDialogs(plan) {
       return v;
     };
     window.open = function (u) {
+      // A real click would open the window over what the user is looking at: Rold opens it with its own tabs.
+      if (on() && st.plan?.hold && u) { try { st.seen.push({ type: 'open', url: new URL(u, location.href).href }); return null; } catch {} }
       const w = orig.open.apply(window, arguments);
       if (!w && on() && u) { try { st.seen.push({ type: 'open', url: new URL(u, location.href).href }); } catch {} }
       return w;
@@ -1308,10 +1558,11 @@ export async function pickDateEl(id, y, m, d) {
 }
 
 export function pressKeyEl(id, key) {
+  const sr = (e) => { if (!e || e.shadowRoot) return e ? e.shadowRoot : null; try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(e) || e.openOrClosedShadowRoot?.() || null; } catch { return null; } };
   let el;
   if (id == null) {
     el = document.activeElement || document.body;
-    while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+    while (sr(el)?.activeElement) el = sr(el).activeElement;
   } else {
     const ref = window.__rold?.els.get(String(id));
     el = ref && ref.deref();
@@ -1388,7 +1639,8 @@ export async function runInPage(src) {
 
 // Draws numbered boxes over the controls listed by the last snapshotPage (same ids), for a
 // labeled screenshot; drawMarks(false) removes them. Skips hidden, offscreen and covered elements.
-export function drawMarks(on) {
+export function drawMarks(on, prefix = '') {
+  const sr = (e) => { if (!e || e.shadowRoot) return e ? e.shadowRoot : null; try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(e) || e.openOrClosedShadowRoot?.() || null; } catch { return null; } };
   const old = document.getElementById('__rold_marks');
   if (old) old.remove();
   const S = window.__rold;
@@ -1407,13 +1659,13 @@ export function drawMarks(on) {
     if (el.checkVisibility && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
     const cx = Math.min(W - 1, Math.max(0, r.left + r.width / 2)), cy = Math.min(H - 1, Math.max(0, r.top + r.height / 2));
     let top = document.elementFromPoint(cx, cy);
-    while (top && top.shadowRoot) { const inner = top.shadowRoot.elementFromPoint(cx, cy); if (!inner || inner === top) break; top = inner; }
+    while (sr(top)) { const inner = sr(top).elementFromPoint(cx, cy); if (!inner || inner === top) break; top = inner; }
     if (top && top !== el && !el.contains(top) && !top.contains(el) && !(el.labels && [...el.labels].some((l) => l.contains(top)))) continue;
     const c = colors[shown.length % colors.length];
     const b = document.createElement('div');
     b.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;outline:2px solid ${c};outline-offset:-1px;box-sizing:border-box;`;
     const t = document.createElement('span');
-    t.textContent = id;
+    t.textContent = prefix + id;
     t.style.cssText = `position:absolute;left:-1px;${r.top > 15 ? 'top:-15px' : 'top:0'};background:${c};color:#fff;font:bold 11px/14px Arial,sans-serif;padding:0 3px;border-radius:2px;white-space:nowrap;`;
     b.append(t);
     layer.append(b);

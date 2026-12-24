@@ -35,7 +35,7 @@ Built-in guides for Gmail, Outlook, Google Calendar, Docs, Drive, Maps, GitHub, 
 Emails, posts and events come back as cards you can copy or open in Gmail, Outlook, X or Google Calendar. It draws charts and diagrams in the answer, reads the files you attach, and saves what it makes as a file.
 
 ### 🖱️ Sees and uses any page
-With **Computer use** on (Settings → Agent, Chromium only), it takes screenshots and uses a real mouse and keyboard, so canvas apps, maps and drag and drop work too. Models that see images also read charts, dashboards and scanned PDFs, and it reads long tables, frames and PDFs inside pages.
+With **Computer use** on (Settings → Agent, Chromium only), it takes screenshots and uses a real mouse and keyboard, so canvas apps, maps and drag and drop work too. It looks closer when something is too small to read, and it closes what gets in the way (cookie notices, turning them down when it can, offers, app invitations). Age checks, sign-ins and "I'm not a robot" are left to you. Models that see images also read charts, dashboards and scanned PDFs, and it reads long tables, frames and PDFs inside pages.
 
 ### 🧑‍🏫 Shows you how
 Ask *"how do I…?"* and it points at each button or field on your page, one step at a time, instead of doing it for you.
@@ -51,14 +51,14 @@ Ask *"how do I…?"* and it points at each button or field on your page, one ste
 Password and card fields are always off-limits.
 
 <p align="center">
-  <img src=".github/assets/settings.png" alt="Settings: the three CLIs connected, the model for Claude Code, and the agent options: permissions, messages sent while it works, sound and Computer use." width="100%">
+  <img src=".github/assets/settings.png" alt="Settings: the three CLIs connected, the model for Claude Code, and the agent options: the chime, computer use, bookmarks, closed tabs, permissions and messages sent while Rold is working." width="100%">
 </p>
 
 ### 💬 Talk to it while it works
 Type while it works to correct it, or queue messages for when it finishes. **⏸ Pause** lets you take over the browser. Tasks keep running in the background and notify you when they need your approval. A short sound tells you when an answer is ready (Settings → Agent).
 
-### 🧠 Instructions and facts
-Tell it how to answer in **Settings → Instructions and Facts**, and it follows that in every chat. It remembers facts about you and notes about the sites you use, and you can edit or delete each one.
+### 🧠 Facts and instructions
+Tell it how to answer in **Settings → Facts and Instructions**, and it follows that in every chat. It remembers facts about you and notes about the sites you use, and you can edit or delete each one.
 
 ### 💬 Earlier chats
 Ask about something from another chat ("which laptop did you recommend?") and Rold finds it, whichever CLI or model answered it. You can turn it off in **Settings → Privacy**. **Settings → Data** exports all your chats to a file and imports them in another browser.
@@ -155,7 +155,7 @@ A provider can limit, block or suspend accounts that use their plans this way. R
 | `get_page_elements`, `click_element`, `type_text`, `fill_form`, `press_key`, `wait` | Use pages: buttons, links, forms, menus. After an action it shows only what changed |
 | `batch_actions` | Several clicks, typing and keys on a page in one step |
 | `run_js` | Run a short script on a page to read or change it when clicking is too slow (asks first in Ask before acting) |
-| `screenshot` | See a tab (charts, dashboards, scans), optionally with every control boxed and numbered; or show it to you as proof. Background tabs need Computer use |
+| `screenshot` | See a tab (charts, dashboards, scans), optionally with every control boxed and numbered, or a close-up of one part; or show it to you as proof. Background tabs need Computer use |
 | `click_at`, `type_keys`, `scroll_at`, `drag`, `computer_batch` | Real mouse and keyboard at screen coordinates or onto elements, one step or several at once (Computer use) |
 | `request_approval`, `ask_user` | Ask you before doing something important, or ask a quick question |
 | `update_todos` | Keep a checklist for longer tasks |

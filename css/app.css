@@ -471,7 +471,10 @@ select option { background: var(--raised); color: var(--text); }
 .field.row { flex-direction: row; align-items: center; justify-content: space-between; gap: 16px; margin: 0; padding: 9px 0; }
 .field.row > span { flex: 1; min-width: 0; color: var(--text); font-size: 14px; }
 .field.row select { width: auto; min-width: 160px; text-align: left; }
-.field.row > .row-input { flex: none; width: 200px; }
+/* The Exa key: a button, or a box like the ones for facts while it's being added. */
+.field.row > input.row-input:not([type='checkbox']) { flex: none; width: 240px; margin: -3px 0; padding: 7px 12px; border: 0; border-radius: 10px; background: var(--bubble); box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.12); }
+.field.row > input.row-input:not([type='checkbox']):focus { box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.12), 0 0 0 1px var(--accent); }
+.field.row[data-exarow] > .btn { margin-right: -10px; }
 .key-row { display: flex; gap: 8px; align-items: center; }
 .key-row input, .key-row select { flex: 1; min-width: 0; }
 .model-pick { position: relative; flex: 1; min-width: 0; }
@@ -539,7 +542,7 @@ select option { background: var(--raised); color: var(--text); }
 .mem-site { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text-3); }
 .mem-text { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); padding: 9px 0; font-size: 14px; outline: 0; overflow-wrap: anywhere; }
 textarea.mem-text { display: block; resize: none; overflow: hidden; font-family: inherit; line-height: 1.45; }
-.instr-wrap { display: block; padding: 11px 0 14px; border-bottom: 1px solid var(--line); }
+.instr-wrap { display: block; padding: 11px 0 14px; border-top: 1px solid var(--line); }
 .instr-wrap > span { display: block; color: var(--text); font-size: 14px; }
 .instr { display: block; margin-top: 8px; width: 100%; resize: none; overflow: hidden; border: 0; outline: 0; border-radius: 10px; padding: 10px 12px;
   background: var(--bubble); box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.12); color: var(--text); font: inherit; font-size: 14px; line-height: 1.5; }
