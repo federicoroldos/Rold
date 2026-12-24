@@ -1,7 +1,8 @@
 // Agent tools: web search, page reading, tab control, memory, history and routines.
 // Every tool returns { content: string, sources?: [{title,url}], detail?: string }.
 
-import { getMemories, saveMemories, saveRoutine, getRoutines, deleteRoutine, getReads, addRead } from './storage.js';
+import { getMemories, saveMemories, saveRoutine, getRoutines, deleteRoutine, getReads, addRead, getChats } from './storage.js';
+import { searchText, chatText, plain, has, queryWords as subjectWords } from './chats.js';
 import { normalizeSchedule, nextRunTime, describeSchedule } from './routines.js';
 import { snapshotPage, describeEl, clickEl, findByLabel, findField, readField, findNextMonth, pickOption, setCount, dateLabelFor, panelInputs, typeEl, pickDateEl, pressKeyEl, scrollEl, runInPage, drawMarks, armDialogs, takeDialogs, pointToEl, clearPoint, collectList, settleDom } from './page.js';
 import { SKILLS, getSkill, skillText } from './skills.js';
@@ -2532,7 +2533,7 @@ const EXA_OUT = 'Exa free searches used up for now';
 function exaSlot() {
   const turn = exaTurn.then(async () => {
     for (;;) {
-      exaStarts = exaStarts.filter((t) => Date.now() - t < EXA_WINDOW);
+      exaStarts = exaStarts.filter((t) => Math.abs(Date.now() - t) < EXA_WINDOW); // abs: the clock may have been set back
       if (exaStarts.length < EXA_AT_ONCE) break;
       await sleep(EXA_WINDOW - (Date.now() - exaStarts[0]) + 20);
     }
@@ -3287,11 +3288,17 @@ const MIME = {
 };
 
 // Simple word-overlap ranking for local searches.
-function rank(list, query, textOf) {
-  const words = String(query || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1);
+// What has any of the words, the best match first (ties keep the list's order). Accents and plurals
+// don't matter, and a rare word counts more than one that is everywhere.
+export function rank(list, query, textOf) {
+  const named = subjectWords(query);
+  const words = [...new Set((named.length ? named : plain(query).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1))
+    .map((w) => (w.length > 5 ? w.replace(/([^aeiou])es?$/, '$1') : w)))]; // monitores → monitor
   if (!words.length) return list;
-  return list
-    .map((x) => { const t = textOf(x).toLowerCase(); return { x, s: words.reduce((n, w) => n + (t.includes(w) ? 1 : 0), 0) }; })
+  const docs = list.map((x) => { const t = plain(textOf(x)); return { x, hits: words.map((w) => has(t, w)) }; });
+  const weight = words.map((_, i) => 1 + Math.log(1 + docs.length / (1 + docs.filter((d) => d.hits[i]).length)));
+  return docs
+    .map((d) => ({ x: d.x, s: d.hits.reduce((n, h, i) => n + (h ? weight[i] : 0), 0) }))
     .filter((r) => r.s > 0)
     .sort((a, b) => b.s - a.s)
     .map((r) => r.x);
@@ -4873,19 +4880,25 @@ export const TOOLS = [
     parallel: true,
     kind: 'search',
     needsHistory: true,
-    description: "Search the user's browsing history (titles and URLs) to find pages they visited before.",
-    parameters: obj({ query: str('Words to look for (empty = most recent).'), days: int('How far back, in days (default 30).'), max_results: int('1-50 (default 20).') }),
+    description: "Search the user's browsing history (titles and URLs) to find pages they visited before. The best matches come first; a page needs only some of the words.",
+    parameters: obj({ query: str('Words the title or address may have, brands and synonyms too (empty = most recent).'), days: int('How far back, in days (default 90).'), max_results: int('1-50 (default 20).') }),
     label: (a) => (a.query ? `Searching history for “${a.query}”` : 'Looking at recent history'),
     async run({ query, days, max_results }) {
       if (!chrome.history) return { content: 'Browsing history access is turned off.', isError: true };
-      const items = await chrome.history.search({
-        text: String(query || ''),
-        startTime: Date.now() - Math.max(1, Math.min(365, days || 30)) * 86400000,
-        maxResults: Math.max(1, Math.min(50, max_results || 20)),
+      // The browser's own search wants every word, spelled the same ("chipá" misses "chipa"), so it only
+      // gives the list and the matching is done here.
+      const back = Math.max(1, Math.min(365, days || 90));
+      const items = await chrome.history.search({ text: '', startTime: Date.now() - back * 86400000, maxResults: 100000 });
+      const seen = new Set(); // one page opened with different address parameters is one result
+      const pages = items.filter((i) => isWebUrl(i.url)).sort((a, b) => b.lastVisitTime - a.lastVisitTime).filter((i) => {
+        const key = `${i.title || i.url}|${i.url.replace(/[?#].*$/, '')}`;
+        return !seen.has(key) && seen.add(key);
       });
-      const list = items.filter((i) => isWebUrl(i.url));
+      const address = (u) => { try { return decodeURIComponent(u); } catch { return u; } };
+      const list = rank(pages, query, (i) => `${i.title || ''} ${address(i.url)}`).slice(0, Math.max(1, Math.min(50, max_results || 20)));
       return {
-        content: list.map((i) => `${new Date(i.lastVisitTime).toLocaleString()} | ${i.title || '(no title)'} | ${i.url}`).join('\n') || 'Nothing found.',
+        content: list.map((i) => `${new Date(i.lastVisitTime).toLocaleString()} | ${i.title || '(no title)'} | ${i.url}`).join('\n')
+          || `Nothing found in the last ${back} days. Try other words (a brand, a synonym, the other language the user writes in), or an empty query for the latest pages.`,
         detail: `${list.length} pages`,
       };
     },
@@ -5274,9 +5287,38 @@ export const TOOLS = [
       };
     },
   },
+  {
+    name: 'search_chats',
+    kind: 'chats',
+    needsChats: true,
+    noSub: true,
+    parallel: true,
+    description: "Search the user's earlier chats with Rold, whichever model or provider answered them: titles, what the user wrote and what was answered. Use it when they refer to something from before. Returns the best matches with passages, dates and links.",
+    parameters: obj({ query: str('Words the chat would contain: the subject, brands, places, with synonyms and in each language the user writes in ("notebook laptop 32GB"). Empty = the latest chats.') }),
+    label: (a) => (a.query ? `Searching your chats for “${a.query}”` : 'Looking at your latest chats'),
+    async run({ query }, ctx) {
+      const r = searchText(await getChats(), query, ctx.chatId);
+      return { content: r.content, detail: r.count ? `${r.count} chat${r.count === 1 ? '' : 's'}` : 'No match' };
+    },
+  },
+  {
+    name: 'read_chat',
+    kind: 'chats',
+    needsChats: true,
+    noSub: true,
+    parallel: true,
+    description: 'Read one earlier chat in full, by the chat_id search_chats gives.',
+    parameters: obj({ chat_id: str('The chat_id.'), part: int('For a long chat, which part (default 1).') }, ['chat_id']),
+    label: () => 'Reading an earlier chat',
+    async run({ chat_id, part }) {
+      const chat = (await getChats())[String(chat_id || '').replace(/^#?chat=/, '').trim()];
+      if (!chat) return { content: 'There is no chat with that id. Use search_chats to find it.', isError: true };
+      return { content: chatText(chat, part), detail: chat.title || '' };
+    },
+  },
 ];
 
-export function selectTools({ permission, memory, history, headless, computer, vision = computer, sub = false, extras = {}, reads = true }) {
+export function selectTools({ permission, memory, history, headless, computer, vision = computer, sub = false, extras = {}, reads = true, chats = false }) {
   return TOOLS.filter((t) =>
     !(t.available && !t.available()) &&
     !(t.noSub && sub) &&
@@ -5287,6 +5329,7 @@ export function selectTools({ permission, memory, history, headless, computer, v
     !(t.needsHistory && !history) &&
     !(t.needsExtra && !extras?.[t.needsExtra]) && // optional permissions the user turned on in Settings
     !(t.needsReads && !reads) &&
+    !(t.needsChats && !chats) &&
     !(t.interactive && headless));
 }
 

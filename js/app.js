@@ -1,5 +1,5 @@
 import {
-  PROVIDERS, getSettings, saveSettings, isConfigured, hasCredentials, getChats, saveChat, deleteChat, clearChats,
+  PROVIDERS, getSettings, saveSettings, isConfigured, hasCredentials, getChats, saveChat, saveChats, chatId, deleteChat, clearChats,
   getMemories, saveMemories, getRoutines, saveRoutine, deleteRoutine, clearReads,
 } from './storage.js';
 import { renderMarkdown, esc } from './markdown.js';
@@ -11,6 +11,7 @@ import { BROWSER, CAN_RUN_VISUALS, HAS_FAVICONS, HAS_DEBUGGER } from './compat.j
 import { chime } from './chime.js';
 import { checkForUpdate, installIntoFolder, downloadUpdate, afterUpdate, installMode, UpdateBlocked } from './update.js';
 import { NEWS } from './news.js';
+import { exportFile, readExport, toAdd, factsToAdd } from './chats.js';
 
 const MODE = document.body.dataset.mode; // 'newtab'
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -24,6 +25,7 @@ const ic = (d, extra = '') =>
   `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${d}</svg>`;
 const ICONS = {
   search: ic('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>'),
+  chats: ic('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>'),
   read: ic('<path d="M4 5a2 2 0 0 1 2-2h9l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M14 3v5h5M8 13h8M8 17h5"/>'),
   tab: ic('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 4v5"/>'),
   screen: ic('<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),
@@ -61,6 +63,7 @@ const ICONS = {
   globe: ic('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>'),
   alert: ic('<circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.01"/>'),
   display: ic('<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>'),
+  data: ic('<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>'),
   spinner: ic('<path d="M12 3a9 9 0 1 0 9 9"/>', 'class="spin"'),
   code: ic('<path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/>'),
   todo: ic('<path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1 1 2-2M3.5 12l1 1 2-2M3.5 18l1 1 2-2"/>'),
@@ -409,6 +412,7 @@ function stepSummary(steps) {
   if (helpers) parts.push(helpers === 1 ? 'used helpers' : `used helpers ${helpers} times`);
   if (n('ask')) parts.push(plural('ask', 'asked you once', 'asked you # times'));
   if (n('file')) parts.push(plural('file', 'saved a file', 'saved # files'));
+  if (n('chats')) parts.push('looked in your chats');
   if (n('memory')) parts.push('updated memory');
   if (n('routine')) parts.push('managed routines');
   const text = parts.join(', ') || `${steps.length} step${steps.length > 1 ? 's' : ''}`;
@@ -450,11 +454,12 @@ function renderSteps(m) {
 
 function renderSources(m) {
   if (!m.sources?.length) return '';
-  const shown = orderSources(m.sources, m.text).slice(0, 6);
+  const used = orderSources(m.sources, m.text);
+  const shown = used.slice(0, 6);
   return `<div class="sources"><div class="sources-title">Sources</div>${shown
     .map((s) => `<a class="source" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="${esc(s.url)}">
       <img src="${esc(favicon(s.url))}" alt="" width="16" height="16"><span>${esc(s.title && s.title !== s.url ? s.title : hostOf(s.url))}</span></a>`)
-    .join('')}${m.sources.length > shown.length ? `<span class="source more">${m.sources.length - shown.length} more</span>` : ''}</div>`;
+    .join('')}${used.length > shown.length ? `<span class="source more">${used.length - shown.length} more</span>` : ''}</div>`;
 }
 
 function notice(icon, title, text, buttons = '', cls = '') {
@@ -1300,6 +1305,7 @@ async function send(text, { regenerate = false, target = null, files = null, gui
       mode: MODE,
       sessionId: thisChat.id,
       memories,
+      chats,
       run: thisRun,
     });
     am.text = out || am.text || '_(No answer returned.)_';
@@ -1515,15 +1521,29 @@ function openSettings(tab = settings.provider) {
         <input type="checkbox" class="switch" data-m="history" ${settings.memory.history ? 'checked' : ''}></label>
       <label class="field row"><span>Remember pages it reads</span>
         <input type="checkbox" class="switch" data-m="reads" ${settings.memory.reads !== false ? 'checked' : ''}></label>
+      <label class="field row"><span>Look in earlier chats</span>
+        <input type="checkbox" class="switch" data-m="chats" ${settings.memory.chats !== false ? 'checked' : ''}></label>
       <div class="field excl-sites"><span>Excluded sites</span>
         <div class="excl-box"><div class="mem-list" id="blockList"></div>
         <input id="blockNew" placeholder="Add a site" autocomplete="off" spellcheck="false"></div></div>
       </section>
 
-      <h3>${ICONS.display}Appearance and data</h3>
+      <h3>${ICONS.display}Appearance</h3>
       <section class="set-card">
       <label class="field row"><span>Theme</span>
         <select data-g="theme">${[['system', 'Match system'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<option value="${v}" ${settings.theme === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="field row"><span>Focus cursor on Rold upon opening a new page</span>
+        <input type="checkbox" class="switch" data-g="focusChat" ${settings.focusChat ? 'checked' : ''}></label>
+      </section>
+
+      <h3>${ICONS.data}Data</h3>
+      <section class="set-card">
+      <div class="field row"><span>Chats</span>
+        <button type="button" class="btn small" data-import>Import</button>
+        <button type="button" class="btn small" data-export>Export all</button>
+        <input type="file" id="importFile" accept=".json,application/json" multiple hidden></div>
+      <label class="field row"><span>Include your facts in the export</span>
+        <input type="checkbox" class="switch" id="exportFacts"></label>
       <div class="field row"><span>Chat history</span>
         <button type="button" class="btn danger small" data-clear>Delete all chats</button></div>
       </section>
@@ -1821,6 +1841,7 @@ function openShare() {
       <iframe class="share-preview" id="sharePreview" sandbox="allow-scripts allow-popups" title="Preview of the shared page"></iframe>
     </div>
     <div class="dlg-foot">
+      <button type="button" class="btn" data-share="export" title="A file another Rold can import, to go on with the chat there">Export for Rold</button>
       <button type="button" class="btn primary" data-share="file">${ICONS.file}<span>Download page</span></button>
     </div>
   </div>`;
@@ -1852,21 +1873,62 @@ function closeShare() {
   shareChatRef = null;
 }
 
+function saveAs(name, content, type) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+// ---- Export and import (Settings → Data; one chat from Share) ----
+const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
+async function exportAll() {
+  const list = Object.values(chats).filter((c) => c.messages?.length);
+  const facts = $('#exportFacts').checked ? (await getMemories(settings)).map(({ text, site }) => ({ text, ...(site ? { site } : {}) })) : null;
+  if (!list.length && !facts?.length) return toast('There are no chats to export yet.');
+  saveAs(`Rold chats ${new Date().toLocaleDateString('en-CA')}.json`, exportFile(list, { facts }), 'application/json');
+  toast(`Exported ${count(list.length, 'chat')}${facts?.length ? ` and ${count(facts.length, 'fact')}` : ''}. The file has all that's in them, screenshots too: keep it somewhere private.`);
+}
+async function importFiles(files) {
+  let added = 0, same = 0, learned = 0;
+  const failed = [];
+  for (const file of files) {
+    try {
+      const got = readExport(await file.text());
+      const plan = toAdd({ ...(await getChats()), ...chats }, got.chats);
+      if (plan.add.length) await saveChats(plan.add);
+      for (const c of plan.add) chats[c.id] = c;
+      added += plan.add.length;
+      same += plan.same;
+      if (got.facts.length) await updateMemories((l) => {
+        const fresh = factsToAdd(l, got.facts);
+        learned += fresh.length;
+        return [...l, ...fresh.map((x) => ({ id: 'm' + uid(), kind: 'core', created: Date.now(), updated: Date.now(), ...x }))];
+      });
+    } catch (e) { failed.push(`Couldn't import ${file.name}: ${e.message}`); }
+  }
+  renderChatList();
+  const done = [added && count(added, 'chat'), learned && count(learned, 'fact')].filter(Boolean).join(' and ');
+  toast([done && `Imported ${done}.`, same && `${count(same, 'chat')} already here.`, ...failed].filter(Boolean).join(' ') || 'There was nothing to import.');
+}
+
 async function doShare(how, btn) {
   const c = shareChatRef;
   if (!c) return;
+  if (how === 'export') {
+    saveAs(shareFileName(c).replace(/html$/, 'json'), exportFile([c], { share: shareOpts }), 'application/json');
+    closeShare();
+    return toast('Saved. Any Rold can import it from Settings.');
+  }
   try {
     btn.disabled = true;
     const html = await buildShareHTML(c, shareOpts, shareDeps());
     const name = shareFileName(c);
-    const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    saveAs(name, html, 'text/html');
     closeShare();
     toast('Saved. Send the file to anyone: it opens in any browser.');
   } catch (e) {
@@ -2410,6 +2472,8 @@ function bindSettings() {
     if (e.target.closest('[data-update]')) return updateClick();
     if (e.target.closest('[data-check]')) return checkClick();
     if (e.target.closest('[data-news]')) return openNews();
+    if (e.target.closest('[data-import]')) return $('#importFile').click();
+    if (e.target.closest('[data-export]')) return exportAll();
     if (e.target.closest('[data-clear]')) {
       if (!confirm('Delete all chats? This cannot be undone.')) return;
       runs.forEach((r) => r.controller.abort());
@@ -2424,6 +2488,7 @@ function bindSettings() {
 
   // Memory edits save when the field loses focus.
   m.addEventListener('change', (e) => {
+    if (e.target.id === 'importFile') { importFiles([...e.target.files]); e.target.value = ''; return; }
     const t = e.target.closest('.mem-text');
     if (!t) return;
     const id = t.closest('[data-mid]').dataset.mid;
@@ -2612,6 +2677,13 @@ function bind() {
         return;
       }
       if (e.target.closest('[data-ask-skip]')) return run.ask.done(null);
+    }
+    const other = e.target.closest('a[data-chat]');
+    if (other) {
+      e.preventDefault();
+      if (chats[other.dataset.chat]) openChat(other.dataset.chat);
+      else toast('That chat was deleted.');
+      return;
     }
     const copyDraft = e.target.closest('.copy-draft');
     if (copyDraft) {
@@ -2810,7 +2882,12 @@ function bind() {
     if (changes.settings?.newValue && !runs.size && $('#settingsModal').hidden) {
       getSettings().then((s) => { settings = s; applyTheme(); renderModelPill(); renderNotice(); });
     }
-    if (changes.chats) mergeChats(changes.chats.newValue || {});
+    const saved = Object.entries(changes).filter(([k]) => chatId(k));
+    if (saved.length) {
+      const next = { ...chats };
+      for (const [k, c] of saved) { if (c.newValue) next[chatId(k)] = c.newValue; else delete next[chatId(k)]; }
+      mergeChats(next);
+    }
     if (changes.updateCheck?.newValue?.result && !updateStep) {
       // Another Rold tab checked for updates.
       setUpdate(changes.updateCheck.newValue.result);

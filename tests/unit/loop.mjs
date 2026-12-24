@@ -18,7 +18,7 @@ const deep = () => new Proxy(function () {}, {
   apply: () => deep(),
 });
 globalThis.chrome = deep();
-const { runAgent, OFFER_FIGURE, RESEARCH, NO_OPEN, productPage, wantsPresearch, execTool, searchKey, modelCodes, buildHistory, warmAgent, listModels, CLAUDE_MODELS, namesSite, modelName } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
+const { runAgent, OFFER_FIGURE, RESEARCH, NO_OPEN, productPage, wantsPresearch, execTool, searchKey, modelCodes, buildHistory, warmAgent, listModels, CLAUDE_MODELS, namesSite, modelName, savedSite, blankCheck, runCalls } = await import(pathToFileURL(path.join(tmp, 'agent.js')).href);
 
 let passed = 0;
 // SHARD=1/4 runs every fourth test, so parts can run side by side.
@@ -60,7 +60,7 @@ await test('offer questions include singular and plural plans', async () => {
 // ---- Coding agent CLIs (Claude Code, OpenCode, Codex through Rold's native host): a scripted
 // host replies with the bridge's messages (text, call, permission, turn_end...).
 const CLI_PROVIDER = { claude: ['claudecli', 'claude-sonnet-5-5', 'low'], opencode: ['opencodecli', 'opencode/deepseek-v4.1-flash-free', ''], codex: ['codexcli', 'gpt-6-luna', 'low'] };
-async function cliChat(host, { cli = 'claude', mode = 'default', permission = 'guard', confirm = async () => false, userText = 'quién ganó el mundial 2022', headless = true, warm = false, effort: want, vision, images } = {}) {
+async function cliChat(host, { cli = 'claude', mode = 'default', permission = 'guard', confirm = async () => false, userText = 'quién ganó el mundial 2022', headless = true, warm = false, effort: want, vision, images, memories, chats, memory, history = [] } = {}) {
   const posted = [];
   const asked = [];
   const drafts = [];
@@ -83,12 +83,12 @@ async function cliChat(host, { cli = 'claude', mode = 'default', permission = 'g
     const effort = want ?? usual;
     const ui = { step: () => 1, updateStep() {}, source() {}, text() {}, log() {}, preview: (t) => drafts.push(t), confirm: async (t) => { asked.push(t); return confirm(t); } };
     const settings = {
-      provider: key, permission, memory: { enabled: false, reads: false }, computerUse: false,
+      provider: key, permission, memory: { enabled: false, reads: false, ...memory }, computerUse: false,
       providers: { [key]: { connected: true, model, models: [model], efforts: { [model]: effort ? [effort] : [] }, mode, ...(vision === undefined ? {} : { vision: { [model]: vision } }) } },
       effortByModel: effort ? { [`${key}:${model}`]: effort } : {},
     };
     if (warm) { await warmAgent(settings); await new Promise((r) => setTimeout(r, 5)); }
-    const answer = await runAgent({ settings, history: [], userText, images, ui, headless, mode: 'chat' });
+    const answer = await runAgent({ settings, history, userText, images, ui, headless, memories, chats, mode: 'chat', sessionId: 'now' });
     await new Promise((r) => setTimeout(r, 10));
     return { answer, posted, asked, connects, drafts };
   } finally {
@@ -556,7 +556,8 @@ await test('at the top effort, a question looked up in three rounds is answered 
       if ((m.type !== 'user' && m.type !== 'result') || results >= 4) return; // then it goes on thinking
       if (results < 3) skew += 2000; // the fourth call comes at once: it belongs to the third reply
       emit({ type: 'call', id: `q${results}`, name: 'rold_web_search', args: { query: `documentos viajar chile ${results}` } });
-    }, { cli: 'opencode', effort: 'max', headless: false, userText: 'que documentos piden para viajar a chile' });
+    }, { cli: 'opencode', effort: 'max', headless: false, userText: 'que documentos piden para viajar a chile', memories: [{ id: 'a', text: 'Answers always in one short list' }, { id: 'b', site: 'erp.acme.com', text: 'PND means pending' }] });
+    for (const x of starts) assert.match(x.system, /Answers always in one short list/, 'saved facts reach both sessions');
     assert.match(answer, /Argentina/);
     assert.equal(results, 4);
     assert.deepEqual(starts.map((x) => x.effort), ['max', 'low']);
@@ -680,6 +681,231 @@ await test('comparisons ask for the key figures, in the quick prompt and the ful
     assert.equal(system.includes('use one focused search'), quick, `${userText}: ${quick ? 'quick' : 'full'} prompt`);
     assert.match(system, /figures that usually decide[^\n]*TDP/);
   }
+});
+
+const CPU_FACT = [{ id: 'a', text: 'For CPU comparisons, always use CPU-Monkey (cpu-monkey.com) as the source.' }, { id: 'b', site: 'erp.acme.com', text: 'PND means pending' }];
+await test('saved facts reach every prompt: quick questions, choices from the chat, follow-ups', async () => {
+  const chat = [{ role: 'user', text: 'compare the i9 14900hx and the 13900hk' }, { role: 'assistant', text: 'Both are fast.' }];
+  for (const [userText, history] of [['i9 14900hx vs 13900hk', []], ['which one would you buy?', chat], ['whats your source', chat]]) {
+    const { posted } = await cliChat((m, emit) => { if (m.type === 'user') said(LINKED).forEach(emit); }, { userText, history, headless: false, memories: CPU_FACT });
+    const { system } = posted.find((m) => m.type === 'start');
+    assert.match(system, /always use CPU-Monkey/, userText);
+    assert.match(system, /is an instruction, not background/, userText);
+    assert.doesNotMatch(system, /PND means pending/, 'notes about a site stay with that site');
+  }
+});
+await test('a source named in a saved fact or the instructions is recognized', async () => {
+  const ctx = { memories: CPU_FACT };
+  for (const q of ['site:cpu-monkey.com i9-14900HX vs i9-13900HK', 'cpu-monkey 14900hx 13900hk', 'https://www.cpu-monkey.com/en/compare']) assert.ok(savedSite(q, ctx), q);
+  for (const q of ['14900hx vs 13900hk', 'site:nanoreview.net 14900hx', 'site:erp.acme.com pending']) assert.equal(savedSite(q, ctx), '', q);
+  assert.ok(savedSite('site:rtings.com tv', { settings: { instructions: 'For TVs trust RTINGS.' } }));
+  assert.equal(savedSite('site:cpu-monkey.com x', {}), '');
+});
+await test('a quick question can always search the source the user saved, once, after the usual search', async () => {
+  const fetchWas = globalThis.fetch;
+  const asked = [];
+  globalThis.fetch = async (url, init) => {
+    if (!/mcp\.exa\.ai/.test(url)) throw new Error('offline');
+    const { query } = JSON.parse(init.body).params.arguments;
+    asked.push(query);
+    const site = /cpu-monkey/.test(query) ? 'www.cpu-monkey.com/en/compare' : 'nanoreview.net/en/compare';
+    return new Response(JSON.stringify({ result: { content: [{ text: `Title: 14900HX vs 13900HK\nURL: https://${site}\nText:\ni9 14900HX vs 13900HK cores 24 14` }] } }));
+  };
+  const run = async (memories) => {
+    const results = [];
+    const queries = ['site:cpu-monkey.com 14900HX vs 13900HK', 'site:cpu-monkey.com 14900HX', '14900HX specs'];
+    let n = 0;
+    await cliChat((m, emit) => {
+      if (m.type === 'result') results.push(m.content[0].text);
+      if (m.type !== 'user' && m.type !== 'result') return;
+      if (n < queries.length) emit({ type: 'call', id: `t${n}`, name: 'mcp__rold__web_search', args: { query: queries[n++] } });
+      else said(LINKED).forEach(emit);
+    }, { userText: 'i9 14900hx vs 13900hk', headless: false, memories });
+    return results;
+  };
+  try {
+    const own = await run(CPU_FACT);
+    assert.match(own[0], /cpu-monkey\.com\/en\/compare/);
+    assert.match(own[1], /No second search/);
+    assert.match(own[2], /No second search/);
+    assert.match((await run([]))[0], /No second search/, 'without the fact nothing changes');
+    assert.equal(asked.filter((q) => /cpu-monkey/.test(q)).length, 1);
+  } finally { globalThis.fetch = fetchWas; }
+});
+await test('a guessed address of the saved source that leads to another page gets one more read, with the real pages', async () => {
+  const ui = { step: () => 1, updateStep() {}, source() {} };
+  const site = 'https://www.cpu-monkey.com/en/';
+  const read = { name: 'read_url', kind: 'read', label: () => 'Reading', run: async ({ url }) => ({ content: `Title: X\nURL: ${/14900h(?!x)/.test(url) ? `${site}cpu-13900hk` : url}\n\ntext` }) };
+  const make = () => ({ quick: true, gate: async () => {}, skillsSeen: new Set(), memories: CPU_FACT, searchUrls: [`${site}compare-14900hx`, 'https://nanoreview.net/x'] });
+  const ask = (ctx, url) => runCalls([read], [{ name: 'read_url', args: { url } }], ctx, ui);
+  const ctx = make();
+  const [r] = await ask(ctx, `${site}compare-14900h`);
+  assert.match(r.content, /does not exist: the site sent it to \S+cpu-13900hk/);
+  assert.match(r.content, /compare-14900hx/);
+  assert.doesNotMatch(r.content, /nanoreview/);
+  assert.equal(ctx.quickReadDone, false);
+  await ask(ctx, `${site}cpu-14900h`);
+  assert.equal(ctx.quickReadDone, true, 'only once');
+  const right = make();
+  assert.doesNotMatch((await ask(right, `${site}compare-14900hx/`))[0].content, /does not exist/);
+  assert.equal(right.quickReadDone, true);
+});
+await test('"not found" in a table is checked once against the text the model was not given', async () => {
+  const table = '| | A | B |\n|---|---|---|\n| Max turbo power | not found | not found |';
+  const page = { url: 'https://nanoreview.net/x', rest: 'Max. Boost TDP (PL2) | 157 W | 115 W' };
+  const ui = { step: () => 1, updateStep() {}, source() {} };
+  const ctx = { cutPages: new Map([['nanoreview.net/x', page]]) };
+  const check = await blankCheck(table, [], ctx, ui);
+  assert.match(check.message, /157 W \| 115 W/);
+  assert.ok(check.hideDraft);
+  assert.equal(await blankCheck(table, [], ctx, ui), null, 'once');
+  const fresh = () => ({ cutPages: new Map([['nanoreview.net/x', page]]) });
+  assert.equal(await blankCheck('| Max turbo power | 157 W | 115 W |', [], fresh(), ui), null);
+  assert.equal(await blankCheck('The page was not found.', [], fresh(), ui), null, 'only table cells');
+  assert.ok(await blankCheck('| Potencia | **no encontrado** | 115 W |', [], fresh(), ui));
+  // Nothing was cut: two results nobody opened are read.
+  const opened = [];
+  const read = { name: 'read_url', kind: 'read', label: () => 'Reading', run: async ({ url }) => { opened.push(url); return { content: `PL2 157 W at ${url}` }; } };
+  const more = await blankCheck(table, [read], { gate: async () => {}, skillsSeen: new Set(), answerPages: new Map([['https://a.com/1', 'A']]), searchUrls: ['https://a.com/1', 'https://b.com/1', 'https://c.com/1', 'https://d.com/1'] }, ui);
+  assert.deepEqual(opened, ['https://b.com/1', 'https://c.com/1']);
+  assert.match(more.message, /157 W at https:\/\/b\.com/);
+});
+// ---- Earlier chats ----
+await test('the browsing history is found without every word, accent or plural', async () => {
+  const { TOOLS } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);
+  const tool = TOOLS.find((t) => t.name === 'search_history');
+  const at = (n) => Date.now() - n * 60000;
+  const visits = [
+    { title: 'Zapatillas Asics Novablast 5 | Deportes Quintana', url: 'http://quintana.uy/asics', lastVisitTime: at(500) },
+    { title: 'Zapatillas de fútbol | Otra Tienda', url: 'http://otra.uy/futbol', lastVisitTime: at(400) },
+    { title: 'Monitor LG UltraGear', url: 'http://pixel.uy/lg?utm=1', lastVisitTime: at(300) },
+    { title: 'Monitor LG UltraGear', url: 'http://pixel.uy/lg?utm=2', lastVisitTime: at(200) },
+    { title: 'Receta de chipa casero', url: 'http://tota.uy/receta', lastVisitTime: at(100) },
+    { title: '', url: 'http://mapas.uy/caf%C3%A9-brasilero', lastVisitTime: at(90) },
+    { title: 'Broken address', url: 'http://raro.uy/100%', lastVisitTime: at(80) },
+    { title: 'PHP manual', url: 'http://php.uy/', lastVisitTime: at(70) },
+    { title: 'Settings', url: 'edge://settings', lastVisitTime: at(1) },
+  ];
+  const real = globalThis.chrome;
+  globalThis.chrome = { history: { search: async ({ startTime, maxResults }) => visits.filter((v) => v.lastVisitTime >= startTime).slice(0, maxResults) } };
+  try {
+    const find = async (args) => (await tool.run(args, {})).content;
+    const urls = async (args) => (await find(args)).split('\n').map((r) => r.split(' | ').at(-1));
+    assert.deepEqual(await urls({ query: 'zapatillas running novablast' }), ['http://quintana.uy/asics', 'http://otra.uy/futbol'], 'the best match first');
+    assert.deepEqual(await urls({ query: 'recetas chipá' }), ['http://tota.uy/receta']);
+    assert.deepEqual(await urls({ query: 'tienda monitores' }), ['http://pixel.uy/lg?utm=2', 'http://otra.uy/futbol'], 'plurals, and one page once');
+    assert.deepEqual(await urls({ query: 'cafe' }), ['http://mapas.uy/caf%C3%A9-brasilero'], 'the address counts too');
+    assert.match(await find({ query: 'hp' }), /^Nothing found in the last 90 days/, 'a short word is a whole word');
+    assert.equal((await urls({ query: '' }))[0], 'http://php.uy/', 'no words: the latest, web pages only');
+    assert.equal((await urls({ query: '', max_results: 2 })).length, 2);
+  } finally { globalThis.chrome = real; }
+});
+
+const { findChats, searchText, chatText, exportFile, readExport, toAdd, factsToAdd } = await import(pathToFileURL(path.join(tmp, 'chats.js')).href);
+const talk = (id, title, texts, updated = 1000) => ({ id, title, created: updated, updated, messages: texts.map((text, i) => ({ role: i % 2 ? 'assistant' : 'user', text, ts: updated, ...(i % 2 ? { status: 'done', provider: 'codexcli', model: 'gpt-6-luna' } : {}) })) });
+const CHATS = {
+  a: talk('a', 'Notebook para la facultad', ['qué notebook me compro con 1200 dólares', 'La **Lenovo IdeaPad 5** es la que te conviene.'], 3000),
+  b: talk('b', 'Viaje a Río', ['armame un viaje a Río de Janeiro', 'Tres días en Ipanema.'], 2000),
+  now: talk('now', 'This one', ['notebook notebook notebook', 'x'], 9000),
+};
+
+await test('earlier chats are found by their words, without accents, and never the one being written', async () => {
+  assert.deepEqual(findChats(CHATS, 'which NOTEBOOKS did you recommend me', { except: 'now' }).map((r) => r.chat.id), ['a']);
+  assert.deepEqual(findChats(CHATS, 'viaje rio', { except: 'now' }).map((r) => r.chat.id), ['b']);
+  assert.deepEqual(findChats(CHATS, '', { except: 'now' }).map((r) => r.chat.id), ['a', 'b']);
+  assert.match(searchText(CHATS, 'ideapad', 'now').content, /\(#chat=a\)[\s\S]*Rold: La \*\*Lenovo IdeaPad 5/);
+  const none = searchText(CHATS, 'zeppelin', 'now');
+  assert.equal(none.count, 0);
+  assert.match(none.content, /Notebook para la facultad[\s\S]*Viaje a Río/); // the titles, to pick from
+  const long = chatText(talk('l', 'Long', ['q', 'word '.repeat(6000)]), 2);
+  assert.match(long, /Part 2 of 3/);
+});
+
+await test('every CLI gets the earlier chats, in a quick question too, unless the user turns it off', async () => {
+  for (const cli of ['claude', 'opencode', 'codex']) {
+    for (const userText of ['quién ganó el mundial 2022', 'qué notebook me habías recomendado?']) {
+      const start = (await cliChat((m, emit) => { if (m.type === 'user') said(LINKED).forEach(emit); }, { cli, userText, chats: CHATS })).posted.find((m) => m.type === 'start');
+      const sent = JSON.stringify(start);
+      assert.ok(sent.includes('search_chats') && sent.includes('read_chat'), `${cli}: ${userText}`);
+      if (/notebook/.test(userText)) assert.ok(sent.includes('Notebook para la facultad') && !sent.includes('This one'), cli);
+      const off = JSON.stringify((await cliChat((m, emit) => { if (m.type === 'user') said(LINKED).forEach(emit); }, { cli, userText, chats: CHATS, memory: { chats: false } })).posted.find((m) => m.type === 'start'));
+      assert.ok(!off.includes('search_chats') && !off.includes('Notebook para la facultad'), `${cli} off`);
+    }
+  }
+  assert.ok(!wantsPresearch('qué precio me dijiste que tenía la notebook?'));
+});
+
+await test('an export comes back the same, twice adds nothing, and never replaces a chat', async () => {
+  const back = readExport(exportFile(Object.values(CHATS), { facts: [{ text: 'Lives in Montevideo' }] }));
+  assert.equal(back.chats.length, 3);
+  assert.equal(back.chats[0].messages[1].text, CHATS.a.messages[1].text);
+  assert.equal(back.chats[0].messages[1].model, 'gpt-6-luna');
+  assert.deepEqual(toAdd({}, back.chats).add.map((c) => c.id), ['a', 'b', 'now']);
+  assert.deepEqual(toAdd(CHATS, back.chats), { add: [], same: 3 });
+  const newer = { ...back.chats[0], updated: 5000 };
+  const plan = toAdd(CHATS, [newer]);
+  assert.equal(plan.add.length, 1);
+  assert.notEqual(plan.add[0].id, 'a');
+  assert.equal(toAdd({ ...CHATS, [plan.add[0].id]: plan.add[0] }, [newer]).add.length, 0);
+  assert.deepEqual(factsToAdd([{ text: 'lives in  Montevideo' }], back.facts), []);
+});
+
+await test('a file from anywhere brings in only what a chat has', async () => {
+  assert.throws(() => readExport('<html>'), /exported from Rold/);
+  assert.throws(() => readExport('{"chats":[]}'), /exported from Rold/);
+  assert.throws(() => readExport('{"format":"rold-chats","version":9,"chats":[]}'), /newer Rold/);
+  const m = { role: 'assistant', text: 'hi', status: 'running', evil: 1, provider: '"><img>', images: ['https://x.com/a.png', 'data:image/png;base64,AAAA'], sources: [{ url: 'javascript:alert(1)' }, { url: 'https://a.com', title: 'A' }], steps: [{ kind: '"x', label: 'l', status: 'running' }] };
+  const { chats } = readExport(JSON.stringify({ format: 'rold-chats', version: 1, chats: [{ id: 'ok', title: 'T', messages: [m, { role: 'system', text: 'x' }] }, { id: '"><b>', messages: [m] }, { id: 'empty', messages: [] }] }));
+  assert.equal(chats.length, 1);
+  const [only] = chats[0].messages;
+  assert.equal(chats[0].messages.length, 1);
+  assert.deepEqual([only.status, only.evil, only.provider, only.images, only.sources, only.steps[0].kind, only.steps[0].status],
+    ['done', undefined, undefined, ['data:image/png;base64,AAAA'], [{ title: 'A', url: 'https://a.com' }], 'think', 'done']);
+});
+
+await test('one chat to hand over leaves out what the Share window leaves out', async () => {
+  const c = talk('s', 'S', ['q', 'a']);
+  Object.assign(c.messages[1], { log: [{ name: 'read_tab', result: 'private' }], images: ['data:image/png;base64,AAAA'], steps: [{ kind: 'read', label: 'bank' }], sources: [{ url: 'https://a.com' }] });
+  const out = exportFile([c], { share: { sources: true, steps: 'summary', screenshots: false, files: false } });
+  assert.ok(!/private|base64|bank/.test(out) && out.includes('https://a.com'));
+});
+
+await test('chats move out of the old key whole, none is dropped to make room, and deleting takes one', async () => {
+  const { getChats, saveChat, deleteChat, clearChats } = await import(pathToFileURL(path.join(tmp, 'storage.js')).href);
+  const base = globalThis.chrome;
+  const old = Object.fromEntries(Array.from({ length: 250 }, (_, i) => [`c${i}`, talk(`c${i}`, `T${i}`, ['q', 'a'], i + 1)]));
+  let data = { chats: old, 'chat:c5': { ...old.c5, title: 'newer', updated: 9999 }, settings: { theme: 'dark' } };
+  const local = {
+    get: async (k) => structuredClone(k == null ? data : Object.fromEntries([k].flat().filter((x) => x in data).map((x) => [x, data[x]]))),
+    set: async (o) => { data = { ...data, ...structuredClone(o) }; },
+    remove: async (k) => { for (const x of [k].flat()) delete data[x]; },
+  };
+  globalThis.chrome = new Proxy({}, { get: (t, k) => (k === 'storage' ? { local } : base[k]) });
+  try {
+    const got = await getChats();
+    assert.equal(Object.keys(got).length, 250);
+    assert.equal(got.c5.title, 'newer');
+    assert.ok(!('chats' in data));
+    await saveChat(talk('new', 'New', ['q', 'a'], 10000));
+    assert.equal(Object.keys(await getChats()).length, 251);
+    await deleteChat('c0');
+    assert.ok(!(await getChats()).c0 && (await getChats()).c1);
+    await clearChats();
+    assert.deepEqual([Object.keys(await getChats()).length, data.settings.theme], [0, 'dark']);
+  } finally { globalThis.chrome = base; }
+});
+
+await test('Sources lists the pages used, and search results only when there is nothing else', async () => {
+  const { orderSources } = await import(pathToFileURL(path.join(tmp, 'share.js')).href);
+  const list = [{ url: 'https://a.com/ja' }, { url: 'https://b.com/read', read: true }, { url: 'https://c.com/cited' }];
+  const of = (text, l = list) => orderSources(l, text).map((s) => s.url);
+  assert.deepEqual(of('see [c](https://c.com/cited).'), ['https://c.com/cited']);
+  assert.deepEqual(of('no links'), ['https://b.com/read']);
+  assert.deepEqual(of('no links', [{ url: 'https://a.com/ja' }]), ['https://a.com/ja']);
+  assert.deepEqual(of('', []), []);
+  const near = [{ url: 'https://m.com/x_14900' }, { url: 'https://m.com/x_14900hx' }, { url: 'https://m.com/' }];
+  assert.deepEqual(of('[HX](https://m.com/x_14900hx)', near), ['https://m.com/x_14900hx'], 'an address that only starts the same is not cited');
+  assert.deepEqual(of('at https://m.com/x_14900. And [home](https://m.com)', near), ['https://m.com/x_14900', 'https://m.com/']);
 });
 
 // The model lists of the CLIs come from the bridge.

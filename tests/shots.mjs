@@ -85,7 +85,7 @@ try {
     const start = Date.now();
     for (;;) {
       await sleep(1000);
-      const c = Object.values(await get(page, 'chats') || {}).find((x) => x.messages?.[0]?.text === TASKS[key]);
+      const c = Object.entries(await page.evaluate(() => chrome.storage.local.get(null))).filter(([k]) => k.startsWith('chat:')).map(([, x]) => x).find((x) => x.messages?.[0]?.text === TASKS[key]);
       const last = c?.messages.at(-1);
       if (last?.role === 'assistant' && last.text && await page.$('#sendBtn:not(.stop)')) {
         chats[key] = c.id;

@@ -22,7 +22,7 @@ Pushing a version tag also builds them and attaches them to the GitHub release.
 
 ## Every release
 
-1. Update `js/news.js`: the version, and the lines of the big release in use. A small release (1.4.1, 1.4.2…) keeps the lines of its series and adds its own if it has something worth showing; a big one (1.5.0) starts again from nothing. Short lines that say what the person gets, each with a new screenshot of the real Rold in `icons/news/` (dark and light, 1080 × 588, the whole subject centered). Rold opens it once after the update. The build stops if it's about another version.
+1. Update `js/news.js`: the version, and the lines of the big release in use. A small release (1.5.1, 1.5.2…) keeps the lines of its series and adds its own if it has something worth showing; a big one (1.6.0) starts again from nothing. Short lines that say what the person gets, each with a new screenshot of the real Rold in `icons/news/` (dark and light, 1080 × 588, the whole subject centered). Rold opens it once after the update. The build stops if it's about another version.
 2. Write `store/release-notes/<version>.md`: the GitHub release uses it.
 3. If anything on screen changed, take the screenshots again: `node tests/shots.mjs` makes the ones in `.github/assets/` and `store/images/`.
 4. Read `README.md`, `PRIVACY.md`, `TERMS.md`, `native/README.md` and this file, and fix what the version changed.
@@ -118,6 +118,7 @@ Ask a question and it searches the web, reads the best sources and answers with 
 • Talk to it while it works: steer it mid-task, queue follow-ups, or pause and take over.
 • Tasks keep running when you switch tabs or chats, and you get a notification when one needs your approval.
 • Instructions and facts: tell it once how to answer and work, and it follows that in every chat. It learns facts about you as it goes, and you can see, edit and delete every one.
+• Earlier chats: ask about something from another chat and it finds it, whichever model answered it. Export your chats to a file and import them in another browser.
 • Routines: scheduled tasks, like a morning news summary or a price check, that run in the background and notify you. Manage them from Routines in the sidebar.
 • Share a chat as a single web page that anyone can open in a browser, even without Rold. You see a preview first, and screenshots and attachments stay out unless you add them.
 • Excluded sites: list the sites it must never read or act on, like your bank.
@@ -143,6 +144,7 @@ Ask a question and it searches the web, reads the best sources and answers with 
 • Talk to it while it works: steer it mid-task, queue follow-ups, or pause and take over.
 • Tasks keep running when you switch tabs or chats, and you get a notification when one needs your approval.
 • Instructions and facts: tell it once how to answer and work, and it follows that in every chat. It learns facts about you as it goes, and you can see, edit and delete every one.
+• Earlier chats: ask about something from another chat and it finds it, whichever model answered it. Export your chats to a file and import them in another browser.
 • Routines: scheduled tasks, like a morning news summary or a price check, that run in the background and notify you. Manage them from Routines in the sidebar.
 • Share a chat as a single web page that anyone can open in a browser, even without Rold. You see a preview first, and screenshots and attachments stay out unless you add them.
 • Excluded sites: list the sites it must never read or act on, like your bank.

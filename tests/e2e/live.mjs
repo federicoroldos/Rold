@@ -92,7 +92,7 @@ try {
     if (process.env.TZ_EMU) await chat.emulateTimezone(process.env.TZ_EMU);
     await chat.goto(`${base}/newtab.html${process.env.TIMING ? '#timing' : ''}`, { waitUntil: 'load' });
     await chat.waitForSelector('#input');
-    await run(() => chrome.storage.local.set({ chats: {} }));
+    await run(async () => chrome.storage.local.remove(Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith('chat:'))));
     await chat.reload({ waitUntil: 'load' });
     await chat.waitForSelector('#input');
     await sleep(800);
@@ -107,17 +107,17 @@ try {
         const ask = await chat.$eval('.confirm-card', (el) => el.innerText).catch(() => null);
         if (ask) { console.log('approving:', ask.replace(/\s+/g, ' ').slice(0, 300)); await chat.click('.confirm-card [data-v="1"]').catch(() => {}); }
       }
-      const { chats = {} } = await run(() => chrome.storage.local.get('chats'));
+      const chats = await run(async () => Object.fromEntries(Object.entries(await chrome.storage.local.get(null)).filter(([k]) => k.startsWith('chat:'))));
       const c = Object.values(chats).sort((a, b) => b.updated - a.updated)[0];
       const done = (c?.messages || []).filter((m) => m.role === 'assistant' && m.status === 'done' && (m.text || m.error));
       if (done.length && !c.messages.at(-1).status?.startsWith('run')) { msg = done[0]; break; }
     }
-    if (!msg) { const { chats = {} } = await run(() => chrome.storage.local.get('chats')); const c = Object.values(chats).sort((a, b) => b.updated - a.updated)[0]; msg = [...(c?.messages || [])].reverse().find((m) => m.role === 'assistant') || null; if (msg) msg = { ...msg, text: '(timeout) ' + (msg.text || ''), doneAt: 0 }; }
+    if (!msg) { const chats = await run(async () => Object.fromEntries(Object.entries(await chrome.storage.local.get(null)).filter(([k]) => k.startsWith('chat:')))); const c = Object.values(chats).sort((a, b) => b.updated - a.updated)[0]; msg = [...(c?.messages || [])].reverse().find((m) => m.role === 'assistant') || null; if (msg) msg = { ...msg, text: '(timeout) ' + (msg.text || ''), doneAt: 0 }; }
     const seconds = Math.round((msg?.doneAt && msg.ts ? msg.doneAt - msg.ts : Date.now() - started) / 100) / 10;
     // The chat's title is written by the model alongside the task: wait a little for it.
     let title = '';
     for (let i = 0; i < 10; i++) {
-      const { chats = {} } = await run(() => chrome.storage.local.get('chats'));
+      const chats = await run(async () => Object.fromEntries(Object.entries(await chrome.storage.local.get(null)).filter(([k]) => k.startsWith('chat:'))));
       title = Object.values(chats).sort((a, b) => b.updated - a.updated)[0]?.title || '';
       if (title && title !== q.trim().slice(0, 60)) break;
       await sleep(2000);

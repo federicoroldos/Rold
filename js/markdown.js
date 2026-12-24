@@ -31,6 +31,8 @@ export function inline(src) {
     const h = safeUrl(u);
     return h ? put(link(h, basic(t))) : m;
   });
+  // A link to another of the user's chats (js/chats.js): it opens in this page.
+  s = s.replace(/\[([^\]\n]+)\]\(#chat=([\w-]+)\)/g, (m, t, id) => put(`<a href="#chat=${id}" data-chat="${id}">${basic(t)}</a>`));
   s = s.replace(/(^|[\s(])(https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"\]])/g, (m, pre, u) => {
     const h = safeUrl(u);
     return h ? pre + put(link(h, esc(u.replace(/^https?:\/\/(www\.)?/, '')))) : m;

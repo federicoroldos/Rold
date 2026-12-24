@@ -290,7 +290,8 @@ async function runModel(model, env, server) {
     if (t.vision && !vision) { results.push({ id: t.id, skipped: 'model does not see images' }); console.log(`\n===== ${t.id} SKIP (text-only model)`); continue; }
     await run(async (settings, memories) => {
       const { settings: s = {} } = await chrome.storage.local.get('settings');
-      await chrome.storage.local.set({ settings: { ...s, ...settings }, memories, chats: {} });
+      await chrome.storage.local.remove(Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith('chat:')));
+      await chrome.storage.local.set({ settings: { ...s, ...settings }, memories });
     }, {
       provider: PROVIDER, providers: { [PROVIDER]: cfg }, effortByModel: { [`${PROVIDER}:${model}`]: EFFORT },
       computerUse: false, permission: 'guard', memory: { enabled: false }, instructions: '', privacy: { blocked: [] }, ...t.settings,
@@ -323,8 +324,7 @@ async function runModel(model, env, server) {
     const answerNo = async (n) => {
       while (Date.now() - started < TIMEOUT) {
         await sleep(2500);
-        const { chats = {} } = await store();
-        const c = Object.values(chats).sort((a, b) => b.updated - a.updated)[0];
+        const c = Object.entries(await store()).filter(([k]) => k.startsWith('chat:')).map(([, x]) => x).sort((a, b) => b.updated - a.updated)[0];
         const done = (c?.messages || []).filter((m) => m.role === 'assistant' && m.status === 'done' && (m.text || m.error));
         if (done.length >= n && !c.messages.at(-1).status?.startsWith('run')) return { chat: c, msg: done[n - 1] };
       }

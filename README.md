@@ -60,11 +60,14 @@ Type while it works to correct it, or queue messages for when it finishes. **⏸
 ### 🧠 Instructions and facts
 Tell it how to answer in **Settings → Instructions and Facts**, and it follows that in every chat. It remembers facts about you and notes about the sites you use, and you can edit or delete each one.
 
+### 💬 Earlier chats
+Ask about something from another chat ("which laptop did you recommend?") and Rold finds it, whichever CLI or model answered it. You can turn it off in **Settings → Privacy**. **Settings → Data** exports all your chats to a file and imports them in another browser.
+
 ### ⏰ Routines
 Tasks that run on their own, once or on a schedule, and notify you with the result. You can ask it to set one up.
 
 ### 🔗 Share a chat
-**Share** saves a chat as one web page anyone can open, in your Rold's theme and with no tracking.
+**Share** saves a chat as one web page anyone can open, in your Rold's theme and with no tracking. **Export for Rold** saves it as a file another Rold can import.
 
 <p align="center">
   <img src=".github/assets/share.png" alt="A shared chat opened in the browser: the laptop comparison with its table, as one page that works without Rold." width="100%">
@@ -159,6 +162,7 @@ A provider can limit, block or suspend accounts that use their plans this way. R
 | `delegate` | Hand research to helpers that work in parallel |
 | `read_skill` | Read a built-in guide for a site |
 | `save_file`, `download_url` | Save text it made as a file, or download a file |
+| `search_chats`, `read_chat` | Find and read your earlier chats (can be turned off) |
 | `search_history` | Search your browsing history (only when turned on) |
 | `search_bookmarks`, `add_bookmark`, `recently_closed` | Bookmarks and recently closed tabs (only when turned on) |
 | `save_memory`, `forget_memory`, `search_memory` | Remember, forget or look up things about you, or notes about how a site works |
@@ -191,13 +195,14 @@ routine.html          background runner for routines
 visual.html           sandboxed page that runs visuals and the share preview (Chromium)
 css/app.css
 js/app.js             UI: chats, composer, settings, approvals
-js/focus.js, focus.html put the cursor in the message box of a new tab, with the address bar empty
+js/focus.js, focus.html put the cursor in the message box of a new tab, with the address bar empty (can be turned off)
 js/chime.js           the sound when an answer is finished
 js/agent.js           the agent loop, and the coding agent CLIs through the bridge
 js/tools.js           search, read, browser-control and computer-use tools
 js/runner.js          runs a routine and saves its chat
 js/routines.js        schedule math
 js/storage.js         settings, chats, memories, routines
+js/chats.js           finds and reads earlier chats, exports and imports them
 js/share.js           turns a chat into one shareable web page
 js/place.js           the user's country from the time zone
 js/skills.js          built-in guides for popular sites

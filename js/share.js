@@ -82,16 +82,22 @@ function todosHTML(m, o, I) {
     <ul>${m.todos.map((t) => `<li class="todo t-${esc(t.status)}"><span class="todo-box">${mark[t.status] || ''}</span><span>${esc(t.text)}</span></li>`).join('')}</ul></div>`;
 }
 
-// Sources in order of use: pages the answer links to, then pages the agent read, then search
-// results it only saw. Each group keeps the order the sources came in.
+// The sources of an answer: the pages it links to. Without links, the pages the agent read, and without
+// those, what its searches found. The rest (other models, the same page in Japanese) is not a source of it.
 export function orderSources(list, text = '') {
   const t = String(text || '');
+  // The whole address: ".../14900" is not cited by a link to ".../14900hx".
+  const cited = (u) => {
+    for (let i = t.indexOf(u); i >= 0; i = t.indexOf(u, i + 1)) if (/^\/?(?:[.,;:]?(?:[\s)\]>"']|$)|[^\w\-%/?#=&.,;:~+])/.test(t.slice(i + u.length, i + u.length + 4))) return true;
+    return false;
+  };
   const rank = (s) => {
-    const u = String(s.url || '');
-    if (u && (t.includes(u) || t.includes(u.replace(/\/$/, '')))) return 0;
+    const u = String(s.url || '').replace(/\/$/, '');
+    if (u && cited(u)) return 0;
     return s.read ? 1 : 2;
   };
-  return (list || []).map((s, i) => ({ s, i, r: rank(s) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.s);
+  const all = (list || []).map((s, i) => ({ s, i, r: rank(s) })).sort((a, b) => a.r - b.r || a.i - b.i);
+  return all.filter((x) => x.r === all[0].r).map((x) => x.s);
 }
 
 function sourcesHTML(m, o) {
@@ -112,7 +118,7 @@ function assistantHTML(m, o, I, summary) {
   const text = o.visuals ? m.text || '' : (m.text || '').replace(VISUAL_BLOCK, '_(A chart or visual was left out.)_');
   const body = m.error
     ? `<div class="notice err">${I.alert}<div class="notice-text"><strong>Something went wrong</strong><span>${esc(m.error)}</span></div></div>`
-    : text ? `<div class="md">${renderMarkdown(text)}</div>` : '';
+    : text ? `<div class="md">${renderMarkdown(text).replace(/<a href="#chat=[^>]*>([\s\S]*?)<\/a>/g, '$1')}</div>` : '';
   return `<div class="msg assistant"><div class="msg-main">
     ${stepsHTML(m, o, I, summary)}${todosHTML(m, o, I)}${sourcesHTML(m, o)}${body}${shotsHTML(m, o)}
   </div></div>`;

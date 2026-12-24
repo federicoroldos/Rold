@@ -52,11 +52,12 @@ const DEFAULTS = {
   permission: 'guard', // 'read' | 'guard' | 'full'
   sound: true, // a chime when an answer is finished
   followUp: 'steer', // messages sent while the agent works: 'steer' | 'queue'
-  memory: { enabled: true, history: false, reads: true }, // enabled = Rold saves facts on its own; reads = keep a log of pages read
+  memory: { enabled: true, history: false, reads: true, chats: true }, // enabled = Rold saves facts on its own; reads = keep a log of pages read; chats = it can look in earlier chats
   instructions: '', // how the user wants Rold to answer and work, used in every chat
   privacy: { blocked: [] }, // blocked: hosts Rold never reads
   extras: { bookmarks: false, sessions: false }, // optional browser permissions the user turned on
   theme: 'system',
+  focusChat: true, // a new tab starts with the cursor in the message box; false = in the address bar (js/focus.js)
 };
 
 function merge(base, over) {
@@ -105,35 +106,49 @@ export function isConfigured(settings, key = settings.provider) {
 }
 
 // ---- chats ----
-const MAX_CHATS = 200;
+// Each chat has its own key, so saving one (once a second while it is being answered) writes only that
+// one, however many there are. None is ever deleted to make room.
+const CHAT = 'chat:';
+export const chatKey = (id) => CHAT + id;
+export const chatId = (key) => (key.startsWith(CHAT) ? key.slice(CHAT.length) : '');
 
-// All chats live under one key that several pages write (Rold tabs, routines). Writes take
-// turns, so one page never saves over a chat another page saved a moment before.
 function chatsLock(fn) {
   return globalThis.navigator?.locks ? navigator.locks.request('rold-chats', fn) : fn();
 }
 
+const onlyChats = (all) => Object.fromEntries(Object.entries(all || {}).filter(([k, c]) => chatId(k) && c).map(([k, c]) => [chatId(k), c]));
+
+// Until 1.4.7 all chats were in one key, "chats". The old key goes only once every chat is in its own.
+async function splitChats() {
+  await chatsLock(async () => {
+    const all = await chrome.storage.local.get(null);
+    if (!all.chats) return;
+    const here = onlyChats(all);
+    const move = Object.entries(all.chats).filter(([id, c]) => c && !((here[id]?.updated || 0) >= (c.updated || 0) && here[id]));
+    if (move.length) await chrome.storage.local.set(Object.fromEntries(move.map(([id, c]) => [chatKey(id), c])));
+    await chrome.storage.local.remove('chats');
+  });
+}
+
 export async function getChats() {
-  const { chats } = await chrome.storage.local.get('chats');
-  return chats || {};
+  let all = await chrome.storage.local.get(null);
+  if (all.chats) {
+    await splitChats();
+    all = await chrome.storage.local.get(null);
+  }
+  return onlyChats(all);
 }
 
 export function saveChat(chat) {
-  return chatsLock(async () => {
-    const chats = await getChats();
-    chats[chat.id] = chat;
-    const ids = Object.keys(chats).sort((a, b) => (chats[b].updated || 0) - (chats[a].updated || 0));
-    for (const id of ids.slice(MAX_CHATS)) delete chats[id];
-    await chrome.storage.local.set({ chats });
-  });
+  return chrome.storage.local.set({ [chatKey(chat.id)]: chat });
+}
+
+export function saveChats(list) {
+  return chrome.storage.local.set(Object.fromEntries(list.map((c) => [chatKey(c.id), c])));
 }
 
 export async function deleteChat(id) {
-  await chatsLock(async () => {
-    const chats = await getChats();
-    delete chats[id];
-    await chrome.storage.local.set({ chats });
-  });
+  await chrome.storage.local.remove(chatKey(id));
   // A chat's routines go with it.
   const routines = await getRoutines();
   const left = Object.fromEntries(Object.entries(routines).filter(([, r]) => r.chatId !== id));
@@ -141,7 +156,7 @@ export async function deleteChat(id) {
 }
 
 export async function clearChats() {
-  await chatsLock(() => chrome.storage.local.set({ chats: {} }));
+  await chrome.storage.local.remove([...Object.keys(await getChats()).map(chatKey), 'chats']);
   const routines = await getRoutines();
   await chrome.storage.local.set({ routines: Object.fromEntries(Object.entries(routines).filter(([, r]) => !r.chatId)) });
 }

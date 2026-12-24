@@ -3,6 +3,7 @@
 // to focus.html, which has the cursor, and that one sends it back to the browser's own new tab
 // address: the address bar stays empty and app.js puts the cursor in the message box.
 // What is typed on the way is kept for app.js (roldTyped). It waits for `roldLeaving`, so a page about to go away does nothing.
+// Settings can turn it off (focusChat): the tab then stays as the browser opened it, cursor in the address bar.
 {
   const KEY = 'rold.focus'; // the new tab address to go back to
   // Letters typed before the message box is there.
@@ -33,9 +34,13 @@
         sessionStorage.removeItem(KEY + '.typed');
         return typed;
       };
-    } else if (location.protocol === 'moz-extension:') location.replace('newtab.html?focus'); // Firefox can't go back to its new tab address
-    else {
-      globalThis.roldLeaving = chrome.tabs.getCurrent().then((tab) => {
+    } else {
+      globalThis.roldLeaving = Promise.all([chrome.storage.local.get('settings'), chrome.tabs.getCurrent()]).then(([{ settings }, tab]) => {
+        if (settings?.focusChat === false) return false;
+        if (location.protocol === 'moz-extension:') { // Firefox can't go back to its new tab address
+          location.replace('newtab.html?focus');
+          return true;
+        }
         // Opened from the toolbar button, the page has the cursor already.
         if (!/^[a-z]+:\/\/(newtab|new-tab-page)\b/.test(tab?.url || tab?.pendingUrl || '')) return false;
         sessionStorage.setItem(KEY, tab.url || tab.pendingUrl);
