@@ -1108,6 +1108,24 @@ await test('a blocked site is out of reach of every tool, and of the lists of pa
   } finally { setBlockedSites([]); globalThis.chrome = base; }
 });
 
+await test('Rold knows what is new in its own version and where its release notes are', async () => {
+  const { TOOLS } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);
+  const { NEWS } = await import(pathToFileURL(path.join(tmp, 'news.js')).href);
+  const base = globalThis.chrome;
+  const info = async (version) => {
+    globalThis.chrome = { runtime: { getManifest: () => ({ version, homepage_url: 'https://github.com/o/r' }), id: 'x' }, tabs: { query: async () => [] } };
+    return (await TOOLS.find((t) => t.name === 'browser_info').run({}, {})).content;
+  };
+  try {
+    const now = await info(NEWS.version);
+    for (const { text } of NEWS.items) assert.ok(now.includes(text), text);
+    assert.ok(now.includes(`What's new in Rold ${NEWS.from} `), 'the version the lines are about');
+    assert.equal(now.includes(`/releases/tag/v${NEWS.version}`), NEWS.from !== NEWS.version, 'a small release points to its own notes');
+    assert.match(now, /https:\/\/github\.com\/o\/r\/releases/);
+    assert.ok(!(await info('0.0.1')).includes(NEWS.items[0].text), 'not the news of another version');
+  } finally { globalThis.chrome = base; }
+});
+
 await test('Guard shows every script whole before it runs', async () => {
   const { TOOLS } = await import(pathToFileURL(path.join(tmp, 'tools.js')).href);
   const base = globalThis.chrome;

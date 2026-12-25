@@ -32,6 +32,7 @@ import {
 } from './computer.js';
 import { getMemories, saveMemories, saveRoutine, getRoutines, deleteRoutine, getReads, getChats } from './storage.js';
 import { getSkill, SKILLS, skillText } from './skills.js';
+import { NEWS } from './news.js';
 
 const FETCH_TIMEOUT = 12000; // ms for read_url's direct fetch before it tries a tab
 
@@ -538,7 +539,7 @@ export const TOOLS = [
     parallel: true,
     kind: 'read',
     description:
-      'Get the installed Rold version, browser version, platform and current tab. Use this for questions about the installed build or the browser. Extensions cannot read browser-internal pages such as the extensions page.',
+      "Get the installed Rold version, what's new in it, where Rold's release notes and guide are, the browser version, platform and current tab. Use this first for any question about Rold itself, the installed build or the browser. Extensions cannot read browser-internal pages such as the extensions page.",
     parameters: obj({}),
     label: () => 'Checking browser info',
     async run() {
@@ -546,9 +547,14 @@ export const TOOLS = [
       const browser = BROWSER_BUILD;
       const platform = navigator.userAgentData?.platform || navigator.platform || 'unknown';
       const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      const home = m.homepage_url;
+      const news = NEWS.version !== m.version ? '' :
+        `What's new in Rold ${NEWS.from} (the user sees it in Settings > Updates > What's new):\n${NEWS.items.map((i) => `- ${i.text}`).join('\n')}\n` +
+        (NEWS.from === m.version ? '' : `Rold ${m.version} is a small update after ${NEWS.from}, and none of the above is new in it. What it changed: ${home}/releases/tag/v${m.version}\n`);
       return {
         content:
-          `Installed build: Rold ${m.version} (extension id ${chrome.runtime.id})\n` +
+          `Installed build: Rold ${m.version} (extension id ${chrome.runtime.id})\n` + news +
+          (home ? `Rold's project: ${home} (its guide). Full release notes of every version: ${home}/releases\n` : '') +
           `Browser: ${browser}\nPlatform: ${platform}\n` +
           `Current tab: ${active ? tabText(active) : 'none'}\n\n` +
           "This comes from the browser's extension APIs. Browser-internal pages (chrome://, edge://, about: and the like) and the add-ons store can't be read or controlled by extensions.",

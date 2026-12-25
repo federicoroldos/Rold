@@ -1,11 +1,13 @@
 // What's new: the window that opens once after an update, and from Settings → Updates.
-// Write it again for every version: store/build.ps1 stops if `version` isn't the one being built.
-// It shows only what is new in this very version: 1.5.1 has nothing from 1.5.0, and so on.
+// `version` is the one being built (store/build.ps1 stops if it isn't) and `from` the one these lines
+// are about. A small release (1.6.1) keeps the lines of the one before it (1.6.0) and only changes
+// `version`; any other gets new ones, with only what is new in it.
 // The arrows go through the items. Each has a screenshot of the real Rold, in both themes:
 // icons/news/<shot>-dark.webp and icons/news/<shot>-light.webp (1080 × 588), with the whole subject
 // in it, centered.
 export const NEWS = {
-  version: '1.6.0',
+  version: '1.6.1',
+  from: '1.6.0',
   items: [
     { text: 'Rold now stays completely out of the sites you block', shot: 'blocked' },
     { text: 'Rold now recognizes more buttons that buy, send or delete, and asks you first', shot: 'ask' },

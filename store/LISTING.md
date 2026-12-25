@@ -23,7 +23,7 @@ Pushing a version tag also builds them and attaches them to the GitHub release.
 ## Every release
 
 1. Run the checks that need no model (`node lint.mjs`, `node unit/loop.mjs` and `node e2e/ui.mjs`, in `tests/`), and one or two tasks of `node e2e/run.mjs` with a real one.
-2. Update `js/news.js`: the version, and short lines (one per slide, as many as the version needs) with only what is new in that very version, however small the release: 1.5.1 has nothing from 1.5.0. The old lines and their pictures go. Each line says what the person gets and has a new screenshot of the real Rold in `icons/news/` (dark and light, 1080 × 588, the whole subject centered). The lines are approved before anything is published. Rold opens it once after the update. The build stops if it's about another version.
+2. Update `js/news.js`: the version, and short lines (one per slide, as many as the version needs) with only what is new in that very version. The old lines and their pictures go. A small release (1.6.1) keeps the lines and pictures of the one before it (1.6.0): only `version` changes, and `from` stays. Each line says what the person gets and has a new screenshot of the real Rold in `icons/news/` (dark and light, 1080 × 588, the whole subject centered). The lines are approved before anything is published. Rold opens it once after the update. The build stops if it's about another version.
 3. Write `store/release-notes/<version>.md`: the GitHub release uses it, with `store/install.md` after it.
 4. If anything on screen changed, take the screenshots again: `node tests/shots.mjs` makes the ones in `.github/assets/` and `store/images/`.
 5. Read `README.md`, `PRIVACY.md`, `TERMS.md`, `native/README.md` and this file, and fix what the version changed.

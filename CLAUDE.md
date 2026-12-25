@@ -43,7 +43,8 @@ In `tests/` (`npm install` once):
 ## Releases
 
 Only when asked. The steps are in store/LISTING.md → Every release. Small fixes go together in one release, not one each.
-What's new has only what is new in that version, and its lines are approved before publishing.
+What's new has only what is new in that version, and its lines are approved before publishing. A small release (1.6.1) keeps
+the lines of the one before it.
 
 ## This repository is public
 

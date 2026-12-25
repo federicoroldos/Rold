@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { launchRold, sleep, tempProfile, useBridgeHere } from '../browser.mjs';
 import { startServer } from './server.mjs';
 import { ROWS } from './fixtures/grid-data.js';
+import { NEWS } from '../../js/news.js';
 
 const puppeteer = (await import(process.env.PUPPETEER || 'puppeteer-core')).default;
 
@@ -84,6 +85,11 @@ const TESTS = [
     // Settings → Instructions reach every chat.
     settings: { instructions: 'Answer in English, even when I write in Spanish. End every answer with the line "— Rold".' },
     check: ({ answer }) => /\b(the|is|waiting|on)\b/i.test(answer) && /Rold\s*$/.test(answer.trim()) },
+
+  { id: 'rold-news', url: `${SITE}/blank.html`, q: `hey whats new in rold ${NEWS.from}`,
+    // Its own news comes with it: no web search.
+    check: ({ answer, names }) => names.includes('browser_info') && !names.includes('web_search') &&
+      NEWS.items.every(({ text }) => text.toLowerCase().match(/[a-z]{6,}/g).some((w) => answer.toLowerCase().includes(w))) },
 
   // Everyday web tasks on the real internet, from a user in Uruguay (WEB=1 or by id). They check
   // how Rold works (the user's country, results pages over single listings, no needless

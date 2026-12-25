@@ -149,7 +149,7 @@ A provider can limit, block or suspend accounts that use their plans this way. R
 | `web_search` | Search the web |
 | `read_url`, `read_urls` | Read any page or PDF, or up to 15 at once (falls back to a background tab for sites that need JavaScript) |
 | `list_tabs`, `read_tab` | See your open tabs and read them, including pages you're logged into, content inside iframes and PDFs (a PDF tab or one shown in the page), every row of a long list that loads as you scroll, or every mention of something on a long page |
-| `browser_info` | Installed Rold and browser version, platform and current tab |
+| `browser_info` | Installed Rold version and what's new in it, where its release notes are, browser version, platform and current tab |
 | `open_tab`, `navigate_tab`, `scroll_page`, `close_tab` | Drive tabs |
 | `point_to` | Guide you: ring a button or field on your page with a short note, and wait for you to do that step before showing the next one |
 | `get_page_elements`, `click_element`, `type_text`, `fill_form`, `press_key`, `wait` | Use pages: buttons, links, forms, menus. After an action it shows only what changed |
@@ -172,7 +172,7 @@ A provider can limit, block or suspend accounts that use their plans this way. R
 </details>
 
 > [!NOTE]
-> Browsers don't let extensions read or control their own internal pages (`chrome://`, `edge://`, `about:` and the like) or the add-ons store. For build and browser details, `browser_info` tells the agent which Rold and browser version you're on.
+> Browsers don't let extensions read or control their own internal pages (`chrome://`, `edge://`, `about:` and the like) or the add-ons store. For build and browser details, `browser_info` tells the agent which Rold and browser version you're on, and what's new in that Rold.
 
 ## Privacy
 
